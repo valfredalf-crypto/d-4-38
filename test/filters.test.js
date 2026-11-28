@@ -253,3 +253,20 @@ test('netto mediano degli scenari tolte le perdite a 1, 3 e 5 anni: chiavi, indi
 });
 
 
+
+test('filtro «minore di» sul prezzo più probabile a 6 mesi − prezzo attuale: soglie −10%, −5%, 0, massimo escluso', async () => {
+  const { PM6_NOW_BELOW, activeFilters, passes } = await import('../public/js/filters.js');
+  assert.deepEqual(PM6_NOW_BELOW, [-10, -5, 0]);
+  const lt = (x) => activeFilters({ pm6Now: { max: String(x), lt: true } });
+  assert.deepEqual(lt(-10), [{ key: 'pm6Now', min: null, max: -0.1, strictMax: true }]);
+  assert.equal(passes({ pm6Now: -0.12 }, lt(-10)), true);
+  assert.equal(passes({ pm6Now: -0.1 }, lt(-10)), false); // −10% esatto non è minore di −10%
+  assert.equal(passes({ pm6Now: -0.07 }, lt(-10)), false);
+  assert.equal(passes({ pm6Now: -0.07 }, lt(-5)), true);
+  assert.equal(passes({ pm6Now: -0.001 }, lt(0)), true);
+  assert.equal(passes({ pm6Now: 0 }, lt(0)), false); // 0 non è minore di 0
+  assert.equal(passes({ pm6Now: 0.03 }, lt(0)), false);
+  assert.equal(passes({ pm6Now: null }, lt(0)), false); // senza previsione: escluso
+  // il massimo scritto a mano resta «minore o uguale»
+  assert.equal(passes({ pm6Now: -0.1 }, activeFilters({ pm6Now: { max: '-10' } })), true);
+});

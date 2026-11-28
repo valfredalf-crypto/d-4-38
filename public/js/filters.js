@@ -36,6 +36,7 @@ export const SPREAD_COLS = [['pm6Now', 'Prezzo più probabile 6 mesi − prezzo 
 export const PM6_DAYS = 180; // «6 mesi» del prezzo più probabile
 export const PM6_LEVELS = [10, 20, 30, 50]; // pulsanti rapidi: almeno x% sopra il minimo a 52 settimane
 export const PM6_NOW_LEVELS = [0, 2, 5, 10]; // pulsanti rapidi: prezzo più probabile a 6 mesi almeno x% sopra il prezzo attuale
+export const PM6_NOW_BELOW = [-10, -5, 0]; // pulsanti rapidi: prezzo più probabile a 6 mesi SOTTO il prezzo attuale (differenza minore di x%)
 export const RANGE_KEYS = [...RANGE_COLS.flatMap(([k, d]) => [k, d]), ...SPREAD_COLS.map(([k]) => k)];
 // Rischio: guadagno bilanciato crescita/rischio e guadagno corretto per il rischio a 1 e 3 anni (modello delle previsioni)
 // e a 5 anni (scenari simulati), perdita nello stress test (mercato −30% × beta) e guadagno netto efficiente
@@ -178,7 +179,7 @@ export function parseNum(v) {
   return Number.isFinite(n) ? n : null;
 }
 
-/** Elenco dei filtri effettivamente impostati: [{ key, min, max }] (min/max già nell'unità dei dati; strict = minimo escluso). */
+/** Elenco dei filtri effettivamente impostati: [{ key, min, max }] (min/max già nell'unità dei dati; strict = minimo escluso; strictMax = massimo escluso, filtro «minore di»). */
 export function activeFilters(filters = {}) {
   const out = [];
   for (const ind of INDICATORS) {
@@ -188,18 +189,18 @@ export function activeFilters(filters = {}) {
     const min = parseNum(f.min);
     const max = parseNum(f.max);
     if (min == null && max == null) continue;
-    out.push({ key: ind.key, min: min == null ? null : min / scale, max: max == null ? null : max / scale, ...(ind.strict ? { strict: true } : {}) });
+    out.push({ key: ind.key, min: min == null ? null : min / scale, max: max == null ? null : max / scale, ...(ind.strict ? { strict: true } : {}), ...(f.lt && max != null ? { strictMax: true } : {}) });
   }
   return out;
 }
 
 /** true se la riga rispetta tutti i filtri; un indicatore mancante non passa il filtro. */
 export function passes(row, active) {
-  for (const { key, min, max, strict } of active) {
+  for (const { key, min, max, strict, strictMax } of active) {
     const v = row[key];
     if (v == null || Number.isNaN(v)) return false;
     if (min != null && !(strict ? v > min : v >= min)) return false;
-    if (max != null && !(v <= max)) return false;
+    if (max != null && !(strictMax ? v < max : v <= max)) return false;
   }
   return true;
 }

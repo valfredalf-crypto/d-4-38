@@ -41,7 +41,7 @@ export const RANGE_KEYS = [...RANGE_COLS.flatMap(([k, d]) => [k, d]), ...SPREAD_
 // e a 5 anni (scenari simulati), perdita nello stress test (mercato −30% × beta) e guadagno netto efficiente
 export const RG_PERIODS = [[365, '1 anno'], [1095, '3 anni'], [1825, '5 anni']];
 // Guadagno bilanciato crescita/rischio: a 1, 2, 3 e 5 anni (netto più probabile − 2,25 × perdite attese dalla volatilità e crescita)
-export const BAL_PERIODS = [[365, 1, '1 anno'], [730, 2, '2 anni'], [1095, 3, '3 anni'], [1825, 5, '5 anni']];
+export const BAL_PERIODS = [[180, 0.5, '6 mesi'], [365, 1, '1 anno'], [730, 2, '2 anni'], [1095, 3, '3 anni'], [1825, 5, '5 anni']];
 export const balKey = (days) => 'bal' + days;
 export const radjKey = (days) => 'radj' + days;
 // Asimmetria del rischio: perdita finale nel 5% peggiore ÷ guadagno tipico (mediano); sotto 1 il guadagno tipico supera la perdita sfavorevole
@@ -74,6 +74,7 @@ export const INDICATORS = [
   { key: 'stress', label: 'Perdita in stress test: mercato −30% più rischio proprio dello strumento (numero positivo: 25 = perdita fino al 25%)', pct: true },
   { key: 'plausible', label: 'Guadagno netto efficiente 5a (prudenza scelta)', pct: true },
   ...RG_PERIODS.map(([d, l]) => ({ key: ksKey(d), label: `Guadagno netto efficiente (Kelly) − perdita in stress test, ${l} (€)`, pct: false, eur: true, strict: true })),
+  { key: balKey(180), label: 'Guadagno bilanciato crescita/rischio a 6 mesi', pct: true },
   { key: balKey(365), label: 'Guadagno bilanciato crescita/rischio a 1 anno', pct: true },
   { key: balKey(730), label: 'Guadagno bilanciato crescita/rischio a 2 anni', pct: true },
   { key: balKey(1095), label: 'Guadagno bilanciato crescita/rischio a 3 anni', pct: true },

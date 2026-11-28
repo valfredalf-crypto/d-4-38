@@ -1169,8 +1169,8 @@ function mgCell(r) {
 // guadagno netto efficiente, guadagno bilanciato crescita/rischio e guadagno corretto per il rischio a 1, 3 e 5 anni.
 const rgShort = (d) => (d === 1825 ? `${simYears()}a` : d === 365 ? '1a' : '3a');
 const rgLong = (d, l) => (d === 1825 ? `${simYears()} anni` : l);
-const balShort = (d) => (d === 365 ? '1a' : d === 730 ? '2a' : d === 1095 ? '3a' : `${simYears()}a`);
-const balLong = (d) => (d === 365 ? '1 anno' : d === 730 ? '2 anni' : d === 1095 ? '3 anni' : `${simYears()} anni`);
+const balShort = (d) => (d === 180 ? '6m' : d === 365 ? '1a' : d === 730 ? '2a' : d === 1095 ? '3a' : `${simYears()}a`);
+const balLong = (d) => (d === 180 ? '6 mesi' : d === 365 ? '1 anno' : d === 730 ? '2 anni' : d === 1095 ? '3 anni' : `${simYears()} anni`);
 const rgSrc = (d) => (d === 1825 ? `sui ${simCount()} scenari simulati, come nella scheda dello strumento` : 'sulla distribuzione del modello delle previsioni (lo stesso del netto più probabile)');
 const asymOf = (x, published = null) => (!x || x.median == null || x.finalLoss == null ? null : Number.isFinite(published) ? published : x.median > 0 ? x.finalLoss / x.median : Infinity);
 // oltre 99 (o senza guadagno tipico positivo, dove il rapporto non ha un valore finito) si mostra «> 99»

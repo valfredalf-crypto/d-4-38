@@ -906,7 +906,7 @@ function npStats(inst, days, anyPrice = false) {
   const h = projectShort({ cagr: net + ter, ter, tax: pp.tax, net, symTax: symTaxOfInst(inst), volDrag: modelDrag(), ...(state.portfolio?.taxPrudent ? { taxPrudent: true } : {}) }, cap, y, { vol: pp.vol, orderCost: state.settings.mc.orderCost ?? 1, positions: 1 });
   const med = Math.max(-cap, h.medianNet); // non si può perdere più del capitale investito
   const avg = Math.max(-cap, h.netGain);
-  return { median: med / cap, mean: avg / cap, p: h.pProfit, pxF: priceFactor(inst, r, 1 + h.medianGross, y), p10Eur: h.p10Net != null ? Math.max(-cap, h.p10Net) : null, medianEur: med, meanEur: avg, rate: base, periodMove: h.mu, estimated: !!r.estimated, src: pp.shortSrc || null, dist: Number.isFinite(h.lnMean) ? { lnMean: h.lnMean, sigma: h.sigma, tax: Number.isFinite(pp.tax) ? pp.tax : 0.26, costs: h.costs / cap } : null };
+  return { median: med / cap, mean: avg / cap, p: h.pProfit, pxF: priceFactor(inst, r, 1 + h.medianGross, y), p10Eur: h.p10Net != null ? Math.max(-cap, h.p10Net) : null, medianEur: med, meanEur: avg, rate: base, periodMove: h.mu, estimated: !!r.estimated, src: pp.shortSrc || null, dist: Number.isFinite(h.lnMean) ? { lnMean: h.lnMean, sigma: h.sigma, tax: Number.isFinite(pp.tax) ? pp.tax : 0.26, costs: h.costs / cap, vol: pp.vol } : null };
 }
 // Chiave delle impostazioni che influenzano il «netto più probabile» (calcolata al massimo ogni 50 ms: serve a ogni riga)
 let npCfgCache = { at: -1, key: '' };
@@ -972,10 +972,34 @@ function npShown(inst, d) {
 function distCached(inst, d) {
   return npShown(inst, d)?.dist ?? null;
 }
+// Prudenza (avversione al rischio) del guadagno netto efficiente che cresce con la volatilità annua dello strumento:
+// minima (0,5) fino al 15%, poi sale fino a 3 per i molto volatili. Verificata sui dati storici (backtest a 1 anno su 50
+// strumenti, azioni ed ETF, investimento di €10.000 a ~1 anno fa → realizzato): lascia il netto efficiente degli strumenti
+// solidi vicino alla stima attesa validata e abbatte quello dei molto volatili, tanto più sull'orizzonte lungo (σ²×anni).
+const RG_GAMMA_MIN = 0.5, RG_GAMMA_MAX = 3, RG_GAMMA_V0 = 0.15, RG_GAMMA_SLOPE = 5;
+function rgGamma(annualVol) {
+  const v = Number.isFinite(annualVol) ? annualVol : 0.2;
+  return Math.min(RG_GAMMA_MAX, RG_GAMMA_MIN + RG_GAMMA_SLOPE * Math.max(0, v - RG_GAMMA_V0));
+}
+// Equivalente certo degli scenari simulati alla prudenza γ richiesta, interpolando tra i valori pubblicati (γ = 0,5/1/1,5/2/3).
+function ceAtGamma(ce, gamma) {
+  if (!ce) return null;
+  const ks = Object.keys(ce).map(Number).filter((k) => Number.isFinite(ce[k])).sort((a, b) => a - b);
+  if (!ks.length) return null;
+  if (gamma <= ks[0]) return ce[ks[0]];
+  if (gamma >= ks[ks.length - 1]) return ce[ks[ks.length - 1]];
+  for (let i = 0; i < ks.length - 1; i++) {
+    if (gamma >= ks[i] && gamma <= ks[i + 1]) { const t = (gamma - ks[i]) / (ks[i + 1] - ks[i]); return ce[ks[i]] * (1 - t) + ce[ks[i + 1]] * t; }
+  }
+  return ce[ks[ks.length - 1]];
+}
 function rgCached(inst, d) {
   const dist = distCached(inst, d);
   if (!dist) return null;
-  if (dist.rg === undefined) dist.rg = riskGain(dist);
+  if (dist.rg === undefined) {
+    const annualVol = Number.isFinite(dist.vol) ? dist.vol : dist.sigma / Math.sqrt(Math.max(d / 365, 1e-6));
+    dist.rg = riskGain({ ...dist, gamma: rgGamma(annualVol) });
+  }
   return dist.rg;
 }
 // Asimmetria del rischio a 1 e 3 anni senza passare dai 400 scenari: bastano il mediano e il 5° percentile della distribuzione
@@ -1528,8 +1552,9 @@ function rowValuesCalc(i) {
   const npShow = shortMode() ? (d) => npShown(i, d) : null; // per le celle: anche i titoli a centesimi
   const v = {
     npx,
-    // Guadagno netto efficiente a 5 anni secondo la prudenza scelta (fisco incluso nella simulazione)
-    plausible: sim?.ce?.['0.5'] ?? sim?.ce1 ?? null,
+    // Guadagno netto efficiente a 5 anni: equivalente certo degli scenari con prudenza scalata sulla volatilità dello strumento
+    // (fisco incluso nella simulazione). Sui solidi ≈ γ=0,5; sui molto volatili γ più alta, così il netto efficiente scende.
+    plausible: sim?.ce ? ceAtGamma(sim.ce, rgGamma(Number.isFinite(r?.forward?.vol) ? r.forward.vol : sim.annualVol)) ?? sim.ce1 ?? null : (sim?.ce1 ?? null),
     // Proiezione deterministica netta (CAGR composto − TER, imposta sulla plusvalenza), in frazione del capitale
     // Algoritmo 019: guadagno netto (moduli 1-3) e, come indicatore principale, netto − MDD storico (modulo 4)
     proj019: r && !r.error ? projOf(i, r, scenarioCagr(r))?.netPct ?? null : null,
@@ -2359,7 +2384,12 @@ function renderDetail(inst, r, d) {
       <div class="kpi"><div class="k">Prezzo</div><div class="v">${eur(q?.priceEur ?? d.history.closesEur.at(-1))}</div><div class="h ${cls(q?.changePct)}">${q ? (q.changePct == null ? 'variazione di oggi non ancora disponibile' : pct(q.changePct, true, 2) + ' oggi') : 'ultima chiusura settimanale'}</div></div>
       ${pj ? `<div class="kpi kpi-main"><div class="k">CAGR netto atteso ${s.mc.years}a su ${eur(amt)}</div><div class="v ${cls(pj.netGain * (1 - Math.min(1, pp.mdd ?? 0)))}">${pj.netGain * (1 - Math.min(1, pp.mdd ?? 0)) > 0 ? '+' : ''}${Math.round(pj.netGain * (1 - Math.min(1, pp.mdd ?? 0))).toLocaleString('it-IT')} € (${pct((pj.netGain * (1 - Math.min(1, pp.mdd ?? 0))) / amt, true)})</div><div class="h">guadagno netto 019 <b>${pj.netGain > 0 ? '+' : ''}${Math.round(pj.netGain).toLocaleString('it-IT')} €</b> (${pct(pj.netPct, true)})${pp.mdd != null ? ` × (1 − MDD storico <b class="neg">${pct(pp.mdd, false, 0)}</b>)` : ' (MDD storico n.d.)'} · CAGR atteso <b>${pct(pp.cagr, false, 2)}</b> = ${pp.cagr > 0 ? '+' : ''}${Math.round(pp.cagr * amt).toLocaleString('it-IT')} €/anno · Modulo 1: CAGR atteso ${pct(pp.cagr, false, 2)} − TER ${pct(pp.ter, false, 2)} = ${pct(pp.net, false, 2)} · Modulo 2: ${eur(amt)} × (1 + ${pct(pp.net, false, 2)})^${s.mc.years} = ${eur(Math.round(pj.gross))}, plusvalenza ${eur(Math.round(pj.gain))} · Modulo 3: imposta ${pct(pp.tax, false, 1)} = ${eur(Math.round(pj.tax))} · a 7 anni: <b>${pj7.netGain > 0 ? '+' : ''}${Math.round(pj7.netGain).toLocaleString('it-IT')} €</b>${pp.mdd != null ? ` · Modulo 4: MDD storico <b class="neg">−${pct(pp.mdd, false, 0)}</b> → capitale minimo ${eur(Math.round(amt * (1 - pp.mdd)))}${pp.vol != null ? `, volatilità ${pct(pp.vol, false, 1)}` : ''}` : ''}</div></div>` : ''}
       ${nr5 != null ? `<div class="kpi kpi-main"><div class="k">Netto Reale 5A (NR5) su ${eur(amt)}</div><div class="v ${cls(nr5)}">${nr5 > 0 ? '+' : ''}${Math.round(nr5 * amt).toLocaleString('it-IT')} €</div><div class="h">guadagno netto medio ${pct(sim.netMean, true)} − ${fracLabel(kNr5)} × perdita media nel 5% peggiore ${pct(sim.es5)} · profilo: ${(NR5_MODES[state.view.nr5Mode] || NR5_MODES.std).label} · netto vero per scenario: tasse italiane, bollo, commissioni e spread</div></div>` : ''}
-      ${sim.ce1 != null ? `<div class="kpi"><div class="k">Guadagno netto efficiente ${s.mc.years}a</div><div class="v ${cls(sim.ce?.['0.5'] ?? sim.ce1)}">${(sim.ce?.['0.5'] ?? sim.ce1) > 0 ? '+' : ''}${Math.round((sim.ce?.['0.5'] ?? sim.ce1) * amt).toLocaleString('it-IT')} €</div><div class="h">equivalente certo tarato sul backtest (γ=0,5: ${sim.ce?.['0.5'] != null ? pct(sim.ce['0.5'], true) : '–'}) · Kelly: <b>${sim.ce1 > 0 ? '+' : ''}${Math.round(sim.ce1 * amt).toLocaleString('it-IT')} €</b> · se accetti tutto il rischio (media): <b>${sim.netMean > 0 ? '+' : ''}${Math.round(sim.netMean * amt).toLocaleString('it-IT')} €</b> · se sei prudente: <b>${sim.ce3 > 0 ? '+' : ''}${Math.round(sim.ce3 * amt).toLocaleString('it-IT')} €</b>${f?.fundamentalsDetail?.evidence != null ? ` · crescita confermata dalle evidenze al ${pct(f.fundamentalsDetail.evidence, false, 0)}` : ''}</div></div>` : ''}
+      ${sim.ce1 != null ? (() => {
+        const vol = Number.isFinite(f?.vol) ? f.vol : sim.annualVol;
+        const g = rgGamma(vol); // prudenza adeguata alla volatilità dello strumento, come nelle colonne della tabella
+        const nef = ceAtGamma(sim.ce, g) ?? sim.ce?.['0.5'] ?? sim.ce1;
+        return `<div class="kpi"><div class="k">Guadagno netto efficiente ${s.mc.years}a</div><div class="v ${cls(nef)}">${nef > 0 ? '+' : ''}${Math.round(nef * amt).toLocaleString('it-IT')} €</div><div class="h">equivalente certo tarato sul backtest, prudenza adeguata alla volatilità (γ=${g.toFixed(1).replace('.', ',')}; sui molto volatili il valore a lungo termine scende). Poco prudente (γ=0,5): <b>${sim.ce?.['0.5'] != null ? `${sim.ce['0.5'] > 0 ? '+' : ''}${Math.round(sim.ce['0.5'] * amt).toLocaleString('it-IT')} €` : '–'}</b> · Kelly (γ=1): <b>${sim.ce1 > 0 ? '+' : ''}${Math.round(sim.ce1 * amt).toLocaleString('it-IT')} €</b> · se accetti tutto il rischio (media): <b>${sim.netMean > 0 ? '+' : ''}${Math.round(sim.netMean * amt).toLocaleString('it-IT')} €</b> · molto prudente (γ=3): <b>${sim.ce3 > 0 ? '+' : ''}${Math.round(sim.ce3 * amt).toLocaleString('it-IT')} €</b>${f?.fundamentalsDetail?.evidence != null ? ` · crescita confermata dalle evidenze al ${pct(f.fundamentalsDetail.evidence, false, 0)}` : ''}</div></div>`;
+      })() : ''}
       <div class="kpi"><div class="k">Perdita massima ${s.mc.years}a</div><div class="v neg">−${pct(sim.maxLoss)}</div><div class="h">${lossLabel}</div></div>
       <div class="kpi"><div class="k">Drawdown mediano ${s.mc.years}a</div><div class="v neg">−${pct(sim.mddMedian)}</div><div class="h">perdita dal picco al minimo nello scenario tipico</div></div>
       ${f?.expected != null ? `<div class="kpi"><div class="k">Rendimento atteso</div><div class="v ${cls(f.expected)}">${pct(f.expected, true)}/anno</div><div class="h">come in tabella ("Atteso / anno") · su ${s.mc.years} anni ${pct((1 + f.expected) ** s.mc.years - 1, true)} lordo (prima di costi e tasse)</div></div>` : ''}

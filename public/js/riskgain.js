@@ -40,31 +40,38 @@ const Z75 = normInv(0.75);
  * @param costs  costi degli ordini in frazione del capitale
  * Restituisce frazioni del capitale; null senza volatilità (non c'è una distribuzione).
  */
-export function riskGain({ lnMean, sigma, tax = 0.26, costs = 0 } = {}) {
+export function riskGain({ lnMean, sigma, tax = 0.26, costs = 0, gamma = 0.5 } = {}) {
   if (!Number.isFinite(lnMean) || !(sigma > 0)) return null;
   const t = Number.isFinite(tax) ? tax : 0.26;
   const c = Number.isFinite(costs) ? costs : 0;
+  // prudenza (avversione al rischio) dell'equivalente certo del guadagno netto efficiente: γ=0,5 di base; chi chiama la alza
+  // con la volatilità dello strumento, così su quelli molto volatili il netto efficiente scende, tanto più sull'orizzonte lungo.
+  const g = Number.isFinite(gamma) && gamma >= 0 ? gamma : 0.5;
+  const g1 = Math.abs(g - 1) < 1e-9; // utilità logaritmica (Kelly): caso limite della formula CRRA
   const net = (z) => {
-    const g = Math.exp(lnMean + z * sigma) - 1;
-    return Math.max(-1, g - (g > 0 ? g * t : 0) - c); // non si può perdere più del capitale
+    const r = Math.exp(lnMean + z * sigma) - 1;
+    return Math.max(-1, r - (r > 0 ? r * t : 0) - c); // non si può perdere più del capitale
   };
   const p75 = net(Z75);
   const median = net(0);
   const finalLoss = Math.max(0, -net(Z05));
   let eg = 0;
   let el = 0;
-  let lg = 0;
-  let ce = 0; // somma di √(1+r): per l'equivalente certo con prudenza γ=0,5 (guadagno netto efficiente) // somma dei logaritmi della ricchezza finale: equivalente certo di Kelly (utilità logaritmica)
+  let lg = 0; // somma dei logaritmi della ricchezza finale: equivalente certo di Kelly (utilità logaritmica)
+  let u = 0; // somma dell'utilità CRRA: ricchezza^(1−γ) (o log ricchezza se γ=1), per l'equivalente certo con prudenza γ
   for (const z of Z) {
     const x = net(z);
     eg += credibleGain(x, p75);
     if (x < 0) el -= x;
-    lg += Math.log(Math.max(1 + x, 0.02)); // stesso limite inferiore dell'equivalente certo degli scenari simulati
-    ce += Math.sqrt(Math.max(1 + x, 0.02));
+    const w = Math.max(1 + x, 0.02); // stesso limite inferiore dell'equivalente certo degli scenari simulati
+    lg += Math.log(w);
+    u += g1 ? Math.log(w) : Math.pow(w, 1 - g);
   }
   const expGain = eg / RG_POINTS;
   const expLoss = el / RG_POINTS;
-  return { expGain, expLoss, balanced: expGain - LOSS_AVERSION * expLoss, median, finalLoss, riskAdj: median - finalLoss, kelly: Math.exp(lg / RG_POINTS) - 1, eff: (ce / RG_POINTS) ** 2 - 1 };
+  // equivalente certo CRRA: (media di w^(1−γ))^(1/(1−γ)) − 1; per γ=1 è exp(media di ln w) − 1 (Kelly). Per γ=0,5 coincide con (media di √w)² − 1.
+  const eff = g1 ? Math.exp(u / RG_POINTS) - 1 : Math.pow(u / RG_POINTS, 1 / (1 - g)) - 1;
+  return { expGain, expLoss, balanced: expGain - LOSS_AVERSION * expLoss, median, finalLoss, riskAdj: median - finalLoss, kelly: Math.exp(lg / RG_POINTS) - 1, eff };
 }
 
 /**

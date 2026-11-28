@@ -198,14 +198,14 @@ test('differenza tra prezzo più probabile a 6 mesi e prezzo attuale: colonna, i
 test('rischio: stress test, guadagno efficiente, bilanciato e corretto per il rischio a 1, 3 e 5 anni; filtri sulle probabilità', async () => {
   const { INDICATORS, RG_PERIODS, RISK_KEYS, PROB_FILTERS, balKey, radjKey, activeFilters, passes } = await import('../public/js/filters.js');
   assert.deepEqual(RG_PERIODS.map(([d]) => d), [365, 1095, 1825]);
-  assert.deepEqual(RISK_KEYS, ['stress', 'effNet', 'bal365', 'bal1095', 'bal1825', 'radj365', 'radj1095', 'radj1825', 'asym365', 'asym1095', 'asym1825']);
+  assert.deepEqual(RISK_KEYS, ['stress', 'effNet', 'bal365', 'bal730', 'bal1095', 'bal1825', 'radj365', 'radj1095', 'radj1825', 'asym365', 'asym1095', 'asym1825']);
   // asimmetria del rischio: rapporto (non percentuale), più basso = meglio; ∞ non passa un filtro con massimo
   for (const k of ['asym365', 'asym1095', 'ratioFinal']) assert.ok(INDICATORS.some((x) => x.key === k && !x.pct && /Asimmetria del rischio/.test(x.label)), k);
   const as = activeFilters({ asym365: { max: '1' } });
   assert.equal(passes({ asym365: 0.8 }, as), true);
   assert.equal(passes({ asym365: 1.31 }, as), false);
   assert.equal(passes({ asym365: Infinity }, as), false);
-  for (const k of ['stress', 'plausible', balKey(365), balKey(1095), 'balanced', radjKey(365), radjKey(1095), 'riskAdj', 'probLoss', 'prob50']) assert.ok(INDICATORS.some((x) => x.key === k && x.pct), k);
+  for (const k of ['stress', 'plausible', balKey(365), balKey(730), balKey(1095), balKey(1825), radjKey(365), radjKey(1095), 'riskAdj', 'probLoss', 'prob50']) assert.ok(INDICATORS.some((x) => x.key === k && x.pct), k);
   assert.equal(new Set(INDICATORS.map((x) => x.key)).size, INDICATORS.length, 'nessun indicatore doppio');
   assert.deepEqual(PROB_FILTERS.map(([k]) => k), ['probLoss', 'prob50']);
   // probabilità di perdita tra 5% e 20%, probabilità di guadagno oltre il 50% tra 30% e 80%
@@ -264,16 +264,3 @@ test('guadagno efficiente (Kelly) meno stress test a 1, 3 e 5 anni: chiavi, indi
   assert.equal(passes({ ks1825: 500 }, a), true);
 });
 
-test('(capitale + mediano + atteso) / capitale dopo il rischio proprio, in %, a 1, 3 e 5 anni', async () => {
-  const { INDICATORS, CAPR_KEYS, capRKey, activeFilters, passes } = await import('../public/js/filters.js');
-  assert.deepEqual(CAPR_KEYS, ['capR365', 'capR1095', 'capR1825']);
-  assert.equal(capRKey(1825), 'capR1825');
-  for (const k of CAPR_KEYS) assert.ok(INDICATORS.some((x) => x.key === k && x.pct && /capitale dopo il rischio proprio/.test(x.label)), k);
-  assert.equal(new Set(INDICATORS.map((x) => x.key)).size, INDICATORS.length, 'nessun indicatore doppio');
-  const value = (med, growth, spec, cap) => (cap + med + growth) / (cap * Math.exp(-spec)) - 1;
-  const v = value(580, 6410, 0.494, 10000);
-  assert.ok(Math.abs(v - 1.785) < 0.01);
-  const a = activeFilters({ capR1825: { min: '0' } });
-  assert.equal(passes({ capR1825: v }, a), true);
-  assert.equal(passes({ capR1825: -0.2 }, a), false);
-});

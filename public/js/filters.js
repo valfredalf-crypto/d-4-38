@@ -13,10 +13,6 @@ export const simMidKey = (days) => SIM_KEY + days;
 export const SIM_ADJ = [[365, '1 anno'], [1095, '3 anni'], [1825, '5 anni']];
 export const simAdjKey = (days) => 'simAdj' + days;
 export const SIM_ADJ_KEYS = SIM_ADJ.map(([d]) => simAdjKey(d));
-// (capitale + guadagno mediano netto del periodo + rendimento atteso del periodo) ÷ capitale temporaneo dopo il rischio
-// proprio dello strumento, in percentuale (−1) e in euro. A 1, 3 e 5 anni.
-export const capRKey = (days) => 'capR' + days;
-export const CAPR_KEYS = SIM_ADJ.map(([d]) => capRKey(d));
 export const SIM_P_KEY = 'simP';
 export const SIM_P_LEVELS = [70, 80, 90];
 // Probabilità di guadagno a 1 e 3 anni: dal modello delle previsioni (la «P» mostrata sotto il netto più probabile)
@@ -44,11 +40,13 @@ export const RANGE_KEYS = [...RANGE_COLS.flatMap(([k, d]) => [k, d]), ...SPREAD_
 // Rischio: guadagno bilanciato crescita/rischio e guadagno corretto per il rischio a 1 e 3 anni (modello delle previsioni)
 // e a 5 anni (scenari simulati), perdita nello stress test (mercato −30% × beta) e guadagno netto efficiente
 export const RG_PERIODS = [[365, '1 anno'], [1095, '3 anni'], [1825, '5 anni']];
+// Guadagno bilanciato crescita/rischio: a 1, 2, 3 e 5 anni (netto più probabile − 2,25 × perdite attese dalla volatilità e crescita)
+export const BAL_PERIODS = [[365, 1, '1 anno'], [730, 2, '2 anni'], [1095, 3, '3 anni'], [1825, 5, '5 anni']];
 export const balKey = (days) => 'bal' + days;
 export const radjKey = (days) => 'radj' + days;
 // Asimmetria del rischio: perdita finale nel 5% peggiore ÷ guadagno tipico (mediano); sotto 1 il guadagno tipico supera la perdita sfavorevole
 export const asymKey = (days) => 'asym' + days;
-export const RISK_KEYS = ['stress', 'effNet', ...RG_PERIODS.map(([d]) => balKey(d)), ...RG_PERIODS.map(([d]) => radjKey(d)), ...RG_PERIODS.map(([d]) => asymKey(d))];
+export const RISK_KEYS = ['stress', 'effNet', ...BAL_PERIODS.map(([d]) => balKey(d)), ...RG_PERIODS.map(([d]) => radjKey(d)), ...RG_PERIODS.map(([d]) => asymKey(d))];
 // Sezione «Qualità»: punteggio (0–100), crescita degli utili attesa e rendimento atteso del periodo a 1, 3 e 5 anni
 export const erKey = (days) => 'er' + days;
 export const QUALITY_KEYS = ['qScore', 'qGrowth', ...RG_PERIODS.map(([d]) => erKey(d))];
@@ -77,8 +75,9 @@ export const INDICATORS = [
   { key: 'plausible', label: 'Guadagno netto efficiente 5a (prudenza scelta)', pct: true },
   ...RG_PERIODS.map(([d, l]) => ({ key: ksKey(d), label: `Guadagno netto efficiente (Kelly) − perdita in stress test, ${l} (€)`, pct: false, eur: true, strict: true })),
   { key: balKey(365), label: 'Guadagno bilanciato crescita/rischio a 1 anno', pct: true },
+  { key: balKey(730), label: 'Guadagno bilanciato crescita/rischio a 2 anni', pct: true },
   { key: balKey(1095), label: 'Guadagno bilanciato crescita/rischio a 3 anni', pct: true },
-  { key: 'balanced', label: 'Guadagno bilanciato crescita/rischio 5a', pct: true },
+  { key: balKey(1825), label: 'Guadagno bilanciato crescita/rischio a 5 anni', pct: true },
   { key: radjKey(365), label: 'Guadagno corretto per il rischio a 1 anno', pct: true },
   { key: radjKey(1095), label: 'Guadagno corretto per il rischio a 3 anni', pct: true },
   { key: 'riskAdj', label: 'Guadagno corretto per il rischio 5a', pct: true },
@@ -104,7 +103,6 @@ export const INDICATORS = [
   ...SIM_MID.map(([d, , l]) => ({ key: simMidKey(d), label: `Guadagno netto mediano su 2.000 scenari, ${l} (€)`, pct: false, eur: true, strict: true })),
   { key: SIM_KEY, label: 'Guadagno netto mediano su 2.000 scenari, 5 anni (€)', pct: false, eur: true, strict: true },
   ...SIM_ADJ.map(([d, l]) => ({ key: simAdjKey(d), label: `Netto mediano 2.000 scenari tolte le perdite, ${l} (€)`, pct: false, eur: true, strict: true })),
-  ...SIM_ADJ.map(([d, l]) => ({ key: capRKey(d), label: `(Capitale + mediano + rendimento atteso) ÷ capitale dopo il rischio proprio − 1, ${l} (%)`, pct: true })),
   ...P_GAIN_PERIODS.map(([d, l]) => ({ key: p90Key(d), label: `Guadagno netto nel 90% degli scenari a ${l} (€)`, pct: false, eur: true, strict: true })),
   { key: SIM_P90_KEY, label: 'Guadagno netto nel 90% degli scenari a 5 anni (€, 2.000 scenari)', pct: false, eur: true, strict: true },
   ...P_GAIN_PERIODS.map(([d, l]) => ({ key: pGainKey(d), label: `Probabilità di guadagno a ${l}`, pct: true })),
@@ -157,7 +155,7 @@ export const PRESETS = [
   { label: 'Sortino > 1', filters: { sortino: { min: 1 } } },
   { label: 'Rapporto < 1', filters: { ratio: { max: 1 } } },
   { label: 'Rapporto < 2', filters: { ratio: { max: 2 } } },
-  { label: 'Guadagno bilanciato > 15%', filters: { balanced: { min: 15 } } },
+  { label: 'Guadagno bilanciato > 15%', filters: { [balKey(1825)]: { min: 15 } } },
   { label: 'Guad. bilanciato / perdita max > 0,5', filters: { balancedOverLoss: { min: 0.5 } } },
   { label: 'Guad. medio / perdita max > 0,7', filters: { meanOverLoss: { min: 0.7 } } },
   { label: 'Netto 019 / perdita max > 0,5', filters: { net019OverLoss: { min: 0.5 } } },

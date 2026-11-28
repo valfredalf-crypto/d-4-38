@@ -11,12 +11,12 @@ import { distanceFrom } from './range.js';
 import { evaluateSolid, stampAlerts } from './solid-alerts.js';
 import { analystView, combineForecasts } from './analysts.js';
 import { AN_MIN_RELIABLE, AN_EXTREME, ETF_UPSIDE_CAP, DIV_EXTREME, doubtfulTarget, compareConsensus, compareDividend, recoLabel } from './consensus.js';
-import { INDICATORS, PRESETS, NP_FILTER_PERIODS, NP_FILTER_LEVELS, SIM_KEY, SIM_MID, simMidKey, SIM_ADJ, simAdjKey, SIM_ADJ_KEYS, capRKey, CAPR_KEYS, SIM_P_KEY, SIM_P_LEVELS, P_GAIN_PERIODS, pGainKey, p90Key, SIM_P90_KEY, P90_KEYS, P90_LEVELS, AN_KEYS, PX_KEYS, PX_DIFF_LEVELS, RANGE_COLS, RANGE_KEYS, SPREAD_COLS, PM6_DAYS, PM6_LEVELS, PM6_NOW_LEVELS, RG_PERIODS, balKey, radjKey, asymKey, erKey, QUALITY_KEYS, pdKey, PD_KEYS, ksKey, KS_KEYS, RISK_KEYS, PROB_FILTERS, AN_UP_LEVELS, AN_N_LEVELS, DIV_LEVELS, npFilterKey, parseNum, activeFilters, passes } from './filters.js';
+import { INDICATORS, PRESETS, NP_FILTER_PERIODS, NP_FILTER_LEVELS, SIM_KEY, SIM_MID, simMidKey, SIM_ADJ, simAdjKey, SIM_ADJ_KEYS, BAL_PERIODS, SIM_P_KEY, SIM_P_LEVELS, P_GAIN_PERIODS, pGainKey, p90Key, SIM_P90_KEY, P90_KEYS, P90_LEVELS, AN_KEYS, PX_KEYS, PX_DIFF_LEVELS, RANGE_COLS, RANGE_KEYS, SPREAD_COLS, PM6_DAYS, PM6_LEVELS, PM6_NOW_LEVELS, RG_PERIODS, balKey, radjKey, asymKey, erKey, QUALITY_KEYS, pdKey, PD_KEYS, ksKey, KS_KEYS, RISK_KEYS, PROB_FILTERS, AN_UP_LEVELS, AN_N_LEVELS, DIV_LEVELS, npFilterKey, parseNum, activeFilters, passes } from './filters.js';
 import { riskGain, probNetAtLeast, netQuantile } from './riskgain.js';
 import { DEFAULT_OUTLOOK } from './outlook.js';
 import { qualityScore } from './quality.js';
 import { WATCH_KEY, FAV_FOLDER, parseWatch, addWatch, removeWatch, cardFileName, cardDocument } from './watch.js';
-import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS } from './montecarlo.js';
+import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, phase1Check, maxGrowthScore } from './funnel.js';
 import { project, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
@@ -863,7 +863,7 @@ const HIST_COLS = [
 const HIST_KEYS = HIST_COLS.map(([k]) => k);
 const simYears = () => state.settings.mc.years || 5;
 const simCount = () => eur0(state.settings.mc.sims || 2000).slice(0, -2);
-const npViewSort = (key) => /^np\d+$/.test(key) || HIST_KEYS.includes(key) || key === 'tScore' || key === SIM_KEY || key === SIM_P_KEY || /^pG\d+$/.test(key) || P90_KEYS.includes(key) || AN_KEYS.includes(key) || PX_KEYS.includes(key) || RANGE_KEYS.includes(key) || key === 'expected' || key === 'mgScore' || RISK_KEYS.includes(key) || QUALITY_KEYS.includes(key) || PD_KEYS.includes(key) || KS_KEYS.includes(key) || SIM_ADJ_KEYS.includes(key) || CAPR_KEYS.includes(key) || SIM_MID.some(([d]) => simMidKey(d) === key);
+const npViewSort = (key) => /^np\d+$/.test(key) || HIST_KEYS.includes(key) || key === 'tScore' || key === SIM_KEY || key === SIM_P_KEY || /^pG\d+$/.test(key) || P90_KEYS.includes(key) || AN_KEYS.includes(key) || PX_KEYS.includes(key) || RANGE_KEYS.includes(key) || key === 'expected' || key === 'mgScore' || RISK_KEYS.includes(key) || QUALITY_KEYS.includes(key) || PD_KEYS.includes(key) || KS_KEYS.includes(key) || SIM_ADJ_KEYS.includes(key) || BAL_PERIODS.some(([d]) => balKey(d) === key) || SIM_MID.some(([d]) => simMidKey(d) === key);
 const npSortKey = () => (/^np\d+$/.test(state.view.sort.key) ? state.view.sort.key : 'np' + state.view.np);
 // Titoli a centesimi (prezzo sotto 0,50 €): spread e liquidità rendono inaffidabile ogni previsione, quindi nessun netto più probabile
 const PENNY_MIN_EUR = 0.5;
@@ -1169,6 +1169,8 @@ function mgCell(r) {
 // guadagno netto efficiente, guadagno bilanciato crescita/rischio e guadagno corretto per il rischio a 1, 3 e 5 anni.
 const rgShort = (d) => (d === 1825 ? `${simYears()}a` : d === 365 ? '1a' : '3a');
 const rgLong = (d, l) => (d === 1825 ? `${simYears()} anni` : l);
+const balShort = (d) => (d === 365 ? '1a' : d === 730 ? '2a' : d === 1095 ? '3a' : `${simYears()}a`);
+const balLong = (d) => (d === 365 ? '1 anno' : d === 730 ? '2 anni' : d === 1095 ? '3 anni' : `${simYears()} anni`);
 const rgSrc = (d) => (d === 1825 ? `sui ${simCount()} scenari simulati, come nella scheda dello strumento` : 'sulla distribuzione del modello delle previsioni (lo stesso del netto più probabile)');
 const asymOf = (x, published = null) => (!x || x.median == null || x.finalLoss == null ? null : Number.isFinite(published) ? published : x.median > 0 ? x.finalLoss / x.median : Infinity);
 // oltre 99 (o senza guadagno tipico positivo, dove il rapporto non ha un valore finito) si mostra «> 99»
@@ -1178,7 +1180,7 @@ function riskHeads(all = false) {
   const cols = [
     ['stress', 'Perdita in stress test', 'Stress test', 'Perdita temporanea stimata in una recessione: il mercato azionario scende del 30% (parte di mercato: beta × 30%) e, insieme, il rischio proprio dello strumento, cioè la volatilità non spiegata dal mercato, va male di una deviazione standard annua. Sul capitale impostato. Sotto: la sola parte di mercato e la probabilità, secondo la stessa previsione usata per la probabilità di perdita, di perdere almeno tanto entro 1 anno. Per un indice ampio coincide con beta × 30%; per un titolo volatile è più alta. Senza beta si usa 1. Non vale per le criptovalute. È uno scenario, non una previsione. Tocca per ordinare dalla perdita più piccola.'],
     ['effNet', `Guadagno netto efficiente ${simYears()}a`, `Netto effic. ${simYears()}a`, `Lo stesso «Guadagno netto efficiente» della scheda dello strumento: guadagno sicuro che vale quanto l’insieme incerto dei ${simCount()} scenari a ${simYears()} anni (equivalente certo), al netto di imposte e costi, sul capitale impostato. Più rischio = valore più basso a parità di guadagno medio. Tocca per ordinare dal più alto.`],
-    ...RG_PERIODS.map(([d, l]) => [balKey(d), `Guadagno bilanciato crescita/rischio ${rgLong(d, l)}`, `Bilanciato ${rgShort(d)}`, `Lo stesso «Guadagno bilanciato crescita/rischio» della scheda dello strumento, a ${rgLong(d, l)}: guadagni attesi (quelli estremi, oltre il 75° percentile, pesano sempre meno) − 2,25 × perdite attese, su tutti gli scenari, ${rgSrc(d)}. Una perdita pesa 2,25 volte un guadagno della stessa entità. Sotto, il valore in euro sul capitale impostato. Tocca per ordinare dal più alto.`]),
+    ...BAL_PERIODS.map(([d]) => [balKey(d), `Guadagno bilanciato crescita/rischio ${balLong(d)}`, `Bilanciato ${balShort(d)}`, `Guadagno bilanciato crescita/rischio a ${balLong(d)}: netto più probabile del periodo − 2,25 × perdite attese. Le perdite attese vengono dalla distribuzione del modello (volatilità dello strumento ridotta dalle sue prospettive di crescita), quindi una crescita forte abbassa la perdita attesa. Una perdita pesa 2,25 volte un guadagno della stessa entità. Sotto, il valore in euro sul capitale impostato. Tocca per ordinare dal più alto.`]),
     ...RG_PERIODS.map(([d, l]) => [radjKey(d), `Guadagno corretto per il rischio ${rgLong(d, l)}`, `Corr. rischio ${rgShort(d)}`, `Lo stesso «Guadagno corretto per il rischio» della scheda dello strumento, a ${rgLong(d, l)}: guadagno tipico (mediano) − perdita finale nel caso sfavorevole (5% peggiore degli scenari), ${rgSrc(d)}. Sotto, il valore in euro sul capitale impostato. Tocca per ordinare dal più alto.`]),
     ...RG_PERIODS.map(([d, l]) => [asymKey(d), `Asimmetria del rischio ${rgLong(d, l)}`, `Asimmetria ${rgShort(d)}`, `La stessa «Asimmetria del rischio» della scheda dello strumento, a ${rgLong(d, l)}: perdita finale nel caso sfavorevole (5% peggiore degli scenari) ÷ guadagno tipico (mediano), ${rgSrc(d)}. Sotto 1 (✓) il guadagno tipico è più grande della perdita sfavorevole; da 1 in su (⚠) la perdita sfavorevole pesa di più; «> 99» se il rapporto supera 99 o se il guadagno tipico non è positivo (il rapporto non ha un valore finito). Più basso = meglio. Tocca per ordinare dal più basso.`]),
   ];
@@ -1203,9 +1205,9 @@ function riskCells(r) {
   }
   if (r.effNet == null) out.push('<td class="num rk-col muted" title="Guadagno netto efficiente non disponibile: mancano gli scenari simulati per questo strumento">–</td>');
   else out.push(`<td class="num rk-col ${cls(r.effNet)}" title="Guadagno netto efficiente a ${simYears()} anni: ${sEur(r.effNet)} su ${eur0(amt)} (${pct(r.plausible, true, 1)}): equivalente certo dei ${simCount()} scenari, dopo imposte e costi."><b class="big">${sEur(r.effNet)}</b><span class="eur">${pct(r.plausible, true, 1)}</span></td>`);
-  for (const [d, l] of RG_PERIODS) {
-    const x = r['rg' + d];
-    out.push(!x || x.balanced == null ? `<td class="num rk-col muted" title="Guadagno bilanciato a ${rgLong(d, l)} non disponibile (previsione o volatilità mancante)">–</td>` : `<td class="num rk-col ${cls(x.balanced)}" title="Guadagno bilanciato crescita/rischio a ${rgLong(d, l)}: guadagni attesi ${pct(x.expGain, true)} − 2,25 × perdite attese ${pct(x.expLoss)} = ${pct(x.balanced, true)} (${sEur(x.balanced * amt)} su ${eur0(amt)}), ${rgSrc(d)}."><b class="big">${pct(x.balanced, true, 1)}</b><span class="eur">${sEur(x.balanced * amt)}</span></td>`);
+  for (const [d] of BAL_PERIODS) {
+    const x = r['balx' + d];
+    out.push(!x ? `<td class="num rk-col muted" title="Guadagno bilanciato a ${balLong(d)} non disponibile (previsione o volatilità mancante)">–</td>` : `<td class="num rk-col ${cls(x.value)}" title="Guadagno bilanciato crescita/rischio a ${balLong(d)}: netto più probabile ${pct(x.median, true)} − 2,25 × perdite attese ${pct(LOSS_AVERSION * x.expLoss)} = ${pct(x.value, true)} (${sEur(x.value * amt)} su ${eur0(amt)}). Perdite dalla distribuzione del modello: volatilità ridotta dalla crescita."><b class="big">${pct(x.value, true, 1)}</b><span class="eur">${sEur(x.value * amt)}</span></td>`);
   }
   for (const [d, l] of RG_PERIODS) {
     const x = r['rg' + d];
@@ -1379,31 +1381,6 @@ function ksCells(r) {
     return `<td class="num ks-col ${cls(v)}" title="A ${rgLong(d, l)}: guadagno netto efficiente con la previsione di Kelly ${sEur(x.kelly * amt)} (${pct(x.kelly, true, 1)}) − perdita in stress test ${eur0(x.stress * amt)} (${pct(x.stress, false, 1)}, mercato −30% più rischio proprio) = ${sEur(v)} su ${eur0(amt)}, ${rgSrc(d)}."><b class="big">${sEur(v)}</b><span class="eur">Kelly ${sEur(x.kelly * amt)} − stress ${eur0(x.stress * amt)}</span></td>`;
   }).join('');
 }
-// (capitale + guadagno mediano netto del periodo + rendimento atteso del periodo) ÷ capitale temporaneo dopo il rischio
-// proprio dello strumento, in percentuale (−1) e in euro. A 1, 3 e 5 anni.
-function capRHeads() {
-  return SIM_ADJ.map(([d, l]) => {
-    const k = capRKey(d);
-    const lab = d === 1825 ? `${simYears()} anni` : l;
-    const th = document.createElement('th');
-    const on = state.view.sort.key === k;
-    th.className = 'num cr-col' + (on ? ' sorted' : '');
-    th.dataset.sort = k;
-    th.title = `A ${lab}, in percentuale e in euro: (capitale + guadagno netto mediano dei ${simCount()} scenari del periodo + rendimento atteso del periodo) ÷ capitale temporaneo dopo il rischio proprio dello strumento (capitale meno la perdita da volatilità propria, la stessa dello stress test), meno 1. Positivo: quello che ti aspetti supera il capitale che resta dopo il rischio proprio. Non vale per le criptovalute. Tocca per ordinare dal più alto.`;
-    th.innerHTML = `<span class="l">Atteso ÷ capitale dopo il rischio proprio ${lab}</span><span class="s">Atteso÷cap. rischio ${rgShort(d)}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
-    return th;
-  });
-}
-function capRCells(r) {
-  const amt = state.settings.mc.amount || 10000;
-  return SIM_ADJ.map(([d, l]) => {
-    const x = r['capRx' + d];
-    const lab = d === 1825 ? `${simYears()} anni` : l;
-    if (!x) return `<td class="num cr-col muted" title="Non disponibile a ${lab}: mancano gli scenari, il rendimento atteso o lo stress test (criptovalute)${d !== 1825 ? '. Gli scenari a 1 e 3 anni arrivano con il prossimo aggiornamento dei dati' : ''}">–</td>`;
-    const num = amt + x.med + x.growth;
-    return `<td class="num cr-col ${cls(x.value)}" title="A ${lab}: (capitale ${eur0(amt)} + mediano ${sEur(x.med)} + rendimento atteso ${sEur(x.growth)} = ${eur0(num)}) ÷ capitale temporaneo dopo il rischio proprio ${eur0(x.tempCap)} (perdita da rischio proprio ${eur0(x.loss)}) − 1 = ${pct(x.value, true, 1)}, cioè ${sEur(x.value * amt)} su ${eur0(amt)} (rapporto ${nf2.format(x.ratio)})."><b class="big">${pct(x.value, true, 1)}</b><span class="eur">${sEur(x.value * amt)}</span><span class="eur">${eur0(num)} ÷ ${eur0(x.tempCap)}</span></td>`;
-  }).join('');
-}
 function pxCells(r) {
   const now = r.price;
   const med = r.pxMed;
@@ -1428,13 +1405,12 @@ function mInd(r) {
     const three = (key) => RG_PERIODS.map(([d]) => { const x = r['rg' + d]?.[key]; return `${rgShort(d)} <b class="${cls(x)}">${x != null ? pct(x, true, 1) : '–'}</b>`; }).join(' · ');
     if (r.stress != null || r.effNet != null) parts.push(`${r.stress != null ? `Stress test (mercato −30% + rischio proprio) <b class="${r.stress > 0 ? 'neg' : ''}">${r.stress > 0 ? '−' : ''}${eur0(r.stress * amt)}</b>${r.stressP1 != null ? ` (prob. in 1 anno ${pct(r.stressP1, false, 0)})` : ''}` : ''}${r.stress != null && r.effNet != null ? ' · ' : ''}${r.effNet != null ? `Guadagno netto efficiente ${simYears()}a <b class="${cls(r.effNet)}">${sEur(r.effNet)}</b>` : ''}`);
     if (RG_PERIODS.some(([d]) => r['rg' + d])) {
-      parts.push(`Guadagno bilanciato crescita/rischio: ${three('balanced')}`);
+      parts.push(`Guadagno bilanciato crescita/rischio: ${BAL_PERIODS.map(([d]) => { const x = r['balx' + d]; return `${balShort(d)} <b class="${x ? cls(x.value) : ''}">${x ? pct(x.value, true, 1) : '–'}</b>`; }).join(' · ')}`);
       parts.push(`Guadagno corretto per il rischio: ${three('riskAdj')}`);
       { const q = r.q; if (q || r.qGrowth != null) parts.push(`${q ? `Punteggio qualità <b>${Math.round(q.score)}</b> · ` : ''}crescita utili <b class="${cls(r.qGrowth)}">${r.qGrowth != null ? pct(r.qGrowth, true, 1) : '–'}</b> · rend. atteso ${RG_PERIODS.map(([d]) => { const x = r[erKey(d)]; return `${rgShort(d)} <b class="${cls(x)}">${x != null ? pct(x, true, 0) : '–'}</b>`; }).join(' · ')}`); }
       { const amt2 = state.settings.mc.amount || 10000; const hs = [[365, '1a'], [1095, '3a'], [1825, `${simYears()}a`]].filter(([d]) => r.simH?.[d]); if (hs.length) parts.push(`Mediano ${simCount()} scenari: ${hs.map(([d, s]) => { const x = r.simH[d]; return `${s} <b class="${cls(x.median)}">${sEur(x.median * amt2)}</b>${x.expLoss != null ? ` (perdite attese ${x.expLoss > 0 ? '−' : ''}${eur0(x.expLoss * amt2)}; tolte le perdite <b class="${cls(x.median - x.expLoss)}">${sEur((x.median - x.expLoss) * amt2)}</b>)` : ''}`; }).join(' · ')}`); }
       if (RG_PERIODS.some(([d]) => r['pdx' + d])) parts.push(`Differenziale probabilità: ${RG_PERIODS.map(([d]) => { const x = r['pdx' + d]; return `${rgShort(d)} <b class="${x ? cls(x.diff) : ''}">${x ? ptFmt(x.diff) : '–'}</b>`; }).join(' · ')}`);
       if (RG_PERIODS.some(([d]) => r['ksx' + d])) parts.push(`Efficiente (Kelly) − stress test: ${RG_PERIODS.map(([d]) => { const x = r['ksx' + d]; const amt3 = state.settings.mc.amount || 10000; return `${rgShort(d)} <b class="${x ? cls(x.value) : ''}">${x ? sEur(x.value * amt3) : '–'}</b>`; }).join(' · ')}`);
-      if (SIM_ADJ.some(([d]) => r['capRx' + d])) parts.push(`Atteso ÷ capitale dopo il rischio proprio: ${SIM_ADJ.map(([d]) => { const x = r['capRx' + d]; return `${rgShort(d)} <b class="${x ? cls(x.value) : ''}">${x ? pct(x.value, true, 1) : '–'}</b>`; }).join(' · ')}`);
       parts.push(`Asimmetria del rischio: ${RG_PERIODS.map(([d]) => { const v = r[asymKey(d)]; return `${rgShort(d)} <b class="${v == null ? '' : v < 1 ? 'pos' : 'neg'}">${asymFmt(v)}</b>`; }).join(' · ')}`);
     }
     if (r.probLoss != null) parts.push(`Probabilità ${simYears()}a: perdita <b>${pct(r.probLoss, false, 0)}</b>${r.prob50 != null ? ` · guadagno &gt; 50% <b>${pct(r.prob50, false, 0)}</b>` : ''}`);
@@ -1783,22 +1759,16 @@ function rowValuesCalc(i) {
   v.effNet = v.plausible != null ? v.plausible * (state.settings.mc.amount || 10000) : null;
   for (const [d] of SIM_MID) Object.defineProperty(v, simMidKey(d), { enumerable: false, configurable: true, get: () => (v.simH[d] ? v.simH[d].median * (state.settings.mc.amount || 10000) : null) });
   for (const [d] of SIM_ADJ) Object.defineProperty(v, simAdjKey(d), { enumerable: false, configurable: true, get: () => { const x = v.simH[d]; return x && x.expLoss != null ? (x.median - x.expLoss) * (state.settings.mc.amount || 10000) : null; } });
-  // (capitale + guadagno mediano netto del periodo + rendimento atteso del periodo) ÷ capitale temporaneo dopo il rischio
-  // proprio dello strumento (capitale × e^(−volatilità propria), la stessa dello stress test), meno 1: percentuale ed euro.
-  for (const [d] of SIM_ADJ) {
-    Object.defineProperty(v, 'capRx' + d, { enumerable: false, configurable: true, get: () => {
-      const x = v.simH[d];
-      const er = npShown(i, d)?.periodMove;
-      if (!x || x.median == null || !Number.isFinite(er) || !Number.isFinite(v.stressSpec)) return null;
-      const amt = state.settings.mc.amount || 10000;
-      const tempCap = amt * Math.exp(-v.stressSpec);
-      if (!(tempCap > 0)) return null;
-      const med = x.median * amt;
-      const growth = er * amt;
-      const ratio = (amt + med + growth) / tempCap;
-      return { med, growth, tempCap, loss: amt - tempCap, ratio, value: ratio - 1 };
+  // Guadagno bilanciato crescita/rischio: netto più probabile del periodo − 2,25 × perdite attese (dalla distribuzione
+  // del modello: volatilità ridotta dalla crescita). A 1, 2, 3 e 5 anni.
+  for (const [d] of BAL_PERIODS) {
+    Object.defineProperty(v, 'balx' + d, { enumerable: false, configurable: true, get: () => {
+      const np = npCached(i, d);
+      const rg = rgCached(i, d);
+      if (!np || np.median == null || !rg || rg.expLoss == null) return null;
+      return { median: np.median, expLoss: rg.expLoss, value: np.median - LOSS_AVERSION * rg.expLoss };
     } });
-    Object.defineProperty(v, capRKey(d), { enumerable: false, configurable: true, get: () => v['capRx' + d]?.value ?? null });
+    Object.defineProperty(v, balKey(d), { enumerable: false, configurable: true, get: () => v['balx' + d]?.value ?? null });
   }
   // sezione «Qualità»: punteggio e crescita degli utili attesa
   Object.defineProperty(v, 'q', { enumerable: false, configurable: true, get: () => qCached(i) });
@@ -1809,7 +1779,6 @@ function rowValuesCalc(i) {
       ? () => (sim && sim.balanced != null && sim.finalLoss != null && sim.netMedian != null ? { balanced: sim.balanced, expGain: sim.expGain, expLoss: sim.expLoss, median: sim.netMedian, finalLoss: sim.finalLoss, riskAdj: sim.netMedian - sim.finalLoss } : null)
       : () => rgCached(i, d);
     Object.defineProperty(v, 'rg' + d, { enumerable: false, configurable: true, get });
-    Object.defineProperty(v, balKey(d), { enumerable: false, configurable: true, get: () => get()?.balanced ?? null });
     Object.defineProperty(v, radjKey(d), { enumerable: false, configurable: true, get: () => get()?.riskAdj ?? null });
     // asimmetria del rischio: perdita finale nel 5% peggiore ÷ guadagno tipico; ∞ se il guadagno tipico non è positivo.
     // A 5 anni è il rapporto pubblicato con gli scenari (lo stesso della scheda).
@@ -1893,7 +1862,7 @@ function render() {
   }
   document.body.classList.toggle('np-mode', shortMode());
   // intestazioni delle 9 colonne dei periodi, subito dopo «Strumento»
-  $$('#table thead th.np-col, #table thead th.px-col, #table thead th.rg-col, #table thead th.mg-col, #table thead th.sim-col, #table thead th.sa-col, #table thead th.cr-col, #table thead th.simp-col, #table thead th.pd-col, #table thead th.rk-col, #table thead th.ks-col, #table thead th.q-col, #table thead th.an-col, #table thead th.trend-col, #table thead th.hist-col').forEach((th) => th.remove());
+  $$('#table thead th.np-col, #table thead th.px-col, #table thead th.rg-col, #table thead th.mg-col, #table thead th.sim-col, #table thead th.sa-col, #table thead th.simp-col, #table thead th.pd-col, #table thead th.rk-col, #table thead th.ks-col, #table thead th.q-col, #table thead th.an-col, #table thead th.trend-col, #table thead th.hist-col').forEach((th) => th.remove());
   document.body.classList.toggle('solid-mode', solidMode());
   if (shortMode()) {
     const nameTh = $('#table thead th[data-sort="name"]');
@@ -1916,7 +1885,6 @@ function render() {
     // guadagno netto sui 2.000 scenari simulati a 1, 3 e 5 anni: valore mediano (attendibile), non la media
     for (const th of simHeads()) { after.after(th); after = th; }
     for (const th of simAdjHeads()) { after.after(th); after = th; }
-    for (const th of capRHeads()) { after.after(th); after = th; }
     // guadagno netto raggiunto o superato nel 90% degli scenari, in euro: 1 e 3 anni dal modello delle previsioni, 5 anni dagli scenari simulati
     for (const [k, l, s, src] of [...P_GAIN_PERIODS.map(([d, l]) => [p90Key(d), l, d === 365 ? '1a' : '3a', 'secondo il modello delle previsioni (lo stesso del netto più probabile)']), [SIM_P90_KEY, `${simYears()} anni`, `${simYears()}a`, `sui ${simCount()} scenari simulati`]]) {
       const th = document.createElement('th');
@@ -1958,7 +1926,7 @@ function render() {
   // «Netto più probabile»: all'apertura i dati statici (di ore fa) vengono sostituiti dopo pochi secondi da quelli live e la
   // classifica cambiava a vista d'occhio. Si mostra solo con i dati aggiornati (al massimo 25 s di attesa).
   if (STATIC && shortMode() && !state.liveReady && performance.now() < 25000) {
-    $('#table tbody').innerHTML = '<tr><td colspan="68" class="muted">Carico gli ultimi dati di mercato… La classifica «Netto più probabile» si mostra solo con dati aggiornati, per non farla cambiare subito dopo l’apertura.</td></tr>';
+    $('#table tbody').innerHTML = '<tr><td colspan="66" class="muted">Carico gli ultimi dati di mercato… La classifica «Netto più probabile» si mostra solo con dati aggiornati, per non farla cambiare subito dopo l’apertura.</td></tr>';
     return;
   }
   const all = filtered();
@@ -2027,7 +1995,6 @@ function render() {
         ${shortMode() ? mgCell(r) : ''}
         ${shortMode() ? simCells(r) : ''}
         ${shortMode() ? simAdjCells(r) : ''}
-        ${shortMode() ? capRCells(r) : ''}
         ${shortMode() ? [...P_GAIN_PERIODS.map(([d, l]) => [p90Key(d), l, r[pGainKey(d)]]), [SIM_P90_KEY, `${simYears()} anni`, r.simP]].map(([k, l, p]) => { const x = r[k]; return x == null ? '<td class="num simp-col muted">–</td>' : `<td class="num simp-col ${cls(x)}" title="In 9 casi su 10 il guadagno netto a ${l} è almeno ${eur0(x)}; in 1 caso su 10 va peggio.${p != null ? ` Probabilità di guadagno a ${l}: ${Math.round(p * 100)}%.` : ''}"><b class="big">${x > 0 ? '+' : ''}${eur0(x)}</b></td>`; }).join('') : ''}
         ${shortMode() ? pdCells(r) : ''}
         ${shortMode() ? riskCells(r) : ''}
@@ -4333,7 +4300,7 @@ function bind() {
       if (s.key === key) s.dir = -s.dir;
       else {
         s.key = key;
-        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...KS_KEYS, ...SIM_ADJ_KEYS, ...CAPR_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
+        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...KS_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
       }
       render();
     }

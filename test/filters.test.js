@@ -264,25 +264,16 @@ test('guadagno efficiente (Kelly) meno stress test a 1, 3 e 5 anni: chiavi, indi
   assert.equal(passes({ ks1825: 500 }, a), true);
 });
 
-test('mediano e rendimento atteso pesati per la probabilità di perdita a 1, 3 e 5 anni: in euro', async () => {
-  const { INDICATORS, SIM_MP_KEYS, simMpKey, activeFilters, passes } = await import('../public/js/filters.js');
-  assert.deepEqual(SIM_MP_KEYS, ['simMp365', 'simMp1095', 'simMp1825']);
-  assert.equal(simMpKey(365), 'simMp365');
-  for (const k of SIM_MP_KEYS) assert.ok(INDICATORS.some((x) => x.key === k && x.eur && x.strict && !x.pct && /pesati per la probabilità di perdita/.test(x.label)), k);
+test('(capitale + mediano + atteso) / capitale dopo il rischio proprio, in %, a 1, 3 e 5 anni', async () => {
+  const { INDICATORS, CAPR_KEYS, capRKey, activeFilters, passes } = await import('../public/js/filters.js');
+  assert.deepEqual(CAPR_KEYS, ['capR365', 'capR1095', 'capR1825']);
+  assert.equal(capRKey(1825), 'capR1825');
+  for (const k of CAPR_KEYS) assert.ok(INDICATORS.some((x) => x.key === k && x.pct && /capitale dopo il rischio proprio/.test(x.label)), k);
   assert.equal(new Set(INDICATORS.map((x) => x.key)).size, INDICATORS.length, 'nessun indicatore doppio');
-  // formula scelta dall'utente: atteso € × prob. di guadagno − capitale × prob. di perdita + mediano €
-  const value = (er, pl, median, cap) => er * (1 - pl) * cap - pl * cap + median * cap;
-  assert.equal(Math.round(value(0.641, 0.47, 0.058, 10000)), -723);
-  const a = activeFilters({ simMp1825: { min: '0' } });
-  assert.equal(passes({ simMp1825: value(0.641, 0.47, 0.058, 10000) }, a), false);
-  assert.equal(passes({ simMp1825: value(0.6, 0.2, 0.3, 10000) }, a), true);
-  assert.equal(passes({ simMp1825: null }, a), false);
-});
-
-test('Netto Reale (mediano) a 1, 3 e 5 anni: chiavi e indicatori in euro', async () => {
-  const { INDICATORS, NR5P_KEYS, nr5pKey } = await import('../public/js/filters.js');
-  assert.deepEqual(NR5P_KEYS, ['nr5p365', 'nr5p1095', 'nr5p1825']);
-  assert.equal(nr5pKey(1095), 'nr5p1095');
-  for (const k of NR5P_KEYS) assert.ok(INDICATORS.some((x) => x.key === k && x.eur && x.strict && !x.pct && /Netto Reale \(mediano\)/.test(x.label)), k);
-  assert.equal(new Set(INDICATORS.map((x) => x.key)).size, INDICATORS.length, 'nessun indicatore doppio');
+  const value = (med, growth, spec, cap) => (cap + med + growth) / (cap * Math.exp(-spec)) - 1;
+  const v = value(580, 6410, 0.494, 10000);
+  assert.ok(Math.abs(v - 1.785) < 0.01);
+  const a = activeFilters({ capR1825: { min: '0' } });
+  assert.equal(passes({ capR1825: v }, a), true);
+  assert.equal(passes({ capR1825: -0.2 }, a), false);
 });

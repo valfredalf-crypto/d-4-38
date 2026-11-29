@@ -131,6 +131,40 @@ export function leverageOf(name = '') {
 // base (volatilità e drawdown dai dati disponibili, CAGR atteso dal modello di mercato) così il portafoglio
 // si compila da solo e gli orizzonti brevi hanno la σ. NON entra in classifica: è una stima prudente.
 /**
+ * Z-score dei rendimenti su diverse granularità temporali (settimanale, mensile, trimestrale).
+ * Per ogni granularità: z = (rendimento_attuale - media_rolling) / std_rolling
+ * Input: prezzi settimanali (closesEur). Richiede almeno 54 settimane.
+ * Restituisce { zW, zM, zQ } — null se i dati non bastano o il calcolo non è valido.
+ */
+export function zScores(prices) {
+  const n = prices?.length || 0;
+  if (n < 54) return null;
+  const fin = (x) => typeof x === 'number' && Number.isFinite(x);
+  function zOf(k, window) {
+    const end = n - 1;
+    const rets = [];
+    for (let i = k; i < end; i++) {
+      if (!(prices[i] > 0) || !(prices[i - k] > 0)) continue;
+      rets.push(Math.log(prices[i] / prices[i - k]));
+    }
+    if (rets.length < Math.min(window, 20)) return null;
+    const recent = rets.slice(-window);
+    const mean = recent.reduce((a, x) => a + x, 0) / recent.length;
+    const std = Math.sqrt(recent.reduce((a, x) => a + (x - mean) ** 2, 0) / (recent.length - 1));
+    if (!(std > 0)) return null;
+    if (!(prices[end] > 0) || !(prices[end - k] > 0)) return null;
+    const cur = Math.log(prices[end] / prices[end - k]);
+    const z = (cur - mean) / std;
+    return fin(z) ? Math.round(z * 100) / 100 : null;
+  }
+  const zW = zOf(1, 52);  // z settimanale vs ultimi 52 periodi
+  const zM = zOf(4, 52);  // z mensile (~4 settimane) vs ultimi 52 periodi
+  const zQ = zOf(13, 20); // z trimestrale vs ultimi 20 periodi (~5 anni)
+  if (zW == null && zM == null && zQ == null) return null;
+  return { zW, zM, zQ };
+}
+
+/**
  * Tendenza recente di uno strumento: rendimenti semplici sulle ultime 1, 4, 13 e 26 settimane (null se lo storico non basta).
  * Serve ai calcoli a breve termine (momentumTilt in projection.js): per leva e alta volatilità la tendenza degli ultimi
  * giorni/settimane pesa più del CAGR di lungo periodo.

@@ -1,4 +1,4 @@
-import { BENCHMARK_SYMBOL, CRYPTO_BENCHMARK_SYMBOL, DEFAULT_SETTINGS, fileKey, compactResult, applyLivePrice, priorEstimate, priorVol, momentumStats, leveragedArith, underlyingOf, leverageOf, isInverseProduct } from './analyze.js';
+import { BENCHMARK_SYMBOL, CRYPTO_BENCHMARK_SYMBOL, DEFAULT_SETTINGS, fileKey, compactResult, applyLivePrice, priorEstimate, priorVol, momentumStats, zScores, leveragedArith, underlyingOf, leverageOf, isInverseProduct } from './analyze.js';
 import { viewFor, productViewFor } from './market-views.js';
 import { isValidIsin } from './isin.js';
 import { evaluateAlerts, dueAlerts } from './alerts.js';
@@ -244,12 +244,13 @@ async function analyzeOne(inst) {
   const r = await runAnalysis({ instrument: inst, history, benchmark, cryptoBenchmark, fundamentals: d.fundamentals, holdings: d.fundamentals?.lookThrough, market: state.market?.expected, marketGrowth: state.market?.growth, settings: state.settings });
   const fund = state.results[inst.symbol]?.fund; // dati del fondo (patrimonio, TER) dal server
   const mom = momentumStats(history.closesEur);
-  state.results[inst.symbol] = r.sim.ok ? { ...(fund ? { ...r, fund } : r), mom } : { error: r.sim.reason, ...(r.estimate ? { estimate: r.estimate } : {}), mom };
+  const zs = zScores(history.closesEur);
+  state.results[inst.symbol] = r.sim.ok ? { ...(fund ? { ...r, fund } : r), mom, zs } : { error: r.sim.reason, ...(r.estimate ? { estimate: r.estimate } : {}), mom, zs };
   state.priced[inst.symbol] = price;
   return state.results[inst.symbol];
 }
 
-// ---------- aggiornamento automatico (ogni 60 s): quotazioni → previsioni
+// ---------- aggiornamento automatico (ogni 15 min): quotazioni → previsioni
 async function recomputeChanged() {
   const list = state.instruments.filter((i) => {
     const r = state.results[i.symbol];
@@ -1579,6 +1580,7 @@ function estimateHtml(e, inst = null) {
       <tr><td>CAGR atteso (lordo)</td><td class="num ${cls(e.cagr)}"><b>${pct(e.cagr, true, 2)}</b></td></tr>
       <tr><td>Volatilità annua σ</td><td class="num">${pct(e.vol, false, 1)}</td></tr>
       ${e.mom ? `<tr><td>Tendenza recente (1 / 4 / 13 / 26 sett.)</td><td class="num">${[e.mom.w1, e.mom.w4, e.mom.w13, e.mom.w26].map((v) => (v == null ? '–' : pct(v, true, 0))).join(' · ')}</td></tr>` : ''}
+      ${e.zs ? `<tr><td title="Z-score: quante deviazioni standard il rendimento attuale si discosta dalla media storica. >+2 = forte rialzo anomalo, <−2 = forte ribasso anomalo.">Z-score (sett. / mese / trim.)</td><td class="num">${[e.zs.zW, e.zs.zM, e.zs.zQ].map((z) => z == null ? '–' : `<span class="${z >= 2 ? 'pos' : z <= -2 ? 'neg' : ''}">${z > 0 ? '+' : ''}${z.toFixed(2)}</span>`).join(' · ')}</td></tr>` : ''}
       <tr><td>Drawdown massimo osservato</td><td class="num neg">−${pct(e.mdd, false, 1)}</td></tr>
       ${e.beta != null ? `<tr><td>Beta verso il mercato azionario</td><td class="num">${nf2.format(e.beta)}</td></tr>` : ''}
       ${Number.isFinite(e.ter) ? `<tr><td>TER stimato</td><td class="num">${pct(e.ter, false, 2)}</td></tr>` : ''}
@@ -1797,6 +1799,9 @@ function rowValuesCalc(i) {
     [SIM_P90_KEY]: sim && Number.isFinite(sim.netP10) ? Math.max(-1, sim.netP10) * (state.settings.mc.amount || 10000) : null, // non si può perdere più del capitale
     tSl: q?.perf?.sl ?? null,
     tWm: q?.perf?.wm ?? null,
+    zW: r?.zs?.zW ?? null,  // z-score settimanale
+    zM: r?.zs?.zM ?? null,  // z-score mensile (~4 settimane)
+    zQ: r?.zs?.zQ ?? null,  // z-score trimestrale (~13 settimane)
     perfW: netPerf(q?.perf?.w, i),
     perfM: netPerf(q?.perf?.m, i),
     perfYtd: netPerf(q?.perf?.ytd, i),
@@ -4598,7 +4603,7 @@ function bind() {
     if (q) doSearch(q);
   });
   $('#import-file').addEventListener('change', (e) => e.target.files[0] && doImport(e.target.files[0]));
-  setInterval(liveTick, 60e3);
+  setInterval(liveTick, 900e3);
   setInterval(backgroundAlerts, 120e3);
 }
 
@@ -4636,7 +4641,7 @@ async function main() {
       state.dataVersion = meta.generatedAt;
       $('#btn-quotes').hidden = true;
       $('#btn-add').hidden = !meta.repo;
-      $('#auto-label').lastChild.textContent = ' Aggiornamento automatico (60 s)';
+      $('#auto-label').lastChild.textContent = ' Aggiornamento automatico (15 min)';
       updateStaticBanner(meta);
     }
     await loadResults();

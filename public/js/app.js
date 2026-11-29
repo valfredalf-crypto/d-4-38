@@ -1107,8 +1107,14 @@ function vmCached(inst) {
   npCached(inst, 365); // crea (o rinnova) la memoria dello strumento
   const m = npMemo.get(state.results[inst.symbol]);
   if (!m) return null;
-  if (!m.v.has('vm')) m.v.set('vm', vmStats(inst));
-  return m.v.get('vm');
+  // Il prezzo attuale entra nei controlli (direzione a 6 mesi): se l'esito è stato calcolato prima dell'arrivo delle
+  // quotazioni va ricalcolato, altrimenti la sezione resta vuota fino al successivo aggiornamento dei dati.
+  const q = state.quotes[inst.symbol];
+  const c = m.v.get('vm');
+  if (c && c.q === q) return c.x;
+  const x = vmStats(inst);
+  m.v.set('vm', { q, x });
+  return x;
 }
 function vmHeads() {
   const m = vmMode();

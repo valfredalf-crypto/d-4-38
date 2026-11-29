@@ -2016,8 +2016,8 @@ function render() {
   // classifica cambiava a vista d'occhio. Si mostra solo con i dati aggiornati (al massimo 25 s di attesa).
   if (STATIC && shortMode() && !state.liveReady && performance.now() < 25000) {
     const when = dataWhen();
-    const whenStr = when ? ` (sito pubblicato ${when})` : ‘’;
-    $(‘#table tbody’).innerHTML = `<tr><td colspan="66" class="muted">⏳ Carico gli ultimi dati di mercato${whenStr}… La classifica «Netto più probabile» si mostra solo con dati aggiornati, per non farla cambiare subito dopo l’apertura.</td></tr>`;
+    const whenStr = when ? ` (sito pubblicato ${when})` : '';
+    $('#table tbody').innerHTML = `<tr><td colspan="66" class="muted">⏳ Carico gli ultimi dati di mercato${whenStr}… La classifica «Netto più probabile» si mostra solo con dati aggiornati, per non farla cambiare subito dopo l’apertura.</td></tr>`;
     return;
   }
   const all = filtered();

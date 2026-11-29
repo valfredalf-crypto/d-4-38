@@ -27,14 +27,16 @@ permissions:
   issues: write
   actions: write
 
+# Una build in corso non viene annullata dalle successive (restano in coda): con push, pianificazione e
+# altri workflow che la avviano spesso, annullarla ogni volta impediva di arrivare alla pubblicazione.
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

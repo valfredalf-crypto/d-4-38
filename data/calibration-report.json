@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-11-28T12:27:00.265Z",
+ "generatedAt": "2026-11-29T16:28:17.125Z",
  "adopted": true,
  "params": {
   "before": {
@@ -78,57 +78,57 @@
   8
  ],
  "sample": {
-  "pool": 6342,
-  "train": 1041,
-  "validation": 459,
+  "pool": 6246,
+  "train": 1042,
+  "validation": 458,
   "sims": 400
  },
  "loss": {
-  "trainBefore": 0.24639972753739878,
-  "trainAfter": 0.230209524026305,
-  "validationBefore": 0.23895464862622592,
-  "validationAfter": 0.22396877422909378,
-  "improvement": 0.06271430366928377
+  "trainBefore": 0.24805882773555102,
+  "trainAfter": 0.23144133574587405,
+  "validationBefore": 0.23851331314276625,
+  "validationAfter": 0.22369366011845812,
+  "improvement": 0.062133441647500676
  },
  "validation": {
   "before": {
    "risk": {
-    "mddAboveP95": 0.0937,
-    "mddAboveMedian": 0.4451,
-    "mddRankCorr": 0.6589,
-    "volRankCorr": 0.7801
+    "mddAboveP95": 0.0931,
+    "mddAboveMedian": 0.4479,
+    "mddRankCorr": 0.6485,
+    "volRankCorr": 0.7708
    },
    "returns": {
-    "inside90": 0.8641,
-    "belowP5": 0.067,
-    "aboveP95": 0.0689,
-    "aboveMedian": 0.6354,
-    "medianRankCorr": 0.2181,
-    "proj019RankCorr": 0.0282,
-    "proj019MddRankCorr": 0.1638,
-    "nr5RankCorr": 0.1887,
-    "realNetMedian": 0.0849,
-    "predNetMedian": -0.0526
+    "inside90": 0.8623,
+    "belowP5": 0.0669,
+    "aboveP95": 0.0708,
+    "aboveMedian": 0.6379,
+    "medianRankCorr": 0.2078,
+    "proj019RankCorr": 0.0189,
+    "proj019MddRankCorr": 0.1525,
+    "nr5RankCorr": 0.18,
+    "realNetMedian": 0.0961,
+    "predNetMedian": -0.0524
    }
   },
   "after": {
    "risk": {
-    "mddAboveP95": 0.0811,
-    "mddAboveMedian": 0.433,
-    "mddRankCorr": 0.6569,
-    "volRankCorr": 0.778
+    "mddAboveP95": 0.0819,
+    "mddAboveMedian": 0.4333,
+    "mddRankCorr": 0.6466,
+    "volRankCorr": 0.7686
    },
    "returns": {
-    "inside90": 0.9078,
-    "belowP5": 0.0621,
-    "aboveP95": 0.0301,
-    "aboveMedian": 0.5408,
-    "medianRankCorr": 0.2284,
-    "proj019RankCorr": 0.0306,
-    "proj019MddRankCorr": 0.1646,
-    "nr5RankCorr": 0.1644,
-    "realNetMedian": 0.0849,
-    "predNetMedian": 0.059
+    "inside90": 0.9069,
+    "belowP5": 0.062,
+    "aboveP95": 0.031,
+    "aboveMedian": 0.5414,
+    "medianRankCorr": 0.2199,
+    "proj019RankCorr": 0.0227,
+    "proj019MddRankCorr": 0.1539,
+    "nr5RankCorr": 0.155,
+    "realNetMedian": 0.0961,
+    "predNetMedian": 0.0582
    }
   }
  }

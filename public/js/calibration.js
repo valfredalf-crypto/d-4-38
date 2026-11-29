@@ -12,7 +12,7 @@ export const CALIBRATION = {
     "volDrag": 0.5
   },
   "meta": {
-    "generatedAt": "2026-11-28T12:27:00.265Z",
-    "improvement": 0.0627
+    "generatedAt": "2026-11-29T16:28:17.125Z",
+    "improvement": 0.0621
   }
 };

@@ -2,11 +2,11 @@
 "meta": {
 "description": "ISIN importati dai file \"rendimento-vault-backup-csv-v1\" (azioni parti 1,3,4,6,7,12,15 di 20; ETF parti 1,3,4,6,7,9,12,15 di 17). Le obbligazioni singole non sono supportate.",
 "createdAt": "2026-10-23",
-"updatedAt": "2026-11-27",
+"updatedAt": "2026-11-29",
 "radarImport": "+50 ISIN dal dataset radar-classifica-2026-11-22 (ETF/ETP, 2978 ISIN totali)",
 "catalogImport": "+2035 ISIN dal catalogo \"Trade Republic - Catalogo completo DEFINITIVO\" (sezione ETF/ETC, 2959 ISIN)",
 "universeImport": "+7229 ISIN dal file ufficiale Trade Republic Instrument_Universe_IT_en.pdf del 22/11/2026 (7227 azioni, 2 ETF/ETP; 14542 ISIN nel file)",
-"universeUpdate": "+7 ISIN dal file ufficiale Trade Republic Instrument_Universe_IT_en.pdf del 27/11/2026 (7 azioni, 0 ETF/ETP; 14536 ISIN nel file)"
+"universeUpdate": "+25 ISIN dal file ufficiale Trade Republic Instrument_Universe_IT_en.pdf del 28/11/2026 (21 azioni, 4 ETF/ETP; 14543 ISIN nel file)"
 },
 "instruments": [
 {
@@ -76451,6 +76451,131 @@
 "isin": "US09073Q5018",
 "name": "Scinai Immunotherapeutics (ADR)",
 "type": "stock"
+},
+{
+"isin": "AU0000494494",
+"name": "ZIP CO LIMITED",
+"type": "stock"
+},
+{
+"isin": "AU0000503120",
+"name": "Adaven Ltd. Registered Shares o.N.",
+"type": "stock"
+},
+{
+"isin": "BE0974293251",
+"name": "Anheuser Busch InBev",
+"type": "stock"
+},
+{
+"isin": "CA21874X1069",
+"name": "Core AI Holdings Inc. Registered Shares o.N.",
+"type": "stock"
+},
+{
+"isin": "CA2364241075",
+"name": "Dante Metals Corp.",
+"type": "stock"
+},
+{
+"isin": "CA73933V2093",
+"name": "PowerBank Corp. Registered Shares New o.N.",
+"type": "stock"
+},
+{
+"isin": "DE0005228779",
+"name": "Orbis",
+"type": "stock"
+},
+{
+"isin": "DE0005470306",
+"name": "CTS Eventim & Co.",
+"type": "stock"
+},
+{
+"isin": "DE0005470405",
+"name": "Lanxess",
+"type": "stock"
+},
+{
+"isin": "DE0005498901",
+"name": "Data Modul",
+"type": "stock"
+},
+{
+"isin": "DE0006766504",
+"name": "Aurubis",
+"type": "stock"
+},
+{
+"isin": "DE0007500001",
+"name": "ThyssenKrupp",
+"type": "stock"
+},
+{
+"isin": "DE000A161N30",
+"name": "GRENKE",
+"type": "stock"
+},
+{
+"isin": "FR001401BHQ6",
+"name": "EUROPLASMA",
+"type": "stock"
+},
+{
+"isin": "GB00BTK05J60",
+"name": "Anglo American",
+"type": "stock"
+},
+{
+"isin": "IE00BYTBXV33",
+"name": "Ryanair Holdings",
+"type": "stock"
+},
+{
+"isin": "LU1598757687",
+"name": "ArcelorMittal",
+"type": "stock"
+},
+{
+"isin": "NL0000009538",
+"name": "Philips",
+"type": "stock"
+},
+{
+"isin": "SE0031315478",
+"name": "IAR Systems Group AB Compulsory Red. Shs B SK 10",
+"type": "stock"
+},
+{
+"isin": "US34385P2074",
+"name": "Standard BioTools Inc. Registered Shares New O.N.",
+"type": "stock"
+},
+{
+"isin": "US42824C1099",
+"name": "Hewlett Packard",
+"type": "stock"
+},
+{
+"isin": "IE0002VV7CV3",
+"name": "JPM EUR 1-5 yr IG Corporate Bond Active UCITS ETF",
+"type": "etf"
+},
+{
+"isin": "IE000BMJPF23",
+"name": "iShares MSCI World Consumer Staples Sector Advanced UCITS",
+"type": "etf"
+},
+{
+"isin": "IE000S0PSP47",
+"name": "Vanguard USD Treasury Bond UCITS ETF - GBP Hedged",
+"type": "etf"
+},
+{
+"isin": "IE00BGYWSZ44",
+"name": "Vanguard USD Corporate 1-3 Year Bond UCITS ETF (GBP Hedged",
+"type": "etf"
 }
 ]
 }

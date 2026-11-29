@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import { downloadXetraCsv } from '../lib/xetra.js';
 import { parseInstrumentCsv } from '../lib/importer.js';
-import { seed } from '../lib/store.js';
+import { seed, loadExcluded } from '../lib/store.js';
 import { historyEur, outlook } from '../lib/market.js';
 import { search, pickListing } from '../lib/yahoo.js';
 import { analyze, BENCHMARK_SYMBOL, DEFAULT_SETTINGS } from '../public/js/analyze.js';
@@ -86,8 +86,9 @@ await pool(growthList, 4, async (g) => {
 });
 
 const crypto = seedList.filter((i) => i.type === 'crypto');
+const excludedIsins = loadExcluded();
 const candidates = mergeUnique(seedList.filter((i) => i.type !== 'crypto'), growthList, xetra)
-  .filter((i) => i.type === 'stock' || i.type === 'etf')
+  .filter((i) => (i.type === 'stock' || i.type === 'etf') && !excludedIsins.has(i.isin))
   .slice(0, MAX_CANDIDATES);
 log(`Candidati: ${candidates.filter((i) => i.type === 'stock').length} azioni, ${candidates.filter((i) => i.type === 'etf').length} ETF, ${crypto.length} crypto`);
 

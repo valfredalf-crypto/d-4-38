@@ -4624,13 +4624,6 @@
    "netGain5y": 0.2454
   },
   {
-   "symbol": "WMMS.DE",
-   "isin": "IE000AZV0AS3",
-   "name": "Amundi MSCI World IMI Value Screened Factor UCITS ETF USD Acc",
-   "type": "etf",
-   "netGain5y": 0.2453
-  },
-  {
    "symbol": "EXXT.DE",
    "isin": "DE000A0F5UF5",
    "name": "iShares NASDAQ-100 UCITS ETF (DE)",

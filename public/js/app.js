@@ -16,6 +16,7 @@ import { riskGain, probNetAtLeast, netQuantile } from './riskgain.js';
 import { DEFAULT_OUTLOOK } from './outlook.js';
 import { qualityScore } from './quality.js';
 import { WATCH_KEY, FAV_FOLDER, parseWatch, addWatch, removeWatch, cardFileName, cardDocument } from './watch.js';
+import { buildPdf } from './pdf.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, phase1Check, maxGrowthScore } from './funnel.js';
 import { project, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
@@ -2129,7 +2130,8 @@ async function openDetail(symbol) {
 }
 
 // ---------- «Condividi» nella scheda dello strumento: Watch list + file della scheda
-// Il file è una pagina HTML autonoma (grafici compresi). Sul PC (Edge/Chrome) si scrive direttamente nella cartella scelta
+// Il file è un PDF con tutta la scheda (testo vero e grafici), costruito qui nel browser senza librerie esterne (pdf.js);
+// se il PDF non si riesce a costruire resta la pagina HTML autonoma di prima. Sul PC (Edge/Chrome) si scrive direttamente nella cartella scelta
 // una volta sola, per esempio D:\Strumenti preferiti; sul telefono si apre il menu di condivisione del sistema
 // (File, posta, Drive…) o parte il download: un sito non può scrivere da solo sul disco di un altro dispositivo.
 let detailInst = null;
@@ -2187,6 +2189,107 @@ function buildCard(inst, now) {
     source: /^https?:/.test(location.href) ? location.origin + location.pathname : '',
   });
 }
+// ---- scheda in PDF: la scheda aperta diventa un elenco di blocchi (riquadri, tabelle, barre, grafici) per pdf.js
+const PDF_SKIP = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SCRIPT', 'STYLE']);
+const PDF_BLOCK = new Set(['DIV', 'P', 'TABLE', 'H1', 'H2', 'H3', 'H4', 'UL', 'OL', 'CANVAS', 'IMG', 'DETAILS', 'SECTION']);
+const pdfTxt = (el) => (el?.textContent || '').replace(/\s+/g, ' ').trim();
+function pdfTone(el) {
+  if (!el) return null;
+  if (el.classList?.contains('pos')) return 'pos';
+  if (el.classList?.contains('neg')) return 'neg';
+  const c = el.firstElementChild;
+  return c && el.children.length === 1 && pdfTxt(c) === pdfTxt(el) ? pdfTone(c) : null;
+}
+/** Grafico (canvas) come JPEG: su uno sfondo pieno (il JPEG non ha trasparenza), ridotto se molto grande. */
+function pdfImage(canvas) {
+  try {
+    if (!(canvas.width > 0 && canvas.height > 0)) return null;
+    const scale = Math.min(1, 1500 / canvas.width);
+    const tmp = document.createElement('canvas');
+    tmp.width = Math.round(canvas.width * scale);
+    tmp.height = Math.round(canvas.height * scale);
+    const ctx = tmp.getContext('2d');
+    let bg = '';
+    for (let el = canvas.parentElement; el && !bg; el = el.parentElement) {
+      const c = getComputedStyle(el).backgroundColor;
+      if (c && !/rgba\(\s*0,\s*0,\s*0,\s*0\s*\)|transparent/.test(c)) bg = c;
+    }
+    ctx.fillStyle = bg || '#ffffff';
+    ctx.fillRect(0, 0, tmp.width, tmp.height);
+    ctx.drawImage(canvas, 0, 0, tmp.width, tmp.height);
+    const b64 = tmp.toDataURL('image/jpeg', 0.88).split(',')[1];
+    if (!b64) return null;
+    const bin = atob(b64);
+    const jpeg = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) jpeg[i] = bin.charCodeAt(i);
+    return { type: 'image', jpeg, w: tmp.width, h: tmp.height };
+  } catch {
+    return null; // grafico non esportabile: resta il testo
+  }
+}
+function pdfBlocks(root) {
+  const out = [];
+  const cell = (c) => ({ text: pdfTxt(c), num: c.classList.contains('num'), tone: pdfTone(c), muted: c.classList.contains('muted'), bold: c.tagName === 'TH' || (c.children.length === 1 && c.firstElementChild.tagName === 'B' && pdfTxt(c.firstElementChild) === pdfTxt(c)) });
+  const walk = (el) => {
+    if (PDF_SKIP.has(el.tagName) || el.hidden) return;
+    const cl = el.classList;
+    if (el.tagName === 'CANVAS') {
+      const im = pdfImage(el);
+      if (im) out.push(im);
+    } else if (cl.contains('kpis')) {
+      const items = [...el.querySelectorAll(':scope > .kpi')].map((k) => {
+        const v = k.querySelector(':scope > .v');
+        const perf = [...k.querySelectorAll(':scope > .perf-list > span')].map(pdfTxt).join(' · ');
+        return { k: pdfTxt(k.querySelector(':scope > .k')), v: v ? pdfTxt(v) : '', tone: pdfTone(v), h: [perf, ...[...k.querySelectorAll(':scope > .h')].map(pdfTxt)].filter(Boolean).join(' — ') };
+      });
+      if (items.length) out.push({ type: 'kpis', items });
+    } else if (el.tagName === 'TABLE') {
+      const head = el.querySelector('thead tr');
+      const rows = [...el.querySelectorAll('tbody tr')].map((tr) => [...tr.children].map(cell));
+      if (rows.length || head) out.push({ type: 'table', head: head ? [...head.children].map(cell) : null, rows });
+    } else if (cl.contains('prob-bars')) {
+      const rows = [...el.querySelectorAll('.prob-row')].map((r) => {
+        const bar = r.querySelector('.bar i');
+        const val = r.querySelector(':scope > b');
+        return { label: pdfTxt(r.querySelector(':scope > span')), value: pdfTxt(val), pct: parseFloat(bar?.style.width) || 0, neg: !!bar?.classList.contains('neg-bar'), tone: pdfTone(val) };
+      });
+      if (rows.length) out.push({ type: 'bars', rows });
+    } else if (cl.contains('legend')) {
+      const t = [...el.children].map(pdfTxt).filter(Boolean).join(' · ') || pdfTxt(el);
+      if (t) out.push({ type: 'p', text: t, size: 7.5, muted: true });
+    } else if (/^H[1-4]$/.test(el.tagName)) {
+      if (pdfTxt(el)) out.push({ type: 'h', text: pdfTxt(el) });
+    } else if (el.tagName === 'UL' || el.tagName === 'OL') {
+      for (const li of el.querySelectorAll(':scope > li')) if (pdfTxt(li)) out.push({ type: 'p', text: '• ' + pdfTxt(li) });
+    } else if ([...el.children].some((c) => PDF_BLOCK.has(c.tagName))) {
+      for (const c of el.children) walk(c);
+    } else if (pdfTxt(el)) {
+      out.push({ type: 'p', text: pdfTxt(el), muted: cl.contains('muted'), tone: pdfTone(el), ...(cl.contains('small-note') ? { size: 7.5 } : {}) });
+    }
+  };
+  for (const c of root.children) walk(c);
+  return out;
+}
+let pdfCtx = null;
+/** Larghezza del testo in punti, misurata con lo stesso carattere del PDF (Helvetica; Arial dove manca: stesse misure). */
+function pdfMeasure(text, size, bold) {
+  pdfCtx ||= document.createElement('canvas').getContext('2d');
+  pdfCtx.font = `${bold ? 'bold ' : ''}${size}px Helvetica, Arial, sans-serif`;
+  return pdfCtx.measureText(text).width * 1.02; // piccolo margine: il lettore PDF può usare un carattere equivalente
+}
+function buildCardPdf(inst, now) {
+  const when = new Date(now).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return buildPdf(
+    {
+      title: inst.name,
+      sub: $('#d-sub').textContent,
+      meta: `Scheda esportata il ${when}${dataWhen() ? ` · dati del modello aggiornati al ${dataWhen()}` : ''}`,
+      footer: `Stime del modello TR Monte Carlo, non una raccomandazione di investimento. È una fotografia del ${when}: i valori di questo file non si aggiornano.`,
+      blocks: pdfBlocks($('#d-body')),
+    },
+    { measure: pdfMeasure },
+  );
+}
 // cartella scelta sul PC: resta salvata in questo browser (IndexedDB), il permesso di scrittura si conferma con un clic
 function favDb() {
   return new Promise((res, rej) => {
@@ -2226,8 +2329,8 @@ async function favDir(pick) {
   });
   return dir;
 }
-function downloadCard(html, name) {
-  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+function downloadCard(data, name, type = 'text/html') {
+  const url = URL.createObjectURL(new Blob([data], { type }));
   const link = document.createElement('a');
   link.href = url;
   link.download = name;
@@ -2244,12 +2347,23 @@ async function shareCard({ pick = false, download = false } = {}) {
   setWatch(addWatch(watchList, inst, { now, price: state.quotes[inst.symbol]?.priceEur ?? null }));
   updateShareUi();
   setTimeout(render, 60); // stella accanto al nome e sezione «Watch list» aggiornate
-  const name = cardFileName(inst, now);
-  const html = buildCard(inst, now);
+  // la scheda si esporta in PDF; se non si riesce a costruirlo resta la pagina HTML
+  let data = null;
+  let type = 'application/pdf';
+  try {
+    data = buildCardPdf(inst, now);
+  } catch (e) {
+    console.warn('PDF della scheda non riuscito, si usa la pagina HTML', e);
+  }
+  if (!data?.length) {
+    data = buildCard(inst, now);
+    type = 'text/html';
+  }
+  const name = cardFileName(inst, now, type === 'application/pdf' ? 'pdf' : 'html');
   const head = was ? '⭐ Già nella Watch list' : '⭐ Aggiunto alla Watch list';
   const fsApi = typeof window.showDirectoryPicker === 'function';
   if (download) {
-    downloadCard(html, name);
+    downloadCard(data, name, type);
     shareMsg(`${head} · scheda scaricata: <b>${esc(name)}</b>`);
     return;
   }
@@ -2259,7 +2373,7 @@ async function shareCard({ pick = false, download = false } = {}) {
       const dir = await favDir(pick);
       const fh = await dir.getFileHandle(name, { create: true });
       const w = await fh.createWritable();
-      await w.write(new Blob([html], { type: 'text/html' }));
+      await w.write(new Blob([data], { type }));
       await w.close();
       shareMsg(`${head} · scheda salvata nella cartella «${esc(dir.name)}»: <b>${esc(name)}</b> <button type="button" class="ghost small" data-share="folder">Cambia cartella</button>`);
       return;
@@ -2273,7 +2387,7 @@ async function shareCard({ pick = false, download = false } = {}) {
   }
   if (!fsApi) {
     try {
-      const file = new File([html], name, { type: 'text/html' });
+      const file = new File([data], name, { type });
       if (navigator.canShare?.({ files: [file] })) {
         await navigator.share({ files: [file], title: inst.name });
         shareMsg(`${head} · scheda condivisa: <b>${esc(name)}</b>`);
@@ -2287,7 +2401,7 @@ async function shareCard({ pick = false, download = false } = {}) {
       /* condivisione non disponibile: si scarica il file */
     }
   }
-  downloadCard(html, name);
+  downloadCard(data, name, type);
   shareMsg(`${head} · scheda scaricata: <b>${esc(name)}</b> (cartella dei download di questo dispositivo)`);
 }
 function bindShare() {

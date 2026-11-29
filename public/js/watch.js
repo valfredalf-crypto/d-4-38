@@ -56,11 +56,11 @@ export function safeFileName(text, max = 110) {
 }
 
 const two = (n) => String(n).padStart(2, '0');
-/** «ISIN - Nome - 2026-11-28 0935.html»: la data è quella del dispositivo, così i file si ordinano da soli. */
-export function cardFileName(inst, now = Date.now()) {
+/** «ISIN - Nome - 2026-11-28 0935.pdf» (o .html): la data è quella del dispositivo, così i file si ordinano da soli. */
+export function cardFileName(inst, now = Date.now(), ext = 'html') {
   const d = new Date(now);
   const stamp = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}${two(d.getMinutes())}`;
-  return `${safeFileName(`${inst.isin || inst.symbol} - ${inst.name || ''}`)} - ${stamp}.html`;
+  return `${safeFileName(`${inst.isin || inst.symbol} - ${inst.name || ''}`)} - ${stamp}.${ext === 'pdf' ? 'pdf' : 'html'}`;
 }
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);

@@ -17,7 +17,8 @@ import { DEFAULT_OUTLOOK } from './outlook.js';
 import { qualityScore } from './quality.js';
 import { WATCH_KEY, FAV_FOLDER, parseWatch, addWatch, removeWatch, cardFileName, cardDocument } from './watch.js';
 import { buildPdf } from './pdf.js';
-import { VM_SECTIONS, vmBuy, vmSell } from './vademecum.js';
+import { VM_SECTIONS, vmBuy, vmSell, vmShort } from './vademecum.js';
+import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
 import { project, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
@@ -554,7 +555,8 @@ function filtered() {
   const quality = qualityMode();
   return state.instruments.filter((i) => {
     if (watch && !watchSet.has(i.symbol)) return false;
-    if (vm && (i.type !== vm.type || i.leveraged || (!needle && !vmCached(i)?.[vm.side]?.include))) return false;
+    // breve orizzonte: azioni ed ETF a leva; le altre sezioni del vademecum: azioni oppure ETF, senza leva
+    if (vm && ((vm.side === 'short' ? !(i.type === 'stock' || (i.type === 'etf' && i.leveraged)) : i.type !== vm.type || i.leveraged) || (!needle && !vmCached(i)?.[vm.side]?.include))) return false;
     if (quality && !needle && !qCached(i)?.pass) return false;
     if (levTab) {
       if (!(i.leveraged && i.type === 'etf')) return false;
@@ -1101,7 +1103,22 @@ function vmStats(inst) {
     sellMedian: adv?.median ?? null,
     sellP: adv?.p ?? null,
   };
-  return { buy: vmBuy(v), sell: vmSell(v) };
+  // il breve orizzonte chiede altre tre previsioni (7, 30 e 90 giorni): si calcolano solo quando si apre quella sezione
+  let buy;
+  let sell;
+  let short;
+  return {
+    get buy() { return buy === undefined ? (buy = vmBuy(v)) : buy; },
+    get sell() { return sell === undefined ? (sell = vmSell(v)) : sell; },
+    get short() {
+      if (short !== undefined) return short;
+      const d7 = npCached(inst, 7);
+      const d30 = npCached(inst, 30);
+      const d90 = npCached(inst, 90);
+      const cap = state.settings.mc.amount || 10000;
+      return (short = vmShort({ ...v, d7: d7?.median ?? null, d30: d30?.median ?? null, d90: d90?.median ?? null, p30: d30?.p ?? null, p90: d90?.p ?? null, low90: d90?.p10Eur != null ? d90.p10Eur / cap : null }));
+    },
+  };
 }
 function vmCached(inst) {
   npCached(inst, 365); // crea (o rinnova) la memoria dello strumento
@@ -1122,16 +1139,18 @@ function vmHeads() {
   const th = document.createElement('th');
   th.className = 'num q-col' + (on ? ' sorted' : '');
   th.dataset.sort = 'vmScore';
-  th.title = m.side === 'buy'
+  th.title = m.side === 'short'
+    ? 'Aderenza al vademecum sul breve orizzonte: percentuale dei controlli superati (netto più probabile a 7, 30 e 90 giorni, probabilità di guadagno, direzione a 6 mesi, tenuta a 1 anno, perdita nel caso sfavorevole a 90 giorni e qualità dello strumento). Sotto: controlli superati sul totale e quelli mancanti. Stima del modello, non una raccomandazione. Tocca per ordinare.'
+    : m.side === 'buy'
     ? 'Aderenza al vademecum: percentuale dei controlli superati (direzione a 6 mesi, probabilità di guadagno, netto più probabile a 1, 3 e 5 anni, guadagno netto efficiente, corretto per il rischio, asimmetria e qualità dello strumento). Sotto: controlli superati sul totale e quelli mancanti. Stima del modello, non una raccomandazione. Tocca per ordinare.'
     : 'Segnali di vendita del vademecum: peso dei segnali accesi (il segnale dell’app, netto più probabile ≤ 0 con probabilità di guadagno sotto il 50%, pesa 3; gli altri 1). Sotto: quanti segnali e quali. Stima del modello, non una raccomandazione. Tocca per ordinare.';
-  th.innerHTML = `<span class="l">${m.side === 'buy' ? 'Aderenza al vademecum' : 'Segnali di vendita'}</span><span class="s">${m.side === 'buy' ? 'Aderenza' : 'Segnali'}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+  th.innerHTML = `<span class="l">${m.side !== 'sell' ? 'Aderenza al vademecum' : 'Segnali di vendita'}</span><span class="s">${m.side !== 'sell' ? 'Aderenza' : 'Segnali'}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
   return [th];
 }
 function vmCells(r) {
   const x = r.vm;
   if (!x) return '<td class="num q-col muted" title="Non valutabile: manca la previsione per questo strumento">–</td>';
-  const buy = x.side === 'buy';
+  const buy = x.side !== 'sell';
   const tip = x.checks.map((c) => `${c.ok ? '✓' : '✗'} ${c.label}`).join(' · ');
   const list = x.checks.filter((c) => (buy ? !c.ok : c.ok)).map((c) => c.val ? `${c.tag} (${c.val})` : c.tag);
   const sub = buy ? (list.length ? `manca: ${list.slice(0, 3).join(', ')}${list.length > 3 ? '…' : ''}` : 'tutti superati') : list.slice(0, 3).join(', ') + (list.length > 3 ? '…' : '');
@@ -2040,7 +2059,9 @@ function render() {
       const m = vmMode();
       const n = all.length.toLocaleString('it-IT');
       const when = dataWhen() ? ` · dati aggiornati al ${dataWhen()}, la sezione si ricalcola a ogni aggiornamento` : '';
-      sn.innerHTML = m.side === 'buy'
+      sn.innerHTML = m.side === 'short'
+        ? `<b>${m.label}: ${n} strumenti</b> con il rialzo atteso più alto nel breve periodo: netto più probabile a 90 giorni di almeno il 5%, positivo a 30 giorni, probabilità di guadagno a 90 giorni di almeno il 55% · ordinati per <b>aderenza</b> ai controlli del vademecum letti sul breve (7, 30 e 90 giorni, direzione a 6 mesi, tenuta a 1 anno, perdita nel caso sfavorevole, qualità), a parità per netto a 90 giorni · <b>⚠ rischio alto</b>: le previsioni sotto l’anno sono le meno verificate; gli ETF a leva amplificano guadagni e perdite e perdono valore se tenuti a lungo${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
+        : m.side === 'buy'
         ? `<b>${m.label}: ${n} ${m.type === 'stock' ? 'azioni' : 'ETF'}</b> che superano i controlli di base del vademecum: prezzo più probabile a 6 mesi sopra il prezzo attuale, probabilità di guadagno a 1 anno di almeno il 55%, netto più probabile positivo a 1, 3 e 5 anni · ordinati per <b>aderenza</b>: percentuale di tutti i controlli superati (rischio e qualità compresi), a parità per guadagno netto efficiente · sotto la percentuale i controlli che mancano${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
         : `<b>${m.label}: ${n} ${m.type === 'stock' ? 'azioni' : 'ETF'}</b> con il segnale di vendita dell’app (netto più probabile zero o negativo con probabilità di guadagno sotto il 50%) oppure con il prezzo più probabile a 6 mesi oltre il 5% sotto il prezzo attuale · ordinati per <b>peso dei segnali accesi</b>, a parità per previsione a 6 mesi peggiore · riguarda tutti gli strumenti in elenco, non solo quelli che possiedi${when} · <b>stime del modello, non una raccomandazione di investimento</b>`;
     }
@@ -4183,6 +4204,7 @@ function solidNoteHtml(a) {
 function renderSolidAlerts() {
   const box = $('#solid-alerts');
   if (!box) return;
+  if (vmMode()) return renderVmAlerts(); // nelle sezioni del vademecum il riquadro mostra le loro notifiche
   box.hidden = !solidMode();
   if (!solidMode()) return;
   if (state.solidAlerts === undefined) {
@@ -4205,7 +4227,120 @@ function solidSheetHtml() {
     main.length ? main.slice(0, 40).map(solidNoteHtml).join('') : '<p class="pos">Nessun calo previsto, nessuna oscillazione forte nella sezione.</p>'
   }${news.length ? `<div class="muted small-note"><b>Nuovi ingressi (${news.length})</b></div>${news.slice(0, 10).map(solidNoteHtml).join('')}` : ''}`;
 }
+// ---------- notifiche delle sezioni «da comprare» del vademecum (regole in vm-alerts.js)
+// Acquisto: i primi di ogni sezione per guadagno netto atteso, tra quelli con aderenza elevata. Vendita: uno strumento già
+// segnalato mostra il segnale di vendita dell'app o non supera più i controlli. Stato salvato su questo dispositivo;
+// le notifiche del dispositivo arrivano se l'app è aperta (anche in secondo piano).
+const LS_VM_STATE = 'trmc.vmAlerts';
+const LS_VM_SEEN = 'trmc.vmSeen';
+const VM_SCAN_MS = 30 * 60e3; // la scansione di tutti gli strumenti costa: al massimo ogni 30 minuti
+const VM_BUY_KEYS = Object.keys(VM_SECTIONS).filter((k) => VM_SECTIONS[k].side !== 'sell');
+let vmScanBusy = false;
+// Scorre tutti gli strumenti a piccoli gruppi (la pagina resta fluida) e restituisce i primi di ogni sezione «da comprare»
+async function vmScanTops() {
+  const lists = Object.fromEntries(VM_BUY_KEYS.map((k) => [k, []]));
+  const all = state.instruments;
+  for (let k = 0; k < all.length; k += 250) {
+    for (const i of all.slice(k, k + 250)) {
+      if (i.type !== 'stock' && i.type !== 'etf') continue;
+      const c = vmCached(i);
+      if (!c) continue;
+      for (const key of VM_BUY_KEYS) {
+        const m = VM_SECTIONS[key];
+        const short = m.side === 'short';
+        if (short ? !(i.type === 'stock' || i.leveraged) : i.type !== m.type || i.leveraged) continue;
+        const x = c[m.side];
+        if (!x?.include || x.pct < VM_MIN_PCT) continue;
+        const g = npCached(i, short ? 90 : 1825);
+        const near = npCached(i, short ? 30 : 365);
+        lists[key].push({ symbol: i.symbol, isin: i.isin || '', name: i.name, pct: x.pct, passed: x.passed, total: x.total, gain: g?.median ?? null, p: g?.p ?? null, more: Number.isFinite(near?.median) ? `${short ? 'a 30 giorni' : 'a 1 anno'} ${pct(near.median, true, 1)}` : '' });
+      }
+    }
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  return VM_BUY_KEYS.map((key) => ({ key, label: VM_SECTIONS[key].label, gainLabel: VM_SECTIONS[key].side === 'short' ? 'a 90 giorni' : 'a 5 anni', top: vmTop(lists[key]) }));
+}
+// Stato attuale degli strumenti segnalati nei controlli precedenti
+function vmTrackedNow(prev) {
+  const out = {};
+  const syms = Object.keys(prev?.tracked || {});
+  if (!syms.length) return out;
+  const bySym = new Map(state.instruments.map((i) => [i.symbol, i]));
+  for (const symbol of syms) {
+    const i = bySym.get(symbol);
+    const c = i ? vmCached(i) : null;
+    if (!c) continue;
+    const side = VM_SECTIONS[prev.tracked[symbol].key]?.side === 'short' ? 'short' : 'buy';
+    const sell = c.sell;
+    const f6 = npCached(i, PM6_DAYS)?.pxF;
+    const pm6 = f6 != null && state.quotes[symbol]?.priceEur > 0 ? f6 - 1 : null;
+    out[symbol] = { name: i.name, isin: i.isin || '', sellApp: !!sell?.checks.find((k) => k.key === 'app')?.ok, sellDir: pm6 != null && pm6 < -0.05, stillBuy: c[side] ? !!c[side].include : null, signals: (sell?.checks || []).filter((k) => k.ok).map((k) => k.tag), pm6 };
+  }
+  return out;
+}
+async function checkVmAlerts({ notify = true } = {}) {
+  try {
+    if (STATIC && !state.liveReady) return; // dati statici di ore fa: niente segnali finché non arrivano quelli live
+    if (!state.instruments.length || !Object.keys(state.quotes).length || vmScanBusy) return;
+    const now = Date.now();
+    const prev = lsGet(LS_VM_STATE, null);
+    let sections = state.vmSections;
+    if (!sections || now - (state.vmScanAt || 0) >= VM_SCAN_MS) {
+      vmScanBusy = true;
+      try {
+        sections = await vmScanTops();
+      } finally {
+        vmScanBusy = false;
+      }
+      state.vmSections = sections;
+      state.vmScanAt = now;
+    }
+    const { alerts, state: next } = evaluateVm(sections, vmTrackedNow(prev), prev, now);
+    lsSet(LS_VM_STATE, next);
+    const stamped = stampAlerts(alerts, lsGet(LS_VM_SEEN, {}), now);
+    lsSet(LS_VM_SEEN, stamped.seen);
+    const order = { sell: 0, warn: 1, buy: 2, top: 3 };
+    state.vmAlerts = stamped.list.sort((a, b) => (order[a.level] ?? 9) - (order[b.level] ?? 9) || b.at - a.at);
+    state.vmAt = now;
+    updateNotifsBadge();
+    renderVmAlerts();
+    if (!notify) return;
+    const sent = lsGet(LS_SENT, {});
+    const due = dueAlerts(state.vmAlerts.filter((a) => a.level === 'sell' || a.level === 'warn' || a.level === 'buy'), sent, now);
+    lsSet(LS_SENT, sent);
+    if (due.length) {
+      showSellBar(due);
+      notifyDevice(due);
+    }
+  } catch (e) {
+    console.warn('notifiche vademecum', e);
+  }
+}
+// Riquadro nelle sezioni del vademecum: prima i segnali di vendita sugli strumenti già segnalati, poi i primi della sezione aperta
+function renderVmAlerts() {
+  const box = $('#solid-alerts');
+  const m = vmMode();
+  if (!box || !m) return;
+  box.hidden = false;
+  if (state.vmAlerts === undefined) {
+    box.innerHTML = '<span class="muted">Notifiche del vademecum: in preparazione con i dati aggiornati…</span>';
+    return;
+  }
+  const urgent = state.vmAlerts.filter((a) => a.level === 'sell' || a.level === 'warn');
+  const tops = m.side === 'sell' ? [] : state.vmAlerts.filter((a) => a.key.startsWith(`vmb:${state.view.funnel}:`));
+  const head = `<b>🔔 Notifiche del vademecum</b> <span class="muted">· aggiornate alle ${hm(state.vmAt)} · segnali del modello, non raccomandazioni · le notifiche sul dispositivo arrivano con l’app aperta (🔔 per attivarle)</span>`;
+  const sellHtml = urgent.length ? `<div class="small-note"><b>Da rivedere subito tra gli strumenti già segnalati (${urgent.length})</b></div>${urgent.slice(0, 5).map(solidNoteHtml).join('')}` : m.side === 'sell' ? '<div class="pos">Nessun segnale di vendita sugli strumenti segnalati finora nelle sezioni «da comprare».</div>' : '';
+  const topHtml = m.side === 'sell' ? '' : tops.length ? `<div class="small-note"><b>Guadagno netto atteso più alto in questa sezione</b> <span class="muted">(aderenza di almeno l’${Math.round(VM_MIN_PCT * 100)}%)</span></div>${tops.map(solidNoteHtml).join('')}` : `<div class="muted">Nessuno strumento di questa sezione ha ora un’aderenza di almeno l’${Math.round(VM_MIN_PCT * 100)}%.</div>`;
+  box.innerHTML = head + sellHtml + topHtml;
+}
+function vmSheetHtml() {
+  if (!state.vmAlerts?.length) return '';
+  const urgent = state.vmAlerts.filter((a) => a.level === 'sell' || a.level === 'warn');
+  const tops = state.vmAlerts.filter((a) => a.level === 'buy' || a.level === 'top');
+  return `<h3>Vademecum: da comprare e da vendere</h3><p class="muted small-note">Aggiornate alle ${hm(state.vmAt)}. Segnali del modello, non raccomandazioni: l’app non compra e non vende da sola.</p>${urgent.length ? `<div class="muted small-note"><b>Da rivedere subito (${urgent.length})</b></div>${urgent.slice(0, 20).map(solidNoteHtml).join('')}` : '<p class="pos">Nessun segnale di vendita sugli strumenti segnalati.</p>'}${tops.length ? `<div class="muted small-note"><b>Guadagno netto atteso più alto per sezione</b></div>${tops.map(solidNoteHtml).join('')}` : ''}`;
+}
 function checkSellAlerts({ notify = true } = {}) {
+  setTimeout(() => checkVmAlerts({ notify }), 400); // dopo gli altri controlli, a piccoli gruppi: non blocca la pagina
   setTimeout(() => checkSolidAlerts({ notify }), 50); // dopo il ridisegno: non allunga l'aggiornamento della tabella
   try {
     const now = Date.now();
@@ -4255,7 +4390,7 @@ async function notifyDevice(list) {
     } catch { /* niente */ }
   };
   for (const a of list.slice(0, 3)) await show(`${a.icon} ${a.title}`, a.text.slice(0, 200), a.key);
-  if (list.length > 3) await show(`🚨 ${list.length - 3} altri avvisi di vendita`, "Apri l'app per i dettagli.", 'more');
+  if (list.length > 3) await show(`🔔 ${list.length - 3} altri avvisi`, "Apri l'app per i dettagli.", 'more');
 }
 async function showTestNotification(title, body) {
   const reg = await navigator.serviceWorker?.getRegistration?.().catch(() => null);
@@ -4308,7 +4443,7 @@ async function backgroundAlerts() {
 function updateNotifsBadge() {
   const el = $('#notifs-count');
   if (!el) return;
-  const n = buildNotifications(false).length + (state.solidAlerts || []).filter((a) => a.level !== 'new').length;
+  const n = buildNotifications(false).length + (state.solidAlerts || []).filter((a) => a.level !== 'new').length + (state.vmAlerts || []).filter((a) => a.level === 'sell' || a.level === 'warn' || a.level === 'buy').length;
   el.hidden = !n;
   el.textContent = n;
 }
@@ -4329,7 +4464,7 @@ function openNotifications() {
           .join('')}`
       : '<p class="pos">Nessun suggerimento: il portafoglio è in linea con i dati di mercato aggiornati.</p>';
   if (hasHold) body.insertAdjacentHTML('afterbegin', adviceHorizonHtml() + deviceAlertsHtml());
-  const sheetSolid = solidSheetHtml();
+  const sheetSolid = vmSheetHtml() + solidSheetHtml();
   if (sheetSolid) body.insertAdjacentHTML('afterbegin', sheetSolid + (hasHold ? '' : deviceAlertsHtml()));
   $('#notifs').showModal();
   updateNotifsBadge();

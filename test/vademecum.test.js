@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { VM_SECTIONS, VM, vmBuy, vmSell, buyChecks, sellSignals } from '../public/js/vademecum.js';
+import { VM_SECTIONS, VM, VM_SHORT, vmBuy, vmSell, vmShort, buyChecks, sellSignals, shortChecks } from '../public/js/vademecum.js';
 
 // Azione che supera tutti i controlli del vademecum
 const STOCK = { type: 'stock', leveraged: false, penny: false, pm6Now: 0.08, pGain: 0.62, y1: 0.07, y3: 0.2, y5: 0.35, eff: 0.3, riskAdj: 0.1, asym: 0.7, growth: 0.12, analysts: 12, anWarn: false, mcap: 5e9, price: 40, sellMedian: 0.01, sellP: 0.56 };
@@ -8,7 +8,7 @@ const STOCK = { type: 'stock', leveraged: false, penny: false, pm6Now: 0.08, pGa
 const ETF = { type: 'etf', leveraged: false, penny: false, pm6Now: 0.06, pGain: 0.68, y1: 0.05, y3: 0.16, y5: 0.28, eff: 0.3, riskAdj: 0.11, asym: 0.62, acc: true, aum: 22e9, ter: 0.0007, top10: 0.21, holdings: true, global: false, sellMedian: 0.004, sellP: 0.55 };
 
 test('vademecum: quattro sezioni, azioni ed ETF, acquisto e vendita', () => {
-  assert.deepEqual(Object.keys(VM_SECTIONS), ['vmBuyStock', 'vmSellStock', 'vmBuyEtf', 'vmSellEtf']);
+  assert.deepEqual(Object.keys(VM_SECTIONS), ['vmBuyStock', 'vmSellStock', 'vmBuyEtf', 'vmSellEtf', 'vmBuyShort']);
   assert.deepEqual(VM_SECTIONS.vmBuyStock, { type: 'stock', side: 'buy', label: 'Azioni da comprare' });
   assert.deepEqual(VM_SECTIONS.vmSellEtf, { type: 'etf', side: 'sell', label: 'ETF da vendere' });
   assert.equal(vmBuy(null), null);
@@ -113,4 +113,46 @@ test('vademecum, vendita: senza previsione lo strumento non si giudica; per gli 
   assert.deepEqual(tiny.checks.filter((c) => c.ok).map((c) => c.key), ['dir5', 'aum']);
   // uno strumento non può stare insieme tra quelli da comprare e quelli da vendere
   for (const v of [STOCK, ETF, { ...STOCK, pm6Now: -0.07 }, { ...ETF, sellMedian: -0.02, sellP: 0.4, y1: -0.01 }]) assert.ok(!(vmBuy(v).include && vmSell(v).include));
+});
+
+test('vademecum, breve orizzonte: azioni ed ETF a leva con il rialzo atteso più alto, ordinati per aderenza', () => {
+  assert.deepEqual(VM_SECTIONS.vmBuyShort, { type: 'short', side: 'short', label: 'Breve orizzonte: azioni ed ETF a leva da comprare' });
+  const S = { type: 'stock', leveraged: false, penny: false, d7: 0.012, d30: 0.035, d90: 0.09, p30: 0.7, p90: 0.78, pm6Now: 0.08, y1: 0.06, low90: -0.1, analysts: 9, anWarn: false, mcap: 4e9, price: 22 };
+  const full = vmShort(S);
+  assert.equal(full.side, 'short');
+  assert.equal(full.include, true);
+  assert.equal(full.total, 13);
+  assert.equal(full.passed, 13);
+  assert.ok(full.checks.every((c) => c.ok && c.label && c.tag));
+  // rialzo a 90 giorni tra il 5% e l'8%: resta in elenco, con un controllo in meno
+  const mid = vmShort({ ...S, d90: 0.06 });
+  assert.equal(mid.include, true);
+  assert.deepEqual(mid.checks.filter((c) => !c.ok).map((c) => c.key), ['d90top']);
+  assert.ok(mid.score < full.score);
+  // sotto il 5% a 90 giorni, in calo a 30 giorni, probabilità bassa o titolo a centesimi: fuori dall'elenco
+  assert.equal(VM_SHORT.d90, 0.05);
+  assert.equal(vmShort({ ...S, d90: 0.049 }).include, false);
+  assert.equal(vmShort({ ...S, d30: -0.001 }).include, false);
+  assert.equal(vmShort({ ...S, p90: 0.54 }).include, false);
+  assert.equal(vmShort({ ...S, penny: true, price: 0.2 }).include, false);
+  assert.equal(vmShort({ ...S, d90: null }).include, false);
+  // controlli di rischio e qualità: abbassano l'aderenza senza escludere
+  const risky = vmShort({ ...S, low90: -0.3, y1: -0.02, analysts: 1, mcap: 2e8 });
+  assert.equal(risky.include, true);
+  assert.deepEqual(risky.checks.filter((c) => !c.ok).map((c) => c.key), ['y1', 'low90', 'an', 'mcap']);
+  // a parità di controlli superati, prima il rialzo a 90 giorni più alto; un controllo in più conta sempre di più
+  assert.ok(vmShort({ ...S, d90: 0.12 }).score > vmShort({ ...S, d90: 0.09 }).score);
+  assert.ok(vmShort({ ...S, d90: 0.081 }).score > vmShort({ ...S, d90: 0.5, low90: -0.4 }).score);
+  // ETF: solo quelli a leva, con il controllo sul patrimonio al posto di analisti, capitalizzazione e prezzo
+  const L = { type: 'etf', leveraged: true, penny: false, d7: 0.01, d30: 0.04, d90: 0.11, p30: 0.6, p90: 0.62, pm6Now: 0.12, y1: 0.05, low90: -0.28, aum: 4e8 };
+  const lev = vmShort(L);
+  assert.equal(lev.include, true);
+  assert.equal(lev.total, 11);
+  assert.deepEqual(lev.checks.filter((c) => !c.ok).map((c) => c.key), ['low90']);
+  assert.ok(shortChecks(L).some((c) => c.key === 'aum') && !shortChecks(L).some((c) => c.key === 'an'));
+  assert.equal(vmShort({ ...L, leveraged: false }), null); // ETF senza leva: hanno la loro sezione
+  assert.equal(vmShort({ type: 'crypto' }), null);
+  assert.equal(vmShort(null), null);
+  // le sezioni «da comprare» senza leva non cambiano
+  assert.equal(vmBuy({ ...S, leveraged: true, type: 'etf' }).include, false);
 });

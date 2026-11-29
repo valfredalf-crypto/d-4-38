@@ -17,6 +17,7 @@ export const VM_SECTIONS = {
   vmSellStock: { type: 'stock', side: 'sell', label: 'Azioni da vendere' },
   vmBuyEtf: { type: 'etf', side: 'buy', label: 'ETF da comprare' },
   vmSellEtf: { type: 'etf', side: 'sell', label: 'ETF da vendere' },
+  vmBuyShort: { type: 'short', side: 'short', label: 'Breve orizzonte: azioni ed ETF a leva da comprare' },
 };
 // Soglie del vademecum
 export const VM = { pGain: 0.55, y3: 0.1, y5: 0.2, pm6Good: 0.05, analysts: 3, mcap: 1e9, price: 0.5, aum: 5e8, aumGlobal: 1e9, aumTiny: 1e8, ter: 0.003, terGlobal: 0.0025, top10: 0.35, sellP: 0.5, sell6a: -0.05, sell6b: -0.1 };
@@ -109,4 +110,51 @@ export function vmSell(v) {
   const include = known && (signals[0].on || lt(v.pm6Now, VM.sell6a));
   const tie = fin(v.pm6Now) ? Math.max(0, Math.min(0.999, -v.pm6Now)) : 0; // a parità, prima chi ha la previsione peggiore
   return { side: 'sell', include, passed: signals.filter((s) => s.on).length, total: signals.length, pct: got / total, score: (got / total) * 100 + tie, checks: signals.map((s) => ({ key: s.key, label: s.label, ok: s.on, tag: SELL_TAGS[s.key], val: s.val })) };
+}
+
+// ---- Breve orizzonte (7–90 giorni, fino a 6 mesi): azioni ed ETF a leva con il rialzo atteso più alto.
+// Stessi principi del vademecum (direzione, credibilità, rischio, qualità) letti sul breve periodo. In più rispetto ai valori
+// sopra:  d7, d30, d90  netto più probabile a 7, 30 e 90 giorni in frazione del capitale;  p30, p90  probabilità di guadagno;
+// low90  netto a 90 giorni nel caso sfavorevole (1 caso su 10 va peggio), in frazione del capitale.
+export const VM_SHORT = { d90: 0.05, d90Top: 0.08, p: 0.55, low90: -0.15, aumLev: 1e8 };
+const SHORT_TAGS = { d7: '7 giorni', d30: '30 giorni', d90: '90 giorni +5%', d90top: '90 giorni +8%', p30: 'probabilità 30 gg', p90: 'probabilità 90 gg', dir: 'direzione 6 mesi', dir5: '+5% a 6 mesi', y1: '1 anno', low90: 'caso sfavorevole', an: 'analisti', mcap: 'capitalizzazione', price: 'prezzo', aum: 'patrimonio' };
+
+/** Controlli per il breve orizzonte: [{ key, label, ok, val }]. Un dato mancante non supera il controllo. */
+export function shortChecks(v) {
+  const pc = (x) => (fin(x) ? `${Math.round(x * 100)}%` : null);
+  const common = [
+    { key: 'd7', label: 'Netto più probabile a 7 giorni positivo', ok: gt(v.d7, 0), val: pct1(v.d7) },
+    { key: 'd30', label: 'Netto più probabile a 30 giorni positivo', ok: gt(v.d30, 0), val: pct1(v.d30) },
+    { key: 'd90', label: 'Netto più probabile a 90 giorni di almeno il 5%', ok: ge(v.d90, VM_SHORT.d90), val: pct1(v.d90) },
+    { key: 'd90top', label: 'Netto più probabile a 90 giorni di almeno l’8%', ok: ge(v.d90, VM_SHORT.d90Top), val: pct1(v.d90) },
+    { key: 'p30', label: 'Probabilità di guadagno a 30 giorni di almeno il 55%', ok: ge(v.p30, VM_SHORT.p), val: pc(v.p30) },
+    { key: 'p90', label: 'Probabilità di guadagno a 90 giorni di almeno il 55%', ok: ge(v.p90, VM_SHORT.p), val: pc(v.p90) },
+    { key: 'dir', label: 'Prezzo più probabile a 6 mesi sopra il prezzo attuale', ok: gt(v.pm6Now, 0), val: pct1(v.pm6Now) },
+    { key: 'dir5', label: 'Prezzo più probabile a 6 mesi almeno il 5% sopra il prezzo attuale', ok: ge(v.pm6Now, VM.pm6Good), val: pct1(v.pm6Now) },
+    { key: 'y1', label: 'Netto più probabile a 1 anno positivo (il rialzo non è solo di breve)', ok: gt(v.y1, 0), val: pct1(v.y1) },
+    { key: 'low90', label: 'Nel caso sfavorevole a 90 giorni la perdita resta entro il 15%', ok: ge(v.low90, VM_SHORT.low90), val: pct1(v.low90) },
+  ];
+  if (v.type === 'stock') {
+    return [
+      ...common,
+      { key: 'an', label: 'Almeno 3 analisti, prezzo obiettivo attendibile', ok: ge(v.analysts, VM.analysts) && !v.anWarn, val: fin(v.analysts) ? String(Math.round(v.analysts)) : null },
+      { key: 'mcap', label: 'Capitalizzazione di almeno 1 miliardo di euro', ok: ge(v.mcap, VM.mcap), val: meur(v.mcap) },
+      { key: 'price', label: 'Prezzo di almeno 0,50 €', ok: ge(v.price, VM.price) && !v.penny, val: fin(v.price) ? `${dec(v.price, 2)} €` : null },
+    ];
+  }
+  return [...common, { key: 'aum', label: 'Patrimonio del fondo di almeno 100 milioni', ok: ge(v.aum, VM_SHORT.aumLev), val: meur(v.aum) }];
+}
+
+/**
+ * Breve orizzonte: entrano le azioni e gli ETF a leva con il rialzo atteso più alto (netto più probabile a 90 giorni di almeno
+ * il 5%, positivo a 30 giorni, probabilità di guadagno a 90 giorni di almeno il 55%); niente titoli a centesimi.
+ * Punteggio = percentuale di controlli superati; a parità decide il netto più probabile a 90 giorni.
+ */
+export function vmShort(v) {
+  if (!v || !(v.type === 'stock' || (v.type === 'etf' && v.leveraged))) return null;
+  const checks = shortChecks(v).map((c) => ({ ...c, tag: SHORT_TAGS[c.key] }));
+  const passed = checks.filter((c) => c.ok).length;
+  const include = !v.penny && ge(v.d90, VM_SHORT.d90) && gt(v.d30, 0) && ge(v.p90, VM_SHORT.p);
+  const tie = fin(v.d90) ? Math.max(0, Math.min(0.999, v.d90)) : 0;
+  return { side: 'short', include, passed, total: checks.length, pct: passed / checks.length, score: (passed / checks.length) * 100 + tie, checks };
 }

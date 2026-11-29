@@ -17,8 +17,9 @@ import { DEFAULT_OUTLOOK } from './outlook.js';
 import { qualityScore } from './quality.js';
 import { WATCH_KEY, FAV_FOLDER, parseWatch, addWatch, removeWatch, cardFileName, cardDocument } from './watch.js';
 import { buildPdf } from './pdf.js';
+import { VM_SECTIONS, vmBuy, vmSell } from './vademecum.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
-import { funnelCheck, aumEur, phase1Check, maxGrowthScore } from './funnel.js';
+import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
 import { project, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
 // Rendimenti passati netti con le stesse regole del guadagno netto (costi ordine, spread, tasse).
@@ -536,7 +537,9 @@ async function refreshQuotes(symbols) {
 
 // ---------- vista
 function filtered() {
-  const { type, q, onlyComputed, allEtf, distFilter } = state.view;
+  const { q, onlyComputed, allEtf, distFilter } = state.view;
+  const vm = vmMode();
+  const type = vm ? 'all' : state.view.type; // le sezioni del vademecum scelgono da sole azioni o ETF
   const needle = q.trim().toLowerCase();
   const code = needle.replace(/[\s-]/g, ''); // ISIN o ticker anche scritti con spazi/trattini
   const active = activeFilters(state.view.filters);
@@ -550,6 +553,7 @@ function filtered() {
   const quality = qualityMode();
   return state.instruments.filter((i) => {
     if (watch && !watchSet.has(i.symbol)) return false;
+    if (vm && (i.type !== vm.type || i.leveraged || (!needle && !vmCached(i)?.[vm.side]?.include))) return false;
     if (quality && !needle && !qCached(i)?.pass) return false;
     if (levTab) {
       if (!(i.leveraged && i.type === 'etf')) return false;
@@ -870,7 +874,7 @@ const HIST_COLS = [
 const HIST_KEYS = HIST_COLS.map(([k]) => k);
 const simYears = () => state.settings.mc.years || 5;
 const simCount = () => eur0(state.settings.mc.sims || 2000).slice(0, -2);
-const npViewSort = (key) => /^np\d+$/.test(key) || HIST_KEYS.includes(key) || key === 'tScore' || key === SIM_KEY || key === SIM_P_KEY || /^pG\d+$/.test(key) || P90_KEYS.includes(key) || AN_KEYS.includes(key) || PX_KEYS.includes(key) || RANGE_KEYS.includes(key) || key === 'expected' || key === 'mgScore' || RISK_KEYS.includes(key) || QUALITY_KEYS.includes(key) || PD_KEYS.includes(key) || SIM_ADJ_KEYS.includes(key) || BAL_PERIODS.some(([d]) => balKey(d) === key) || SIM_MID.some(([d]) => simMidKey(d) === key);
+const npViewSort = (key) => key === 'vmScore' || /^np\d+$/.test(key) || HIST_KEYS.includes(key) || key === 'tScore' || key === SIM_KEY || key === SIM_P_KEY || /^pG\d+$/.test(key) || P90_KEYS.includes(key) || AN_KEYS.includes(key) || PX_KEYS.includes(key) || RANGE_KEYS.includes(key) || key === 'expected' || key === 'mgScore' || RISK_KEYS.includes(key) || QUALITY_KEYS.includes(key) || PD_KEYS.includes(key) || SIM_ADJ_KEYS.includes(key) || BAL_PERIODS.some(([d]) => balKey(d) === key) || SIM_MID.some(([d]) => simMidKey(d) === key);
 const npSortKey = () => (/^np\d+$/.test(state.view.sort.key) ? state.view.sort.key : 'np' + state.view.np);
 // Titoli a centesimi (prezzo sotto 0,50 €): spread e liquidità rendono inaffidabile ogni previsione, quindi nessun netto più probabile
 const PENNY_MIN_EUR = 0.5;
@@ -1055,7 +1059,78 @@ function stablePositions(days) {
   npStable.set(days, { ver, cfg, pos });
   return pos;
 }
-const shortMode = () => state.view.funnel === 'short' || state.view.funnel === 'solid' || state.view.funnel === 'analyst' || state.view.funnel === 'watch' || state.view.funnel === 'quality';
+// Sezioni del vademecum («Azioni da comprare», «Azioni da vendere», «ETF da comprare», «ETF da vendere»): stesse colonne di
+// «Netto più probabile», con davanti l'aderenza ai controlli del vademecum (vademecum.js). Si ricalcolano a ogni aggiornamento dei dati.
+const vmMode = () => VM_SECTIONS[state.view.funnel] || null;
+function vmStats(inst) {
+  const r = state.results[inst.symbol];
+  const ok = !!r && !r.error;
+  const sim = ok ? r.sim : null;
+  const fw = ok ? r.forward : null;
+  const q = state.quotes[inst.symbol];
+  const y1 = npCached(inst, 365);
+  const y3 = npCached(inst, 1095);
+  const y5 = npCached(inst, 1825);
+  const adv = npCached(inst, adviceDays());
+  const f6 = npCached(inst, PM6_DAYS)?.pxF;
+  const cv = consensusValues(inst, r);
+  const v = {
+    type: inst.type,
+    leveraged: !!inst.leveraged,
+    penny: inst.type === 'stock' && (q?.priceEur ?? Infinity) < PENNY_MIN_EUR,
+    pm6Now: f6 != null && q?.priceEur > 0 ? f6 - 1 : null,
+    pGain: y1?.p ?? null,
+    y1: y1?.median ?? null,
+    y3: y3?.median ?? null,
+    y5: y5?.median ?? null,
+    eff: sim?.ce ? ceAtGamma(sim.ce, rgGamma(Number.isFinite(fw?.vol) ? fw.vol : sim.annualVol)) ?? sim.ce1 ?? null : sim?.ce1 ?? null,
+    riskAdj: sim && sim.finalLoss != null && sim.netMedian != null ? sim.netMedian - sim.finalLoss : null,
+    asym: sim?.ratioFinal ?? null,
+    growth: fw ? fw.growth ?? fw.expectedGrowth ?? null : null,
+    analysts: cv.anN,
+    anWarn: cv.anWarn,
+    mcap: fw?.mcap ?? null,
+    price: q?.priceEur ?? null,
+    acc: inst.type === 'etf' ? distKind(inst) === 'acc' : null,
+    aum: ok ? aumEur(r.fund) : null,
+    ter: ok && Number.isFinite(r.fund?.ter) ? r.fund.ter : null,
+    top10: fw?.top10 ?? null,
+    holdings: hasHoldingsEstimate(inst),
+    global: purityOk(inst.name),
+    sellMedian: adv?.median ?? null,
+    sellP: adv?.p ?? null,
+  };
+  return { buy: vmBuy(v), sell: vmSell(v) };
+}
+function vmCached(inst) {
+  npCached(inst, 365); // crea (o rinnova) la memoria dello strumento
+  const m = npMemo.get(state.results[inst.symbol]);
+  if (!m) return null;
+  if (!m.v.has('vm')) m.v.set('vm', vmStats(inst));
+  return m.v.get('vm');
+}
+function vmHeads() {
+  const m = vmMode();
+  const on = state.view.sort.key === 'vmScore';
+  const th = document.createElement('th');
+  th.className = 'num q-col' + (on ? ' sorted' : '');
+  th.dataset.sort = 'vmScore';
+  th.title = m.side === 'buy'
+    ? 'Aderenza al vademecum: percentuale dei controlli superati (direzione a 6 mesi, probabilità di guadagno, netto più probabile a 1, 3 e 5 anni, guadagno netto efficiente, corretto per il rischio, asimmetria e qualità dello strumento). Sotto: controlli superati sul totale e quelli mancanti. Stima del modello, non una raccomandazione. Tocca per ordinare.'
+    : 'Segnali di vendita del vademecum: peso dei segnali accesi (il segnale dell’app, netto più probabile ≤ 0 con probabilità di guadagno sotto il 50%, pesa 3; gli altri 1). Sotto: quanti segnali e quali. Stima del modello, non una raccomandazione. Tocca per ordinare.';
+  th.innerHTML = `<span class="l">${m.side === 'buy' ? 'Aderenza al vademecum' : 'Segnali di vendita'}</span><span class="s">${m.side === 'buy' ? 'Aderenza' : 'Segnali'}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+  return [th];
+}
+function vmCells(r) {
+  const x = r.vm;
+  if (!x) return '<td class="num q-col muted" title="Non valutabile: manca la previsione per questo strumento">–</td>';
+  const buy = x.side === 'buy';
+  const tip = x.checks.map((c) => `${c.ok ? '✓' : '✗'} ${c.label}`).join(' · ');
+  const list = x.checks.filter((c) => (buy ? !c.ok : c.ok)).map((c) => c.tag);
+  const sub = buy ? (list.length ? `manca: ${list.slice(0, 3).join(', ')}${list.length > 3 ? '…' : ''}` : 'tutti superati') : list.slice(0, 3).join(', ') + (list.length > 3 ? '…' : '');
+  return `<td class="num q-col" title="${esc(tip)}"><b class="big ${buy ? 'pos' : 'neg'}">${Math.round(x.pct * 100)}%</b><span class="eur">${x.passed}/${x.total}${sub ? ' · ' + esc(sub) : ''}</span></td>`;
+}
+const shortMode = () => !!vmMode() || state.view.funnel === 'short' || state.view.funnel === 'solid' || state.view.funnel === 'analyst' || state.view.funnel === 'watch' || state.view.funnel === 'quality';
 // Sezione «Qualità»: stesse colonne di «Netto più probabile», con davanti punteggio, qualità della crescita, asimmetria del
 // rischio e rendimento atteso a 1, 3 e 5 anni; entra solo chi supera i tre controlli in tutti i periodi (quality.js).
 const qualityMode = () => state.view.funnel === 'quality';
@@ -1797,6 +1872,9 @@ function rowValuesCalc(i) {
     Object.defineProperty(v, 'pdx' + d, { enumerable: false, configurable: true, get: () => probDiff(i, d, sim) });
     Object.defineProperty(v, pdKey(d), { enumerable: false, configurable: true, get: () => probDiff(i, d, sim)?.diff ?? null });
   }
+  // sezioni del vademecum: aderenza (acquisto) o segnali (vendita) secondo la sezione aperta
+  Object.defineProperty(v, 'vm', { enumerable: false, configurable: true, get: () => { const m = vmMode(); return m ? vmCached(i)?.[m.side] ?? null : null; } });
+  Object.defineProperty(v, 'vmScore', { enumerable: false, configurable: true, get: () => v.vm?.score ?? null });
   return v;
 }
 
@@ -1840,6 +1918,11 @@ function sortRowsBase(rows) {
 
 const mgMode = () => state.view.funnel === 'maxgrowth' && state.view.type !== 'bond' && state.view.type !== 'crypto';
 function rankMap(rows) {
+  if (vmMode()) {
+    // sezioni del vademecum: la posizione è quella per aderenza
+    const ranked = rows.filter((r) => r.vmScore != null).sort((a, b) => b.vmScore - a.vmScore);
+    return new Map(ranked.map((r, k) => [r.inst.symbol, k + 1]));
+  }
   // La posizione in classifica è sempre per guadagno netto 5a (algoritmo 019) decrescente, indipendentemente dall'ordinamento scelto.
   if (shortMode()) {
     const pos = stablePositions(Number(npSortKey().slice(2)));
@@ -1870,6 +1953,7 @@ function render() {
     let after = nameTh;
     if (analystMode()) for (const th of anHeads()) { after.after(th); after = th; }
     if (qualityMode()) for (const th of qHeads()) { after.after(th); after = th; }
+    if (vmMode()) for (const th of vmHeads()) { after.after(th); after = th; }
     for (const [d, l] of NP_PERIODS) {
       const th = document.createElement('th');
       th.className = 'num np-col' + (state.view.sort.key === 'np' + d ? ' sorted' : '');
@@ -1938,7 +2022,15 @@ function render() {
   }
   const sn = $('#solid-note');
   if (sn) {
-    sn.hidden = !solidMode() && !analystMode() && !watchMode() && !qualityMode();
+    sn.hidden = !solidMode() && !analystMode() && !watchMode() && !qualityMode() && !vmMode();
+    if (vmMode()) {
+      const m = vmMode();
+      const n = all.length.toLocaleString('it-IT');
+      const when = dataWhen() ? ` · dati aggiornati al ${dataWhen()}, la sezione si ricalcola a ogni aggiornamento` : '';
+      sn.innerHTML = m.side === 'buy'
+        ? `<b>${m.label}: ${n} ${m.type === 'stock' ? 'azioni' : 'ETF'}</b> che superano i controlli di base del vademecum: prezzo più probabile a 6 mesi sopra il prezzo attuale, probabilità di guadagno a 1 anno di almeno il 55%, netto più probabile positivo a 1, 3 e 5 anni · ordinati per <b>aderenza</b>: percentuale di tutti i controlli superati (rischio e qualità compresi), a parità per guadagno netto efficiente · sotto la percentuale i controlli che mancano${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
+        : `<b>${m.label}: ${n} ${m.type === 'stock' ? 'azioni' : 'ETF'}</b> con il segnale di vendita dell’app (netto più probabile zero o negativo con probabilità di guadagno sotto il 50%) oppure con il prezzo più probabile a 6 mesi oltre il 5% sotto il prezzo attuale · ordinati per <b>peso dei segnali accesi</b>, a parità per previsione a 6 mesi peggiore · riguarda tutti gli strumenti in elenco, non solo quelli che possiedi${when} · <b>stime del modello, non una raccomandazione di investimento</b>`;
+    }
     if (qualityMode()) {
       sn.innerHTML = `<b>Qualità: ${all.length.toLocaleString('it-IT')} strumenti</b> che superano i tre controlli a 1, 3 e 5 anni · <b>qualità della crescita</b>: crescita degli utili attesa di almeno il 2% l’anno, senza dividendo alto privo di crescita · <b>asimmetria del rischio</b>: guadagno tipico positivo in tutti e tre i periodi (più è bassa, meglio è: sotto 1 il guadagno tipico supera la perdita nel 5% peggiore) · <b>rendimento atteso</b> positivo in tutti e tre i periodi · ordinati per <b>punteggio qualità</b> (0–100: media dei tre voti, stesso peso); tocca un’intestazione per ordinare per una sola voce · le criptovalute e gli strumenti senza stima degli utili non hanno punteggio · <span class="muted">stime del modello, non una raccomandazione</span>`;
     }
@@ -1989,6 +2081,7 @@ function render() {
         })()}${esc(i.symbol)}${i.isin ? ' · ' + esc(i.isin) : ''}</span>${shortMode() ? mInd(r) : ''}</td>
         ${analystMode() ? anCells(r) : ''}
         ${qualityMode() ? qCells(r) : ''}
+        ${vmMode() ? vmCells(r) : ''}
         ${shortMode() ? NP_PERIODS.map(([d, l]) => { const x = r.npShow?.(d); if (!x) return '<td class="num muted">–</td>'; const tip = `${x.penny ? 'Titolo a centesimi (prezzo sotto 0,50 €): previsione poco affidabile, fuori dalla classifica. ' : ''}${l}: più probabile ${Math.round(x.medianEur)} € · atteso (media) ${Math.round(x.meanEur)} € · probabilità di guadagno ${x.p != null ? Math.round(x.p * 100) + '%' : 'n.d.'} · previsione ${pct(x.rate, true, 1)}/anno${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''}`; return `<td class="num ${cls(x.median)}" title="${tip}"><b class="big">${x.medianEur > 0 ? '+' : ''}${Math.round(x.medianEur).toLocaleString('it-IT')} €</b><span class="eur">${pct(x.median, true, 1)}${x.p != null ? ` · P ${pct(x.p, false, 0)}` : ''}</span></td>`; }).join('') : ''}
         ${shortMode() ? pxCells(r) : ''}
         ${shortMode() ? rangeCells(r) : ''}
@@ -4359,7 +4452,8 @@ function bind() {
   if (fm) {
     fm.value = state.view.funnel || 'short';
     // all'avvio con la sezione «Netto più probabile» già scelta: ordinamento per il periodo salvato
-    if (analystMode()) state.view.sort = { key: 'anUp', dir: -1 };
+    if (vmMode()) state.view.sort = { key: 'vmScore', dir: -1 };
+    else if (analystMode()) state.view.sort = { key: 'anUp', dir: -1 };
     else if (solidMode()) state.view.sort = { key: 'tScore', dir: -1 };
     else if (qualityMode()) state.view.sort = { key: 'qScore', dir: -1 };
     else if (shortMode() && !npViewSort(state.view.sort.key)) state.view.sort = { key: 'np' + state.view.np, dir: -1 };
@@ -4367,7 +4461,7 @@ function bind() {
       state.view.funnel = e.target.value;
       state.view.limit = PAGE;
       if (shortMode()) {
-        state.view.sort = analystMode() ? { key: 'anUp', dir: -1 } : solidMode() ? { key: 'tScore', dir: -1 } : qualityMode() ? { key: 'qScore', dir: -1 } : { key: 'np' + state.view.np, dir: -1 };
+        state.view.sort = vmMode() ? { key: 'vmScore', dir: -1 } : analystMode() ? { key: 'anUp', dir: -1 } : solidMode() ? { key: 'tScore', dir: -1 } : qualityMode() ? { key: 'qScore', dir: -1 } : { key: 'np' + state.view.np, dir: -1 };
         if (window.matchMedia?.('(max-width: 700px)').matches) setMview('short');
       } else if (mgMode()) state.view.sort = { key: 'maxGrowth', dir: -1 };
       else if (npViewSort(state.view.sort.key) || state.view.sort.key === 'maxGrowth') state.view.sort = { key: 'projOpt', dir: -1 };
@@ -4417,7 +4511,7 @@ function bind() {
       if (s.key === key) s.dir = -s.dir;
       else {
         s.key = key;
-        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
+        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
       }
       render();
     }

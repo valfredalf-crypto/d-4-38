@@ -225,19 +225,25 @@ const weekKey = (ts) => Math.round(ts / 604800);
 export function provisionalEstimate({ instrument, history, benchmark, market, settings, fundamentals = null } = {}) {
   const prices = history?.closesEur;
   if (!Array.isArray(prices) || prices.length < PROVISIONAL_MIN_WEEKS) return null;
+  // Usa la stessa finestra di lookbackYears usata da simulate(): se lo storico è più lungo (es. Yahoo 20 anni
+  // vs lookback 10 anni) la vol e il MDD calcolati qui devono rispecchiare gli stessi dati che la simulazione
+  // userà, altrimenti targetVol < sigma_recente e la simulazione rescala i rendimenti verso il basso.
+  const lookbackW = DEFAULT_OPTIONS.lookbackYears * WEEKS_PER_YEAR + 1;
+  const win = prices.length > lookbackW ? prices.slice(-lookbackW) : prices;
+  const winStart = prices.length - win.length; // indice in prices da cui parte la finestra
   const rets = [];
   const idx = [];
-  for (let i = 1; i < prices.length; i++) {
-    if (prices[i - 1] > 0 && prices[i] > 0) {
-      rets.push(Math.log(prices[i] / prices[i - 1]));
-      idx.push(i);
+  for (let i = 1; i < win.length; i++) {
+    if (win[i - 1] > 0 && win[i] > 0) {
+      rets.push(Math.log(win[i] / win[i - 1]));
+      idx.push(winStart + i); // indice in prices (per il beta col benchmark)
     }
   }
   if (rets.length < PROVISIONAL_MIN_WEEKS - 1) return null;
   const mean = rets.reduce((a, x) => a + x, 0) / rets.length;
   const vol = Math.sqrt(rets.reduce((a, x) => a + (x - mean) ** 2, 0) / (rets.length - 1)) * Math.sqrt(WEEKS_PER_YEAR);
   if (!(vol > 0)) return null;
-  const mdd = historicalMaxDrawdown(prices);
+  const mdd = historicalMaxDrawdown(win);
   const rf = (settings?.outlook?.riskFree ?? DEFAULT_OUTLOOK.riskFree) / 100;
   const m = Number.isFinite(market) ? market : rf + 0.045;
   const name = instrument?.name || '';
@@ -270,7 +276,7 @@ export function provisionalEstimate({ instrument, history, benchmark, market, se
       }
     }
   }
-  return { ...buildEstimate({ name, vol, mdd, beta, betaR2, betaN, m, rf, weeks: prices.length, source: 'history', fundamentals, type: instrument?.type }), mom: momentumStats(prices) };
+  return { ...buildEstimate({ name, vol, mdd, beta, betaR2, betaN, m, rf, weeks: win.length, source: 'history', fundamentals, type: instrument?.type }), mom: momentumStats(prices) };
 }
 
 /**

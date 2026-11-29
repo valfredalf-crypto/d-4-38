@@ -1127,7 +1127,7 @@ function vmCells(r) {
   if (!x) return '<td class="num q-col muted" title="Non valutabile: manca la previsione per questo strumento">–</td>';
   const buy = x.side === 'buy';
   const tip = x.checks.map((c) => `${c.ok ? '✓' : '✗'} ${c.label}`).join(' · ');
-  const list = x.checks.filter((c) => (buy ? !c.ok : c.ok)).map((c) => c.tag);
+  const list = x.checks.filter((c) => (buy ? !c.ok : c.ok)).map((c) => c.val ? `${c.tag} (${c.val})` : c.tag);
   const sub = buy ? (list.length ? `manca: ${list.slice(0, 3).join(', ')}${list.length > 3 ? '…' : ''}` : 'tutti superati') : list.slice(0, 3).join(', ') + (list.length > 3 ? '…' : '');
   return `<td class="num q-col" title="${esc(tip)}"><b class="big ${buy ? 'pos' : 'neg'}">${Math.round(x.pct * 100)}%</b><span class="eur">${x.passed}/${x.total}${sub ? ' · ' + esc(sub) : ''}</span></td>`;
 }
@@ -2015,7 +2015,9 @@ function render() {
   // «Netto più probabile»: all'apertura i dati statici (di ore fa) vengono sostituiti dopo pochi secondi da quelli live e la
   // classifica cambiava a vista d'occhio. Si mostra solo con i dati aggiornati (al massimo 25 s di attesa).
   if (STATIC && shortMode() && !state.liveReady && performance.now() < 25000) {
-    $('#table tbody').innerHTML = '<tr><td colspan="66" class="muted">Carico gli ultimi dati di mercato… La classifica «Netto più probabile» si mostra solo con dati aggiornati, per non farla cambiare subito dopo l’apertura.</td></tr>';
+    const when = dataWhen();
+    const whenStr = when ? ` (sito pubblicato ${when})` : ‘’;
+    $(‘#table tbody’).innerHTML = `<tr><td colspan="66" class="muted">⏳ Carico gli ultimi dati di mercato${whenStr}… La classifica «Netto più probabile» si mostra solo con dati aggiornati, per non farla cambiare subito dopo l’apertura.</td></tr>`;
     return;
   }
   const all = filtered();

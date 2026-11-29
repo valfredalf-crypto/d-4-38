@@ -29,36 +29,38 @@ const gt = (x, t) => fin(x) && x > t;
 const ge = (x, t) => fin(x) && x >= t;
 const lt = (x, t) => fin(x) && x < t;
 const le = (x, t) => fin(x) && x <= t;
+const pct1 = (x) => fin(x) ? `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}%` : null;
+const meur = (x) => fin(x) ? (x >= 1e9 ? `${(x / 1e9).toFixed(1)}G€` : `${Math.round(x / 1e6)}M€`) : null;
 
-/** Controlli per l'acquisto: [{ key, label, ok }]. Un dato mancante non supera il controllo. */
+/** Controlli per l'acquisto: [{ key, label, ok, val }]. Un dato mancante non supera il controllo. */
 export function buyChecks(v) {
   const common = [
-    { key: 'dir', label: 'Prezzo più probabile a 6 mesi sopra il prezzo attuale', ok: gt(v.pm6Now, 0) },
-    { key: 'dir5', label: 'Prezzo più probabile a 6 mesi almeno il 5% sopra il prezzo attuale', ok: ge(v.pm6Now, VM.pm6Good) },
-    { key: 'p', label: 'Probabilità di guadagno a 1 anno di almeno il 55%', ok: ge(v.pGain, VM.pGain) },
-    { key: 'y1', label: 'Netto più probabile a 1 anno positivo', ok: gt(v.y1, 0) },
-    { key: 'y3', label: 'Netto più probabile a 3 anni oltre il 10% del capitale', ok: gt(v.y3, VM.y3) },
-    { key: 'y5', label: 'Netto più probabile a 5 anni oltre il 20% del capitale', ok: gt(v.y5, VM.y5) },
-    { key: 'eff', label: 'Guadagno netto efficiente a 5 anni positivo', ok: gt(v.eff, 0) },
-    { key: 'radj', label: 'Guadagno corretto per il rischio a 5 anni positivo', ok: gt(v.riskAdj, 0) },
-    { key: 'asym', label: 'Asimmetria del rischio a 5 anni sotto 1', ok: fin(v.asym) && v.asym >= 0 && v.asym < 1 },
+    { key: 'dir', label: 'Prezzo più probabile a 6 mesi sopra il prezzo attuale', ok: gt(v.pm6Now, 0), val: pct1(v.pm6Now) },
+    { key: 'dir5', label: 'Prezzo più probabile a 6 mesi almeno il 5% sopra il prezzo attuale', ok: ge(v.pm6Now, VM.pm6Good), val: pct1(v.pm6Now) },
+    { key: 'p', label: 'Probabilità di guadagno a 1 anno di almeno il 55%', ok: ge(v.pGain, VM.pGain), val: fin(v.pGain) ? `${Math.round(v.pGain * 100)}%` : null },
+    { key: 'y1', label: 'Netto più probabile a 1 anno positivo', ok: gt(v.y1, 0), val: pct1(v.y1) },
+    { key: 'y3', label: 'Netto più probabile a 3 anni oltre il 10% del capitale', ok: gt(v.y3, VM.y3), val: pct1(v.y3) },
+    { key: 'y5', label: 'Netto più probabile a 5 anni oltre il 20% del capitale', ok: gt(v.y5, VM.y5), val: pct1(v.y5) },
+    { key: 'eff', label: 'Guadagno netto efficiente a 5 anni positivo', ok: gt(v.eff, 0), val: pct1(v.eff) },
+    { key: 'radj', label: 'Guadagno corretto per il rischio a 5 anni positivo', ok: gt(v.riskAdj, 0), val: pct1(v.riskAdj) },
+    { key: 'asym', label: 'Asimmetria del rischio a 5 anni sotto 1', ok: fin(v.asym) && v.asym >= 0 && v.asym < 1, val: fin(v.asym) ? v.asym.toFixed(2) : null },
   ];
   if (v.type === 'stock') {
     return [
       ...common,
-      { key: 'growth', label: 'Crescita degli utili attesa positiva', ok: gt(v.growth, 0) },
-      { key: 'an', label: 'Almeno 3 analisti, prezzo obiettivo attendibile', ok: ge(v.analysts, VM.analysts) && !v.anWarn },
-      { key: 'mcap', label: 'Capitalizzazione di almeno 1 miliardo di euro', ok: ge(v.mcap, VM.mcap) },
-      { key: 'price', label: 'Prezzo di almeno 0,50 €', ok: ge(v.price, VM.price) && !v.penny },
+      { key: 'growth', label: 'Crescita degli utili attesa positiva', ok: gt(v.growth, 0), val: pct1(v.growth) },
+      { key: 'an', label: 'Almeno 3 analisti, prezzo obiettivo attendibile', ok: ge(v.analysts, VM.analysts) && !v.anWarn, val: fin(v.analysts) ? String(Math.round(v.analysts)) : null },
+      { key: 'mcap', label: 'Capitalizzazione di almeno 1 miliardo di euro', ok: ge(v.mcap, VM.mcap), val: meur(v.mcap) },
+      { key: 'price', label: 'Prezzo di almeno 0,50 €', ok: ge(v.price, VM.price) && !v.penny, val: fin(v.price) ? `${v.price.toFixed(2)}€` : null },
     ];
   }
   return [
     ...common,
-    { key: 'acc', label: 'Accumulazione', ok: v.acc === true },
-    { key: 'aum', label: v.global ? 'Patrimonio di almeno 1 miliardo (indice globale)' : 'Patrimonio di almeno 500 milioni', ok: ge(v.aum, v.global ? VM.aumGlobal : VM.aum) },
-    { key: 'ter', label: v.global ? 'TER fino a 0,25% (indice globale)' : 'TER fino a 0,30%', ok: le(v.ter, v.global ? VM.terGlobal : VM.ter) },
-    { key: 'top10', label: 'Primi 10 titoli entro il 35% del fondo', ok: le(v.top10, VM.top10) },
-    { key: 'hold', label: 'Stima costruita dalla composizione del fondo', ok: v.holdings === true },
+    { key: 'acc', label: 'Accumulazione', ok: v.acc === true, val: null },
+    { key: 'aum', label: v.global ? 'Patrimonio di almeno 1 miliardo (indice globale)' : 'Patrimonio di almeno 500 milioni', ok: ge(v.aum, v.global ? VM.aumGlobal : VM.aum), val: meur(v.aum) },
+    { key: 'ter', label: v.global ? 'TER fino a 0,25% (indice globale)' : 'TER fino a 0,30%', ok: le(v.ter, v.global ? VM.terGlobal : VM.ter), val: fin(v.ter) ? `${(v.ter * 100).toFixed(2)}%` : null },
+    { key: 'top10', label: 'Primi 10 titoli entro il 35% del fondo', ok: le(v.top10, VM.top10), val: fin(v.top10) ? `${Math.round(v.top10 * 100)}%` : null },
+    { key: 'hold', label: 'Stima costruita dalla composizione del fondo', ok: v.holdings === true, val: null },
   ];
 }
 
@@ -75,20 +77,20 @@ export function vmBuy(v) {
   return { side: 'buy', include: base, passed, total: checks.length, pct: passed / checks.length, score: (passed / checks.length) * 100 + tie, checks };
 }
 
-/** Segnali di vendita: [{ key, label, on, weight }]. Il segnale dell'app (netto ≤ 0 con probabilità < 50%) pesa 3, gli altri 1. */
+/** Segnali di vendita: [{ key, label, on, weight, val }]. Il segnale dell’app (netto ≤ 0 con probabilità < 50%) pesa 3, gli altri 1. */
 export function sellSignals(v) {
   const out = [
-    { key: 'app', label: 'Netto più probabile zero o negativo con probabilità di guadagno sotto il 50% (segnale di vendita dell’app)', on: le(v.sellMedian, 0) && lt(v.sellP, VM.sellP), weight: 3 },
-    { key: 'dir5', label: 'Prezzo più probabile a 6 mesi oltre il 5% sotto il prezzo attuale', on: lt(v.pm6Now, VM.sell6a), weight: 1 },
-    { key: 'dir10', label: 'Prezzo più probabile a 6 mesi oltre il 10% sotto il prezzo attuale', on: lt(v.pm6Now, VM.sell6b), weight: 1 },
-    { key: 'y1', label: 'Netto più probabile a 1 anno zero o negativo', on: le(v.y1, 0), weight: 1 },
-    { key: 'y3', label: 'Netto più probabile a 3 anni zero o negativo', on: le(v.y3, 0), weight: 1 },
-    { key: 'y5', label: 'Netto più probabile a 5 anni zero o negativo', on: le(v.y5, 0), weight: 1 },
-    { key: 'eff', label: 'Guadagno netto efficiente a 5 anni zero o negativo', on: le(v.eff, 0), weight: 1 },
-    { key: 'radj', label: 'Guadagno corretto per il rischio a 5 anni negativo', on: lt(v.riskAdj, 0), weight: 1 },
+    { key: 'app', label: "Netto più probabile zero o negativo con probabilità di guadagno sotto il 50% (segnale di vendita dell’app)", on: le(v.sellMedian, 0) && lt(v.sellP, VM.sellP), weight: 3, val: null },
+    { key: 'dir5', label: 'Prezzo più probabile a 6 mesi oltre il 5% sotto il prezzo attuale', on: lt(v.pm6Now, VM.sell6a), weight: 1, val: pct1(v.pm6Now) },
+    { key: 'dir10', label: 'Prezzo più probabile a 6 mesi oltre il 10% sotto il prezzo attuale', on: lt(v.pm6Now, VM.sell6b), weight: 1, val: pct1(v.pm6Now) },
+    { key: 'y1', label: 'Netto più probabile a 1 anno zero o negativo', on: le(v.y1, 0), weight: 1, val: pct1(v.y1) },
+    { key: 'y3', label: 'Netto più probabile a 3 anni zero o negativo', on: le(v.y3, 0), weight: 1, val: pct1(v.y3) },
+    { key: 'y5', label: 'Netto più probabile a 5 anni zero o negativo', on: le(v.y5, 0), weight: 1, val: pct1(v.y5) },
+    { key: 'eff', label: 'Guadagno netto efficiente a 5 anni zero o negativo', on: le(v.eff, 0), weight: 1, val: pct1(v.eff) },
+    { key: 'radj', label: 'Guadagno corretto per il rischio a 5 anni negativo', on: lt(v.riskAdj, 0), weight: 1, val: pct1(v.riskAdj) },
   ];
-  if (v.type === 'stock') out.push({ key: 'growth', label: 'Crescita degli utili attesa negativa', on: lt(v.growth, 0), weight: 1 });
-  else out.push({ key: 'aum', label: 'Patrimonio del fondo sotto 100 milioni (rischio di chiusura)', on: lt(v.aum, VM.aumTiny), weight: 1 });
+  if (v.type === 'stock') out.push({ key: 'growth', label: 'Crescita degli utili attesa negativa', on: lt(v.growth, 0), weight: 1, val: pct1(v.growth) });
+  else out.push({ key: 'aum', label: 'Patrimonio del fondo sotto 100 milioni (rischio di chiusura)', on: lt(v.aum, VM.aumTiny), weight: 1, val: meur(v.aum) });
   return out;
 }
 

@@ -29,8 +29,10 @@ const gt = (x, t) => fin(x) && x > t;
 const ge = (x, t) => fin(x) && x >= t;
 const lt = (x, t) => fin(x) && x < t;
 const le = (x, t) => fin(x) && x <= t;
-const pct1 = (x) => fin(x) ? `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}%` : null;
-const meur = (x) => fin(x) ? (x >= 1e9 ? `${(x / 1e9).toFixed(1)}G€` : `${Math.round(x / 1e6)}M€`) : null;
+// Valore effettivo mostrato accanto al controllo (formato italiano: virgola decimale)
+const dec = (x, n) => x.toFixed(n).replace('.', ',');
+const pct1 = (x) => fin(x) ? `${x >= 0 ? '+' : '−'}${dec(Math.abs(x) * 100, 1)}%` : null;
+const meur = (x) => fin(x) ? (x >= 1e9 ? `${dec(x / 1e9, 1)} mld €` : `${Math.round(x / 1e6)} mln €`) : null;
 
 /** Controlli per l'acquisto: [{ key, label, ok, val }]. Un dato mancante non supera il controllo. */
 export function buyChecks(v) {
@@ -43,7 +45,7 @@ export function buyChecks(v) {
     { key: 'y5', label: 'Netto più probabile a 5 anni oltre il 20% del capitale', ok: gt(v.y5, VM.y5), val: pct1(v.y5) },
     { key: 'eff', label: 'Guadagno netto efficiente a 5 anni positivo', ok: gt(v.eff, 0), val: pct1(v.eff) },
     { key: 'radj', label: 'Guadagno corretto per il rischio a 5 anni positivo', ok: gt(v.riskAdj, 0), val: pct1(v.riskAdj) },
-    { key: 'asym', label: 'Asimmetria del rischio a 5 anni sotto 1', ok: fin(v.asym) && v.asym >= 0 && v.asym < 1, val: fin(v.asym) ? v.asym.toFixed(2) : null },
+    { key: 'asym', label: 'Asimmetria del rischio a 5 anni sotto 1', ok: fin(v.asym) && v.asym >= 0 && v.asym < 1, val: fin(v.asym) ? dec(v.asym, 2) : null },
   ];
   if (v.type === 'stock') {
     return [
@@ -51,14 +53,14 @@ export function buyChecks(v) {
       { key: 'growth', label: 'Crescita degli utili attesa positiva', ok: gt(v.growth, 0), val: pct1(v.growth) },
       { key: 'an', label: 'Almeno 3 analisti, prezzo obiettivo attendibile', ok: ge(v.analysts, VM.analysts) && !v.anWarn, val: fin(v.analysts) ? String(Math.round(v.analysts)) : null },
       { key: 'mcap', label: 'Capitalizzazione di almeno 1 miliardo di euro', ok: ge(v.mcap, VM.mcap), val: meur(v.mcap) },
-      { key: 'price', label: 'Prezzo di almeno 0,50 €', ok: ge(v.price, VM.price) && !v.penny, val: fin(v.price) ? `${v.price.toFixed(2)}€` : null },
+      { key: 'price', label: 'Prezzo di almeno 0,50 €', ok: ge(v.price, VM.price) && !v.penny, val: fin(v.price) ? `${dec(v.price, 2)} €` : null },
     ];
   }
   return [
     ...common,
     { key: 'acc', label: 'Accumulazione', ok: v.acc === true, val: null },
     { key: 'aum', label: v.global ? 'Patrimonio di almeno 1 miliardo (indice globale)' : 'Patrimonio di almeno 500 milioni', ok: ge(v.aum, v.global ? VM.aumGlobal : VM.aum), val: meur(v.aum) },
-    { key: 'ter', label: v.global ? 'TER fino a 0,25% (indice globale)' : 'TER fino a 0,30%', ok: le(v.ter, v.global ? VM.terGlobal : VM.ter), val: fin(v.ter) ? `${(v.ter * 100).toFixed(2)}%` : null },
+    { key: 'ter', label: v.global ? 'TER fino a 0,25% (indice globale)' : 'TER fino a 0,30%', ok: le(v.ter, v.global ? VM.terGlobal : VM.ter), val: fin(v.ter) ? `${dec(v.ter * 100, 2)}%` : null },
     { key: 'top10', label: 'Primi 10 titoli entro il 35% del fondo', ok: le(v.top10, VM.top10), val: fin(v.top10) ? `${Math.round(v.top10 * 100)}%` : null },
     { key: 'hold', label: 'Stima costruita dalla composizione del fondo', ok: v.holdings === true, val: null },
   ];
@@ -106,5 +108,5 @@ export function vmSell(v) {
   const known = !v.penny && !v.leveraged && fin(v.pm6Now) && fin(v.y1);
   const include = known && (signals[0].on || lt(v.pm6Now, VM.sell6a));
   const tie = fin(v.pm6Now) ? Math.max(0, Math.min(0.999, -v.pm6Now)) : 0; // a parità, prima chi ha la previsione peggiore
-  return { side: 'sell', include, passed: signals.filter((s) => s.on).length, total: signals.length, pct: got / total, score: (got / total) * 100 + tie, checks: signals.map((s) => ({ key: s.key, label: s.label, ok: s.on, tag: SELL_TAGS[s.key] })) };
+  return { side: 'sell', include, passed: signals.filter((s) => s.on).length, total: signals.length, pct: got / total, score: (got / total) * 100 + tie, checks: signals.map((s) => ({ key: s.key, label: s.label, ok: s.on, tag: SELL_TAGS[s.key], val: s.val })) };
 }

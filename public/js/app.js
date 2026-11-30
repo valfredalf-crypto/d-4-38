@@ -19,6 +19,7 @@ import { WATCH_KEY, FAV_FOLDER, parseWatch, addWatch, removeWatch, cardFileName,
 import { buildPdf } from './pdf.js';
 import { VM_SECTIONS, vmBuy, vmSell, vmShort } from './vademecum.js';
 import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
+import { DIGEST_MS, DIGEST_SECTIONS, rankDigest, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
 import { project, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
@@ -4103,6 +4104,7 @@ function buildNotifications(save = false) {
 const LS_WATCH = 'trmc.pfWatch';
 const LS_SENT = 'trmc.alertSent';
 const LS_DEV = 'trmc.alertsDev';
+const LS_DIGEST = 'trmc.digestSlot';
 const lsGet = (k, d) => {
   try { return JSON.parse(localStorage.getItem(k) || 'null') ?? d; } catch { return d; }
 };
@@ -4339,7 +4341,83 @@ function vmSheetHtml() {
   const tops = state.vmAlerts.filter((a) => a.level === 'buy' || a.level === 'top');
   return `<h3>Vademecum: da comprare e da vendere</h3><p class="muted small-note">Aggiornate alle ${hm(state.vmAt)}. Segnali del modello, non raccomandazioni: l’app non compra e non vende da sola.</p>${urgent.length ? `<div class="muted small-note"><b>Da rivedere subito (${urgent.length})</b></div>${urgent.slice(0, 20).map(solidNoteHtml).join('')}` : '<p class="pos">Nessun segnale di vendita sugli strumenti segnalati.</p>'}${tops.length ? `<div class="muted small-note"><b>Guadagno netto atteso più alto per sezione</b></div>${tops.map(solidNoteHtml).join('')}` : ''}`;
 }
+// ---------- riepilogo ogni 15 minuti: 5 migliori e 5 peggiori per sezione (regole in digest.js)
+// Azioni ed ETF: netto più probabile a 5 anni; ETF a breve orizzonte (non a leva) ed ETF a leva: a 90 giorni.
+// «Migliori» solo tra chi supera i controlli del vademecum della sezione; «peggiori» = guadagno atteso più basso.
+let digestBusy = false;
+async function digestScan() {
+  const lists = { stock: [], etf: [], etfShort: [], lev: [] };
+  const all = state.instruments;
+  for (let k = 0; k < all.length; k += 250) {
+    for (const i of all.slice(k, k + 250)) {
+      if (i.type !== 'stock' && i.type !== 'etf') continue;
+      const lev = i.type === 'etf' && !!i.leveraged;
+      const c = vmCached(i);
+      if (!c) continue;
+      let key;
+      let buy = false;
+      let g;
+      if (i.type === 'stock' || (i.type === 'etf' && !lev)) {
+        // lungo periodo: azioni ed ETF non a leva
+        key = i.type;
+        g = npCached(i, 1825);
+        buy = !!c.buy?.include;
+        if (g && Number.isFinite(g.median)) lists[key].push({ symbol: i.symbol, isin: i.isin || '', name: i.name, gain: g.median, p: g.p ?? null, buy });
+        if (i.type === 'etf') {
+          // stessi ETF sul breve orizzonte
+          const d30 = npCached(i, 30);
+          const d90 = npCached(i, 90);
+          if (d90 && Number.isFinite(d90.median)) lists.etfShort.push({ symbol: i.symbol, isin: i.isin || '', name: i.name, gain: d90.median, p: d90.p ?? null, buy: !!(d30 && d30.median > 0 && d90.p >= 0.55) });
+        }
+      } else {
+        g = npCached(i, 90);
+        if (g && Number.isFinite(g.median)) lists.lev.push({ symbol: i.symbol, isin: i.isin || '', name: i.name, gain: g.median, p: g.p ?? null, buy: !!c.short?.include });
+      }
+    }
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  return DIGEST_SECTIONS.map((s) => ({ ...s, ...rankDigest(lists[s.key]) }));
+}
+async function checkDigest({ notify = true, force = false } = {}) {
+  try {
+    if (STATIC && !state.liveReady) return;
+    if (!state.instruments.length || !Object.keys(state.quotes).length || digestBusy) return;
+    const now = Date.now();
+    if (!force && state.digestAt && now - state.digestAt < DIGEST_MS - 30e3) return;
+    digestBusy = true;
+    let sections;
+    try {
+      sections = await digestScan();
+    } finally {
+      digestBusy = false;
+    }
+    state.digestAt = now;
+    state.digest = digestAlerts(sections, now);
+    updateNotifsBadge();
+    if (!notify) return;
+    const sentSlot = lsGet(LS_DIGEST, 0);
+    const slot = Math.floor(now / DIGEST_MS);
+    if (sentSlot === slot) return; // una sola volta per fascia di 15 minuti
+    lsSet(LS_DIGEST, slot);
+    showSellBar(state.digest.slice(0, 1).map((a) => ({ ...a, title: 'Riepilogo delle ' + new Date(now).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }) + ': 5 migliori e 5 peggiori per sezione' })));
+    notifyDevice(state.digest, 4);
+  } catch (e) {
+    console.warn('riepilogo 15 minuti', e);
+  }
+}
+function digestSheetHtml() {
+  if (!state.digest?.length) return '';
+  const row = (x, cls) => `<div class="muted small-note">${cls === 'pos' ? '🟢' : '🔴'} <b>${esc(String(x.name || x.symbol).slice(0, 44))}</b>${x.isin ? ` <span class="muted">· ${esc(x.isin)}</span>` : ''} · <span class="${cls}">${pct(x.gain, true, 1)}</span>${Number.isFinite(x.p) ? ` · prob. ${Math.round(x.p * 100)}%` : ''}</div>`;
+  const sec = state.digest.map((a) => {
+    const lab = DIGEST_SECTIONS.find((s) => s.key === a.section);
+    return `<div class="notif notif-swap"><div class="notif-t"><span class="notif-ic">🏆</span> <b>${esc(lab?.label || a.section)}</b> <span class="muted">· netto più probabile ${esc(lab?.gainLabel || '')}</span></div>
+      <div class="small-note"><b>5 migliori da comprare</b></div>${a.best.length ? a.best.map((x) => row(x, 'pos')).join('') : '<div class="muted small-note">Nessuno supera ora i controlli.</div>'}
+      <div class="small-note"><b>5 peggiori</b></div>${a.worst.map((x) => row(x, 'neg')).join('')}</div>`;
+  }).join('');
+  return `<h3>Riepilogo ogni 15 minuti</h3><p class="muted small-note">Aggiornato alle ${hm(state.digestAt)}. Stime del modello, non raccomandazioni: l'app non compra e non vende da sola.</p>${sec}`;
+}
 function checkSellAlerts({ notify = true } = {}) {
+  setTimeout(() => checkDigest({ notify }), 800); // riepilogo: si ricalcola al massimo ogni 15 minuti
   setTimeout(() => checkVmAlerts({ notify }), 400); // dopo gli altri controlli, a piccoli gruppi: non blocca la pagina
   setTimeout(() => checkSolidAlerts({ notify }), 50); // dopo il ridisegno: non allunga l'aggiornamento della tabella
   try {
@@ -4379,7 +4457,7 @@ function showSellBar(list) {
   bar.innerHTML = `<span><b>${esc(top.icon)} ${esc(top.title)}</b>${list.length > 1 ? ` · +${list.length - 1} altri avvisi` : ''}<br><span class="muted">Tocca per vedere i dettagli</span></span><button class="ghost small" data-act="close" aria-label="Chiudi">✕</button>`;
   bar.hidden = false;
 }
-async function notifyDevice(list) {
+async function notifyDevice(list, max = 3) {
   if (lsGet(LS_DEV, false) !== true || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   const reg = await navigator.serviceWorker?.getRegistration?.().catch(() => null);
   const show = async (title, body, tag) => {
@@ -4389,8 +4467,8 @@ async function notifyDevice(list) {
       else new Notification(title, o);
     } catch { /* niente */ }
   };
-  for (const a of list.slice(0, 3)) await show(`${a.icon} ${a.title}`, a.text.slice(0, 200), a.key);
-  if (list.length > 3) await show(`🔔 ${list.length - 3} altri avvisi`, "Apri l'app per i dettagli.", 'more');
+  for (const a of list.slice(0, max)) await show(`${a.icon} ${a.title}`, a.body || a.text.slice(0, 200), a.key);
+  if (list.length > max) await show(`🔔 ${list.length - max} altri avvisi`, "Apri l'app per i dettagli.", 'more');
 }
 async function showTestNotification(title, body) {
   const reg = await navigator.serviceWorker?.getRegistration?.().catch(() => null);
@@ -4464,7 +4542,7 @@ function openNotifications() {
           .join('')}`
       : '<p class="pos">Nessun suggerimento: il portafoglio è in linea con i dati di mercato aggiornati.</p>';
   if (hasHold) body.insertAdjacentHTML('afterbegin', adviceHorizonHtml() + deviceAlertsHtml());
-  const sheetSolid = vmSheetHtml() + solidSheetHtml();
+  const sheetSolid = digestSheetHtml() + vmSheetHtml() + solidSheetHtml();
   if (sheetSolid) body.insertAdjacentHTML('afterbegin', sheetSolid + (hasHold ? '' : deviceAlertsHtml()));
   $('#notifs').showModal();
   updateNotifsBadge();
@@ -4748,6 +4826,7 @@ function bind() {
   $('#import-file').addEventListener('change', (e) => e.target.files[0] && doImport(e.target.files[0]));
   setInterval(liveTick, 900e3);
   setInterval(backgroundAlerts, 120e3);
+  setInterval(() => checkDigest({ force: true }), DIGEST_MS); // riepilogo dei 5 migliori e 5 peggiori ogni 15 minuti
 }
 
 async function main() {

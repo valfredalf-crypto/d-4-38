@@ -1114,6 +1114,7 @@ function vmStats(inst) {
     holdings: hasHoldingsEstimate(inst),
     global: purityOk(inst.name),
     sellMedian: adv?.median ?? null,
+    ...(() => { const h = histValues(inst, q); const m3 = q?.perf?.m3; return { hW: h.hW, hW2: h.hW2, hM: h.hM, hM3: Number.isFinite(m3) && m3 <= 30 ? m3 : null, trend: trendScore(q?.perf) }; })(),
     sellP: adv?.p ?? null,
   };
   // il breve orizzonte chiede altre tre previsioni (7, 30 e 90 giorni): si calcolano solo quando si apre quella sezione
@@ -2096,7 +2097,7 @@ function render() {
       sn.innerHTML = m.side === 'short'
         ? `<b>${m.label}: ${n} strumenti</b> con il rialzo atteso più alto nel breve periodo: netto più probabile a 90 giorni di almeno il 5%, positivo a 30 giorni, probabilità di guadagno a 90 giorni di almeno il 55% · ordinati per <b>aderenza</b> ai controlli del vademecum letti sul breve (7, 30 e 90 giorni, direzione a 6 mesi, tenuta a 1 anno, perdita nel caso sfavorevole, qualità), a parità per netto a 90 giorni · <b>⚠ rischio alto</b>: le previsioni sotto l’anno sono le meno verificate; gli ETF a leva amplificano guadagni e perdite e perdono valore se tenuti a lungo${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
         : m.side === 'buy'
-        ? `<b>${m.label}: ${n} ${m.type === 'stock' ? 'azioni' : 'ETF'}</b> che superano i controlli di base del vademecum: prezzo più probabile a 6 mesi sopra il prezzo attuale, probabilità di guadagno a 1 anno di almeno il 55%, netto più probabile positivo a 1, 3 e 5 anni · ordinati per <b>aderenza</b>: percentuale di tutti i controlli superati (rischio e qualità compresi), a parità per guadagno netto efficiente · sotto la percentuale i controlli che mancano${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
+        ? `<b>${m.label}: ${n} ${m.type === 'stock' ? 'azioni' : 'ETF'}</b> che superano i controlli di base del vademecum: ${m.type === 'stock' ? '<b>prezzo fortemente in crescita adesso</b> (in rialzo a 1 settimana e 14 giorni, almeno +5% a 1 mese e +10% a 3 mesi, tendenza a 30 giorni positiva), ' : ''}prezzo più probabile a 6 mesi sopra il prezzo attuale, probabilità di guadagno a 1 anno di almeno il 55%, netto più probabile positivo a 1, 3 e 5 anni · ordinati per <b>aderenza</b>: percentuale di tutti i controlli superati (rischio e qualità compresi), a parità per guadagno netto efficiente · sotto la percentuale i controlli che mancano${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
         : `<b>${m.label}: ${n} ${m.type === 'stock' ? 'azioni' : 'ETF'}</b> con il segnale di vendita dell’app (netto più probabile zero o negativo con probabilità di guadagno sotto il 50%) oppure con il prezzo più probabile a 6 mesi oltre il 5% sotto il prezzo attuale · ordinati per <b>peso dei segnali accesi</b>, a parità per previsione a 6 mesi peggiore · riguarda tutti gli strumenti in elenco, non solo quelli che possiedi${when} · <b>stime del modello, non una raccomandazione di investimento</b>`;
     }
     if (qualityMode()) {

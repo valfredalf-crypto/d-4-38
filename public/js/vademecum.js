@@ -35,6 +35,15 @@ const dec = (x, n) => x.toFixed(n).replace('.', ',');
 const pct1 = (x) => fin(x) ? `${x >= 0 ? '+' : '−'}${dec(Math.abs(x) * 100, 1)}%` : null;
 const meur = (x) => fin(x) ? (x >= 1e9 ? `${dec(x / 1e9, 1)} mld €` : `${Math.round(x / 1e6)} mln €`) : null;
 
+// Azioni da comprare: solo quelle fortemente in crescita adesso (regola chiesta dall'utente l'1/12/2026).
+//   hW, hW2, hM, hM3  variazione del prezzo in EUR a 1 settimana, 14 giorni, 1 mese e 3 mesi;  trend  crescita degli ultimi 30 giorni
+//   (media tra pendenza e incrementi ponderati, rendimento per seduta: trend.js)
+export const VM_GROW = { m: 0.05, m3: 0.1 };
+/** Fortemente in crescita: in rialzo a 1 settimana e 14 giorni, almeno +5% a 1 mese e +10% a 3 mesi, tendenza a 30 giorni positiva. */
+export function strongGrowth(v) {
+  return !!v && gt(v.hW, 0) && gt(v.hW2, 0) && ge(v.hM, VM_GROW.m) && ge(v.hM3, VM_GROW.m3) && gt(v.trend, 0);
+}
+
 /** Controlli per l'acquisto: [{ key, label, ok, val }]. Un dato mancante non supera il controllo. */
 export function buyChecks(v) {
   const common = [
@@ -69,13 +78,14 @@ export function buyChecks(v) {
 
 /**
  * Acquisto: entra chi supera i controlli di base (direzione, probabilità, netto positivo a 1, 3 e 5 anni; niente leva né titoli
- * a centesimi). Punteggio = percentuale di controlli superati; a parità decide il guadagno netto efficiente.
+ * a centesimi); per le azioni anche prezzo fortemente in crescita adesso (strongGrowth). Punteggio = percentuale di controlli superati; a parità decide il guadagno netto efficiente.
  */
 export function vmBuy(v) {
   if (!v || (v.type !== 'stock' && v.type !== 'etf')) return null;
   const checks = buyChecks(v).map((c) => ({ ...c, tag: BUY_TAGS[c.key] }));
   const passed = checks.filter((c) => c.ok).length;
-  const base = !v.leveraged && !v.penny && gt(v.pm6Now, 0) && ge(v.pGain, VM.pGain) && gt(v.y1, 0) && gt(v.y3, 0) && gt(v.y5, 0);
+  const grow = v.type !== 'stock' || strongGrowth(v); // azioni: solo quelle fortemente in crescita adesso
+  const base = grow && !v.leveraged && !v.penny && gt(v.pm6Now, 0) && ge(v.pGain, VM.pGain) && gt(v.y1, 0) && gt(v.y3, 0) && gt(v.y5, 0);
   const tie = fin(v.eff) ? Math.max(0, Math.min(0.999, v.eff)) : 0;
   return { side: 'buy', include: base, passed, total: checks.length, pct: passed / checks.length, score: (passed / checks.length) * 100 + tie, checks };
 }

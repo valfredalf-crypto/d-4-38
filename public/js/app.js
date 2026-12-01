@@ -1158,8 +1158,27 @@ function vmHeads() {
     ? 'Aderenza al vademecum: percentuale dei controlli superati (direzione a 6 mesi, probabilità di guadagno, netto più probabile a 1, 3 e 5 anni, guadagno netto efficiente, corretto per il rischio, asimmetria e qualità dello strumento). Sotto: controlli superati sul totale e quelli mancanti. Stima del modello, non una raccomandazione. Tocca per ordinare.'
     : 'Segnali di vendita del vademecum: peso dei segnali accesi (il segnale dell’app, netto più probabile ≤ 0 con probabilità di guadagno sotto il 50%, pesa 3; gli altri 1). Sotto: quanti segnali e quali. Stima del modello, non una raccomandazione. Tocca per ordinare.';
   th.innerHTML = `<span class="l">${m.side !== 'sell' ? 'Aderenza al vademecum' : 'Segnali di vendita'}</span><span class="s">${m.side !== 'sell' ? 'Aderenza' : 'Segnali'}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
-  return [th];
+  // guadagno netto efficiente (equivalente certo, già netto di imposta e costi) a 6 mesi, 1, 2, 3 e 5 anni
+  const eff = BAL_PERIODS.map(([d]) => {
+    const k = balKey(d);
+    const e = document.createElement('th');
+    const sel = state.view.sort.key === k;
+    e.className = 'num q-col' + (sel ? ' sorted' : '');
+    e.dataset.sort = k;
+    e.title = `Guadagno netto efficiente a ${balLong(d)}: guadagno sicuro che vale quanto l’insieme incerto degli esiti del periodo (equivalente certo), già netto di imposta e costi e corretto per il rischio. Sotto, il valore in euro sul capitale impostato. Stima del modello. Tocca per ordinare dal più alto.`;
+    e.innerHTML = `<span class="l">Guadagno netto efficiente ${balLong(d)}</span><span class="s">Netto effic. ${balShort(d)}</span>${sel ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    return e;
+  });
+  return [th, ...eff];
 }
+function vmEffCells(r) {
+  const amt = state.settings.mc.amount || 10000;
+  return BAL_PERIODS.map(([d]) => {
+    const x = r['balx' + d];
+    return !x ? `<td class="num q-col muted" title="Guadagno netto efficiente a ${balLong(d)} non disponibile (previsione o volatilità mancante)">–</td>` : `<td class="num q-col ${cls(x.value)}" title="Guadagno netto efficiente a ${balLong(d)}: ${pct(x.value, true)} = ${sEur(x.value * amt)} su ${eur0(amt)}, già netto di imposta e costi e corretto per il rischio."><b class="big">${pct(x.value, true, 1)}</b><span class="eur">${sEur(x.value * amt)}</span></td>`;
+  }).join('');
+}
+
 function vmCells(r) {
   const x = r.vm;
   if (!x) return '<td class="num q-col muted" title="Non valutabile: manca la previsione per questo strumento">–</td>';
@@ -2130,7 +2149,7 @@ function render() {
         })()}${esc(i.symbol)}${i.isin ? ' · ' + esc(i.isin) : ''}</span>${shortMode() ? mInd(r) : ''}</td>
         ${analystMode() ? anCells(r) : ''}
         ${qualityMode() ? qCells(r) : ''}
-        ${vmMode() ? vmCells(r) : ''}
+        ${vmMode() ? vmCells(r) + vmEffCells(r) : ''}
         ${shortMode() ? NP_PERIODS.map(([d, l]) => { const x = r.npShow?.(d); if (!x) return '<td class="num muted">–</td>'; const tip = `${x.penny ? 'Titolo a centesimi (prezzo sotto 0,50 €): previsione poco affidabile, fuori dalla classifica. ' : ''}${l}: più probabile ${Math.round(x.medianEur)} € · atteso (media) ${Math.round(x.meanEur)} € · probabilità di guadagno ${x.p != null ? Math.round(x.p * 100) + '%' : 'n.d.'} · previsione ${pct(x.rate, true, 1)}/anno${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''}`; return `<td class="num ${cls(x.median)}" title="${tip}"><b class="big">${x.medianEur > 0 ? '+' : ''}${Math.round(x.medianEur).toLocaleString('it-IT')} €</b><span class="eur">${pct(x.median, true, 1)}${x.p != null ? ` · P ${pct(x.p, false, 0)}` : ''}</span></td>`; }).join('') : ''}
         ${shortMode() ? pxCells(r) : ''}
         ${shortMode() ? rangeCells(r) : ''}

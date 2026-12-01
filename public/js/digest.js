@@ -1,14 +1,16 @@
-// Riepilogo ogni 15 minuti: per ogni sezione i 5 strumenti migliori da comprare e i 5 peggiori.
+// Riepilogo a ogni aggiornamento: i primi 5 strumenti di ogni sezione del vademecum
+// (azioni da comprare, ETF da comprare, azioni da vendere, ETF da vendere, breve orizzonte).
 // Funzioni pure (nessun accesso a pagina o rete): l'app le chiama con i valori già calcolati dal modello.
 // Sono stime del modello, non raccomandazioni: l'app non compra e non vende mai da sola.
 
 export const DIGEST_N = 5;
 export const DIGEST_MS = 15 * 60e3;
 export const DIGEST_SECTIONS = [
-  { key: 'stock', label: 'Azioni', gainLabel: 'a 5 anni' },
-  { key: 'etf', label: 'ETF', gainLabel: 'a 5 anni' },
-  { key: 'etfShort', label: 'ETF a breve orizzonte', gainLabel: 'a 90 giorni' },
-  { key: 'lev', label: 'ETF a leva', gainLabel: 'a 90 giorni' },
+  { key: 'vmBuyStock', label: 'Azioni da comprare', side: 'buy', gainLabel: 'a 5 anni' },
+  { key: 'vmBuyEtf', label: 'ETF da comprare', side: 'buy', gainLabel: 'a 5 anni' },
+  { key: 'vmSellStock', label: 'Azioni da vendere', side: 'sell', gainLabel: 'a 5 anni' },
+  { key: 'vmSellEtf', label: 'ETF da vendere', side: 'sell', gainLabel: 'a 5 anni' },
+  { key: 'vmBuyShort', label: 'Breve orizzonte', side: 'buy', gainLabel: 'a 90 giorni' },
 ];
 
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
@@ -17,35 +19,26 @@ const hm = (t) => new Date(t).toLocaleTimeString('it-IT', { hour: '2-digit', min
 const cmp = (a, b) => (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0);
 
 /**
- * items: [{ symbol, isin, name, gain, p, buy }] con gain = netto più probabile in frazione del capitale e
- * buy = lo strumento supera i controlli di acquisto della sezione.
- * Migliori: solo chi supera i controlli e ha guadagno atteso positivo, dal più alto. Peggiori: guadagno atteso più basso
- * (mai uno già tra i migliori).
+ * items: [{ symbol, isin, name, gain, p, score, include }] con gain = netto più probabile in frazione del capitale,
+ * score = punteggio di aderenza (acquisto) o dei segnali di vendita (peso), include = supera i controlli di ingresso della sezione.
+ * Acquisto: guadagno atteso più alto, a parità aderenza. Vendita: segnali più forti, a parità previsione peggiore.
  */
-export function rankDigest(items, n = DIGEST_N) {
-  const ok = (items || []).filter((x) => x && x.symbol && fin(x.gain));
-  const best = ok
-    .filter((x) => x.buy && x.gain > 0)
-    .sort((a, b) => b.gain - a.gain || (fin(b.p) ? b.p : 0) - (fin(a.p) ? a.p : 0) || cmp(a, b))
-    .slice(0, n);
-  const inBest = new Set(best.map((x) => x.symbol));
-  const worst = ok
-    .filter((x) => !inBest.has(x.symbol))
-    .sort((a, b) => a.gain - b.gain || cmp(a, b))
-    .slice(0, n);
-  return { best, worst };
+export function rankTop(items, side = 'buy', n = DIGEST_N) {
+  const ok = (items || []).filter((x) => x && x.symbol && x.include && fin(x.gain));
+  const sc = (x) => (fin(x.score) ? x.score : 0);
+  return (side === 'sell'
+    ? ok.sort((a, b) => sc(b) - sc(a) || a.gain - b.gain || cmp(a, b))
+    : ok.filter((x) => x.gain > 0).sort((a, b) => b.gain - a.gain || sc(b) - sc(a) || cmp(a, b))
+  ).slice(0, n);
 }
 
 const short = (s, n = 18) => {
   const t = String(s || '').trim();
   return t.length > n ? t.slice(0, n - 1) + '…' : t;
 };
-const line = (list) => (list.length ? list.map((x) => `${short(x.name || x.symbol)} ${signed(x.gain)}`).join(' · ') : 'nessuno');
+const line = (list) => (list.length ? list.map((x, k) => `${k + 1}. ${short(x.name || x.symbol)} ${signed(x.gain)}`).join(' · ') : 'nessuno strumento supera ora i controlli');
 
-/**
- * sections: [{ key, label, gainLabel, best: [...], worst: [...] }] → una notifica per sezione, una per ogni controllo
- * di 15 minuti (chiave con la fascia oraria). `body` è il testo breve per la notifica del dispositivo.
- */
+/** sections: [{ key, label, side, gainLabel, top }] → una notifica per sezione, una per ogni fascia di 15 minuti. */
 export function digestAlerts(sections, now = Date.now()) {
   const slot = Math.floor(now / DIGEST_MS);
   return (sections || []).map((s) => ({
@@ -53,11 +46,10 @@ export function digestAlerts(sections, now = Date.now()) {
     symbol: `digest:${s.key}`,
     section: s.key,
     level: 'digest',
-    icon: '🏆',
-    title: `${s.label}: 5 migliori e 5 peggiori (${hm(now)})`,
-    text: `Netto più probabile ${s.gainLabel}. 🟢 Migliori: ${line(s.best)}. 🔴 Peggiori: ${line(s.worst)}. Stime del modello, non raccomandazioni.`,
-    body: `🟢 ${line(s.best)}\n🔴 ${line(s.worst)}`,
-    best: s.best,
-    worst: s.worst,
+    icon: s.side === 'sell' ? '🔴' : '🟢',
+    title: `${s.label}: primi 5 (${hm(now)})`,
+    text: `Netto più probabile ${s.gainLabel}. ${line(s.top)}. Stime del modello, non raccomandazioni.`,
+    body: line(s.top),
+    top: s.top,
   }));
 }

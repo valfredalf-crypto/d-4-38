@@ -4263,7 +4263,8 @@ function renderSolidAlerts() {
   }
   const main = state.solidAlerts.filter((a) => a.level !== 'new');
   const news = state.solidAlerts.length - main.length;
-  box.innerHTML = `<b>🔔 Notifiche sulla sezione</b> <span class="muted">· aggiornate alle ${hm(state.solidAt)} a ogni aggiornamento dei dati · in ordine di data, la più recente in alto · calo previsto, oscillazioni forti, uscita o rafforzamento secondo il modello (non ordini né consigli)</span>${
+  // prima i primi 5 da comprare (azioni ed ETF) e da vendere, aggiornati ogni 15 minuti; poi i segnali sui singoli strumenti
+  box.innerHTML = `${digestBoxHtml('solid')}<b>🔔 Notifiche sulla sezione</b> <span class="muted">· aggiornate alle ${hm(state.solidAt)} a ogni aggiornamento dei dati · in ordine di data, la più recente in alto · calo previsto, oscillazioni forti, uscita o rafforzamento secondo il modello (non ordini né consigli)</span>${
     main.length
       ? main.slice(0, 6).map(solidNoteHtml).join('') + (main.length > 6 ? `<button type="button" class="ghost small" data-act="solid-open">Mostra tutte le ${main.length} notifiche</button>` : '')
       : '<div class="pos">Nessun calo previsto, nessuna oscillazione forte: gli strumenti della sezione sono in linea con le previsioni.</div>'
@@ -4419,6 +4420,17 @@ async function digestScan() {
     }
     await new Promise((r) => setTimeout(r, 0));
   }
+  // «Solidi e in crescita»: tra azioni ed ETF della sezione, i primi per netto più probabile a 5 anni; da vendere chi, tra gli
+  // strumenti della sezione o usciti dall'ultimo controllo, ha ora un calo previsto sia a 7 sia a 30 giorni
+  const bySym = new Map(all.map((i) => [i.symbol, i]));
+  for (const it of solidItems(lsGet(LS_SOLID_SET, null))) {
+    const i = bySym.get(it.symbol);
+    if (!i || (i.type !== 'stock' && i.type !== 'etf')) continue;
+    const base = { symbol: it.symbol, isin: it.isin, name: it.name };
+    if (it.solid) lists[i.type === 'stock' ? 'solidStock' : 'solidEtf'].push({ ...base, gain: it.np.y5, p: npCached(i, 1825)?.p ?? null, include: true, more: `a 1 anno ${pct(it.np.y1, true, 1)}${Number.isFinite(it.trend) ? ` · crescita a 30 giorni ${pct(it.trend, true, 2)} per seduta` : ''}` });
+    const down = Number.isFinite(it.np.d7) && it.np.d7 < 0 && Number.isFinite(it.np.d30) && it.np.d30 < 0;
+    if (down) lists.solidSell.push({ ...base, gain: it.np.d30, p: it.p30, score: -it.np.d30, include: true, more: `a 7 giorni ${pct(it.np.d7, true, 1)}${it.solid ? '' : ' · uscito dalla sezione'}` });
+  }
   return DIGEST_SECTIONS.map((x) => ({ ...x, top: rankTop(lists[x.key], x.side) }));
 }
 async function checkDigest({ notify = true, force = false } = {}) {
@@ -4438,13 +4450,14 @@ async function checkDigest({ notify = true, force = false } = {}) {
     state.digest = digestAlerts(sections, now);
     updateNotifsBadge();
     if (vmMode()) renderVmAlerts(); // i primi 5 compaiono nella sezione aperta
+    else if (solidMode()) renderSolidAlerts();
     if (!notify) return;
     const sentSlot = lsGet(LS_DIGEST, 0);
     const slot = Math.floor(now / DIGEST_MS);
     if (sentSlot === slot) return; // una sola volta per fascia di 15 minuti
     lsSet(LS_DIGEST, slot);
     showSellBar(state.digest.slice(0, 1).map((a) => ({ ...a, title: 'Primi 5 per sezione delle ' + new Date(now).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }) })));
-    notifyDevice(state.digest, 6);
+    notifyDevice(state.digest, state.digest.length); // una notifica per sezione, «Solidi e in crescita» comprese
   } catch (e) {
     console.warn('riepilogo 15 minuti', e);
   }
@@ -4456,7 +4469,7 @@ function digestBoxHtml(funnel) {
   return list.map((a) => {
     const lab = DIGEST_SECTIONS.find((x) => x.key === a.section);
     const sell = lab?.side === 'sell';
-    const head = sell ? 'Primi 5 da vendere: segnali di calo più forti' : 'Primi 5 su cui conviene investire: aderenza al vademecum e guadagno atteso più alto';
+    const head = lab?.head || (sell ? 'Primi 5 da vendere: segnali di calo più forti' : 'Primi 5 su cui conviene investire: aderenza al vademecum e guadagno atteso più alto');
     return `<div class="small-note"><b>${sell ? '🔴' : '🟢'} ${head}</b> <span class="muted">· ${esc(lab?.label || '')} · netto più probabile ${esc(lab?.gainLabel || '')} · aggiornati alle ${hm(state.digestAt)}, ogni 15 minuti</span></div>${a.top.length ? a.top.map((x, k) => digestRow(x, sell ? 'neg' : 'pos', k)).join('') : '<div class="muted small-note">Nessuno strumento supera ora i controlli.</div>'}`;
   }).join('');
 }

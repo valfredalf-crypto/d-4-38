@@ -7,7 +7,20 @@ const it = (symbol, gain, include = true, score = 90) => ({ symbol, isin: 'XX' +
 test('riepilogo: cinque sezioni, primi 5 ciascuna', () => {
   assert.equal(DIGEST_N, 5);
   assert.equal(DIGEST_MS, 15 * 60e3);
-  assert.deepEqual(DIGEST_SECTIONS.map((s) => s.key), ['vmBuyStock', 'vmBuyEtf', 'vmSellStock', 'vmSellEtf', 'vmBuyShort', 'vmSellShort']);
+  assert.deepEqual(DIGEST_SECTIONS.map((s) => s.key), ['vmBuyStock', 'vmBuyEtf', 'vmSellStock', 'vmSellEtf', 'vmBuyShort', 'vmSellShort', 'solidStock', 'solidEtf', 'solidSell']);
+});
+
+test('riepilogo di «Solidi e in crescita»: azioni, ETF e da vendere, mostrati nella sezione', () => {
+  const solid = DIGEST_SECTIONS.filter((s) => s.key.startsWith('solid'));
+  assert.deepEqual(solid.map((s) => [s.side, s.showIn]), [['buy', 'solid'], ['buy', 'solid'], ['sell', 'solid']]);
+  const now = new Date(2026, 11, 2, 9, 31).getTime();
+  // da comprare: netto più probabile a 5 anni più alto; da vendere: calo previsto più forte (punteggio = −netto a 30 giorni)
+  const buy = rankTop([it('A', 0.31), it('B', 0.62), it('C', 0.44)], 'buy');
+  const sell = rankTop([it('X', -0.01, true, 0.01), it('Y', -0.04, true, 0.04)], 'sell');
+  const out = digestAlerts([{ ...solid[0], top: buy }, { ...solid[2], top: sell }], now);
+  assert.ok(out[0].title.startsWith('Solidi e in crescita: azioni da comprare: primi 5') && out[0].text.includes('1. Nome B +62,0%') && out[0].text.includes('a 5 anni'));
+  assert.ok(out[1].text.includes('1. Nome Y −4,0%') && out[1].text.includes('a 30 giorni'));
+  assert.deepEqual(out.map((a) => [a.icon, a.showIn]), [['🟢', 'solid'], ['🔴', 'solid']]);
 });
 
 test('acquisto: solo chi supera i controlli e ha guadagno positivo, dal più alto', () => {

@@ -1,5 +1,5 @@
 // Riepilogo a ogni aggiornamento: i primi 5 strumenti di ogni sezione del vademecum
-// (azioni da comprare, ETF da comprare, azioni da vendere, ETF da vendere, breve orizzonte).
+// (azioni da comprare, ETF da comprare, azioni da vendere, ETF da vendere, breve orizzonte) e di «Solidi e in crescita».
 // Funzioni pure (nessun accesso a pagina o rete): l'app le chiama con i valori già calcolati dal modello.
 // Sono stime del modello, non raccomandazioni: l'app non compra e non vende mai da sola.
 
@@ -13,6 +13,11 @@ export const DIGEST_SECTIONS = [
   { key: 'vmSellEtf', label: 'ETF da vendere', side: 'sell', gainLabel: 'a 5 anni' },
   { key: 'vmBuyShort', label: 'Breve orizzonte: da comprare', side: 'buy', gainLabel: 'a 90 giorni' },
   { key: 'vmSellShort', label: 'Breve orizzonte: da vendere', side: 'sell', gainLabel: 'a 90 giorni', showIn: 'vmBuyShort' },
+  // Sezione «Solidi e in crescita»: i primi 5 tra le azioni e tra gli ETF della sezione (netto più probabile a 5 anni più alto)
+  // e, da vendere, chi tra gli strumenti della sezione o appena usciti ha ora un calo previsto a 7 e a 30 giorni
+  { key: 'solidStock', label: 'Solidi e in crescita: azioni da comprare', side: 'buy', gainLabel: 'a 5 anni', showIn: 'solid', head: 'Primi 5 su cui conviene investire tra le azioni della sezione: netto più probabile a 5 anni più alto' },
+  { key: 'solidEtf', label: 'Solidi e in crescita: ETF da comprare', side: 'buy', gainLabel: 'a 5 anni', showIn: 'solid', head: 'Primi 5 su cui conviene investire tra gli ETF della sezione: netto più probabile a 5 anni più alto' },
+  { key: 'solidSell', label: 'Solidi e in crescita: da vendere', side: 'sell', gainLabel: 'a 30 giorni', showIn: 'solid', head: 'Primi 5 da vendere o rivedere: calo previsto a 7 e a 30 giorni, tra gli strumenti della sezione o appena usciti' },
 ];
 
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);

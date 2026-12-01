@@ -4333,7 +4333,7 @@ function renderVmAlerts() {
   const head = `<b>🔔 Notifiche del vademecum</b> <span class="muted">· aggiornate alle ${hm(state.vmAt)} · segnali del modello, non raccomandazioni · le notifiche sul dispositivo arrivano con l’app aperta (🔔 per attivarle)</span>`;
   const sellHtml = urgent.length ? `<div class="small-note"><b>Da rivedere subito tra gli strumenti già segnalati (${urgent.length})</b></div>${urgent.slice(0, 5).map(solidNoteHtml).join('')}` : m.side === 'sell' ? '<div class="pos">Nessun segnale di vendita sugli strumenti segnalati finora nelle sezioni «da comprare».</div>' : '';
   const topHtml = m.side === 'sell' ? '' : tops.length ? `<div class="small-note"><b>Guadagno netto atteso più alto in questa sezione</b> <span class="muted">(aderenza di almeno l’${Math.round(VM_MIN_PCT * 100)}%)</span></div>${tops.map(solidNoteHtml).join('')}` : `<div class="muted">Nessuno strumento di questa sezione ha ora un’aderenza di almeno l’${Math.round(VM_MIN_PCT * 100)}%.</div>`;
-  box.innerHTML = head + sellHtml + topHtml;
+  box.innerHTML = head + digestBoxHtml(state.view.funnel) + sellHtml + (state.digest?.length ? '' : topHtml);
 }
 function vmSheetHtml() {
   if (!state.vmAlerts?.length) return '';
@@ -4352,13 +4352,20 @@ async function digestScan() {
       if (i.type !== 'stock' && i.type !== 'etf') continue;
       const c = vmCached(i);
       if (!c) continue;
-      const row = (g, x) => ({ symbol: i.symbol, isin: i.isin || '', name: i.name, gain: g?.median ?? null, p: g?.p ?? null, score: x?.score ?? null, include: !!x?.include });
+      const row = (g, x) => ({ symbol: i.symbol, isin: i.isin || '', name: i.name, gain: g?.median ?? null, p: g?.p ?? null, score: x?.score ?? null, pct: x?.pct ?? null, passed: x?.passed ?? null, total: x?.total ?? null, include: !!x?.include });
       const lt = npCached(i, 1825);
       if (!i.leveraged) {
         lists[i.type === 'stock' ? 'vmBuyStock' : 'vmBuyEtf'].push(row(lt, c.buy));
         lists[i.type === 'stock' ? 'vmSellStock' : 'vmSellEtf'].push(row(lt, c.sell));
       }
-      if (i.type === 'stock' || i.leveraged) lists.vmBuyShort.push(row(npCached(i, 90), c.short));
+      if (i.type === 'stock' || i.leveraged) {
+        const d90 = npCached(i, 90);
+        lists.vmBuyShort.push(row(d90, c.short));
+        // da vendere sul breve: netto più probabile negativo a 30 e a 90 giorni, probabilità di guadagno a 90 giorni sotto il 50%
+        const d30 = npCached(i, 30);
+        const down = !!(d30 && d90 && d30.median < 0 && d90.median < 0 && Number.isFinite(d90.p) && d90.p < 0.5);
+        lists.vmSellShort.push({ symbol: i.symbol, isin: i.isin || '', name: i.name, gain: d90?.median ?? null, p: d90?.p ?? null, score: down ? -d90.median : null, include: down });
+      }
     }
     await new Promise((r) => setTimeout(r, 0));
   }
@@ -4380,17 +4387,30 @@ async function checkDigest({ notify = true, force = false } = {}) {
     state.digestAt = now;
     state.digest = digestAlerts(sections, now);
     updateNotifsBadge();
+    if (vmMode()) renderVmAlerts(); // i primi 5 compaiono nella sezione aperta
     if (!notify) return;
     const sentSlot = lsGet(LS_DIGEST, 0);
     const slot = Math.floor(now / DIGEST_MS);
     if (sentSlot === slot) return; // una sola volta per fascia di 15 minuti
     lsSet(LS_DIGEST, slot);
     showSellBar(state.digest.slice(0, 1).map((a) => ({ ...a, title: 'Primi 5 per sezione delle ' + new Date(now).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }) })));
-    notifyDevice(state.digest, 5);
+    notifyDevice(state.digest, 6);
   } catch (e) {
     console.warn('riepilogo 15 minuti', e);
   }
 }
+// Primi 5 della sezione aperta (nel breve orizzonte: da comprare e da vendere)
+function digestBoxHtml(funnel) {
+  const list = (state.digest || []).filter((a) => a.showIn === funnel);
+  if (!list.length) return '<div class="muted small-note">Primi 5 della sezione: in preparazione con i dati aggiornati…</div>';
+  return list.map((a) => {
+    const lab = DIGEST_SECTIONS.find((x) => x.key === a.section);
+    const sell = lab?.side === 'sell';
+    const head = sell ? 'Primi 5 da vendere: segnali di calo più forti' : 'Primi 5 su cui conviene investire: aderenza al vademecum e guadagno atteso più alto';
+    return `<div class="small-note"><b>${sell ? '🔴' : '🟢'} ${head}</b> <span class="muted">· ${esc(lab?.label || '')} · netto più probabile ${esc(lab?.gainLabel || '')} · aggiornati alle ${hm(state.digestAt)}, ogni 15 minuti</span></div>${a.top.length ? a.top.map((x, k) => digestRow(x, sell ? 'neg' : 'pos', k)).join('') : '<div class="muted small-note">Nessuno strumento supera ora i controlli.</div>'}`;
+  }).join('');
+}
+const digestRow = (x, cls, k) => `<div class="notif notif-${cls === 'neg' ? 'sell' : 'buy'}"><div class="notif-t">${k + 1}. <b>${esc(String(x.name || x.symbol).slice(0, 44))}</b>${x.isin ? ` <span class="muted">· ${esc(x.isin)}</span>` : ''}</div><div class="muted">Netto più probabile <span class="${cls}">${pct(x.gain, true, 1)}</span>${Number.isFinite(x.p) ? ` · probabilità di guadagno ${Math.round(x.p * 100)}%` : ''}${Number.isFinite(x.pct) ? ` · ${cls === 'neg' ? 'segnali di vendita' : 'aderenza al vademecum'} ${Math.round(x.pct * 100)}%${x.total ? ` (${x.passed}/${x.total})` : ''}` : ''}</div></div>`;
 function digestSheetHtml() {
   if (!state.digest?.length) return '';
   const row = (x, cls, k) => `<div class="muted small-note">${k + 1}. <b>${esc(String(x.name || x.symbol).slice(0, 44))}</b>${x.isin ? ` <span class="muted">· ${esc(x.isin)}</span>` : ''} · <span class="${cls}">${pct(x.gain, true, 1)}</span>${Number.isFinite(x.p) ? ` · prob. ${Math.round(x.p * 100)}%` : ''}</div>`;

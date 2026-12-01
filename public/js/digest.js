@@ -5,12 +5,14 @@
 
 export const DIGEST_N = 5;
 export const DIGEST_MS = 15 * 60e3;
+export const DIGEST_MIN_PCT = 0.85; // aderenza al vademecum che dà la precedenza in classifica
 export const DIGEST_SECTIONS = [
   { key: 'vmBuyStock', label: 'Azioni da comprare', side: 'buy', gainLabel: 'a 5 anni' },
   { key: 'vmBuyEtf', label: 'ETF da comprare', side: 'buy', gainLabel: 'a 5 anni' },
   { key: 'vmSellStock', label: 'Azioni da vendere', side: 'sell', gainLabel: 'a 5 anni' },
   { key: 'vmSellEtf', label: 'ETF da vendere', side: 'sell', gainLabel: 'a 5 anni' },
-  { key: 'vmBuyShort', label: 'Breve orizzonte', side: 'buy', gainLabel: 'a 90 giorni' },
+  { key: 'vmBuyShort', label: 'Breve orizzonte: da comprare', side: 'buy', gainLabel: 'a 90 giorni' },
+  { key: 'vmSellShort', label: 'Breve orizzonte: da vendere', side: 'sell', gainLabel: 'a 90 giorni', showIn: 'vmBuyShort' },
 ];
 
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
@@ -21,14 +23,15 @@ const cmp = (a, b) => (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0);
 /**
  * items: [{ symbol, isin, name, gain, p, score, include }] con gain = netto più probabile in frazione del capitale,
  * score = punteggio di aderenza (acquisto) o dei segnali di vendita (peso), include = supera i controlli di ingresso della sezione.
- * Acquisto: guadagno atteso più alto, a parità aderenza. Vendita: segnali più forti, a parità previsione peggiore.
+ * Acquisto: prima chi ha aderenza al vademecum di almeno l'85%, poi guadagno atteso più alto. Vendita: segnali più forti, a parità previsione peggiore.
  */
 export function rankTop(items, side = 'buy', n = DIGEST_N) {
   const ok = (items || []).filter((x) => x && x.symbol && x.include && fin(x.gain));
   const sc = (x) => (fin(x.score) ? x.score : 0);
+  const hi = (x) => (fin(x.pct) && x.pct >= DIGEST_MIN_PCT ? 1 : 0); // prima chi ha aderenza elevata, poi il guadagno
   return (side === 'sell'
     ? ok.sort((a, b) => sc(b) - sc(a) || a.gain - b.gain || cmp(a, b))
-    : ok.filter((x) => x.gain > 0).sort((a, b) => b.gain - a.gain || sc(b) - sc(a) || cmp(a, b))
+    : ok.filter((x) => x.gain > 0).sort((a, b) => hi(b) - hi(a) || b.gain - a.gain || sc(b) - sc(a) || cmp(a, b))
   ).slice(0, n);
 }
 
@@ -50,6 +53,7 @@ export function digestAlerts(sections, now = Date.now()) {
     title: `${s.label}: primi 5 (${hm(now)})`,
     text: `Netto più probabile ${s.gainLabel}. ${line(s.top)}. Stime del modello, non raccomandazioni.`,
     body: line(s.top),
+    showIn: s.showIn || s.key,
     top: s.top,
   }));
 }

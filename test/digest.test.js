@@ -7,13 +7,15 @@ const it = (symbol, gain, include = true, score = 90) => ({ symbol, isin: 'XX' +
 test('riepilogo: cinque sezioni, primi 5 ciascuna', () => {
   assert.equal(DIGEST_N, 5);
   assert.equal(DIGEST_MS, 15 * 60e3);
-  assert.deepEqual(DIGEST_SECTIONS.map((s) => s.key), ['vmBuyStock', 'vmBuyEtf', 'vmSellStock', 'vmSellEtf', 'vmBuyShort']);
+  assert.deepEqual(DIGEST_SECTIONS.map((s) => s.key), ['vmBuyStock', 'vmBuyEtf', 'vmSellStock', 'vmSellEtf', 'vmBuyShort', 'vmSellShort']);
 });
 
 test('acquisto: solo chi supera i controlli e ha guadagno positivo, dal più alto', () => {
   const items = [it('A', 0.5), it('B', 0.4), it('C', 0.3), it('D', 0.2), it('E', 0.1), it('F', 0.05), it('G', 0.9, false), it('H', -0.2), it('J', null)];
   assert.deepEqual(rankTop(items, 'buy').map((x) => x.symbol), ['A', 'B', 'C', 'D', 'E']);
   assert.deepEqual(rankTop([it('A', 0.3), it('B', 0.3, true, 95)], 'buy').map((x) => x.symbol), ['B', 'A']); // parità: aderenza
+  // aderenza di almeno l'85% davanti, anche con guadagno più basso
+  assert.deepEqual(rankTop([{ ...it('A', 0.9), pct: 0.7 }, { ...it('B', 0.2), pct: 0.9 }, { ...it('C', 0.3), pct: 0.85 }], 'buy').map((x) => x.symbol), ['C', 'B', 'A']);
   assert.deepEqual(rankTop(null), []);
 });
 
@@ -29,6 +31,8 @@ test('riepilogo: una notifica per sezione, chiave per fascia di 15 minuti', () =
   assert.equal(a.level, 'digest');
   assert.ok(a.title.includes('Azioni da comprare: primi 5') && a.text.includes('1. Nome A +34,0%') && a.text.includes('non raccomandazioni'));
   assert.equal(a.icon, '🟢');
+  assert.equal(a.showIn, 'vmBuyStock');
+  assert.equal(digestAlerts([{ key: 'vmSellShort', label: 'x', side: 'sell', gainLabel: 'a 90 giorni', showIn: 'vmBuyShort', top: [] }], now)[0].showIn, 'vmBuyShort');
   assert.equal(b.icon, '🔴');
   assert.ok(b.text.includes('nessuno strumento supera ora i controlli'));
   assert.equal(digestAlerts(sec, now + 60e3)[0].key, a.key);

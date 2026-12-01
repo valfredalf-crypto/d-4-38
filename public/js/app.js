@@ -1114,7 +1114,7 @@ function vmStats(inst) {
     holdings: hasHoldingsEstimate(inst),
     global: purityOk(inst.name),
     sellMedian: adv?.median ?? null,
-    ...(() => { const h = histValues(inst, q); const m3 = q?.perf?.m3; return { hW: h.hW, hW2: h.hW2, hM: h.hM, hM3: Number.isFinite(m3) && m3 <= 30 ? m3 : null, trend: trendScore(q?.perf) }; })(),
+    ...(() => { const h = histValues(inst, q); const m3 = q?.perf?.m3; return { hW: h.hW, hW2: h.hW2, hM: h.hM, hY: h.hY, hM3: Number.isFinite(m3) && m3 <= 30 ? m3 : null, trend: trendScore(q?.perf) }; })(),
     sellP: adv?.p ?? null,
   };
   // il breve orizzonte chiede altre tre previsioni (7, 30 e 90 giorni): si calcolano solo quando si apre quella sezione
@@ -2097,7 +2097,7 @@ function render() {
       sn.innerHTML = m.side === 'short'
         ? `<b>${m.label}: ${n} strumenti</b> con il rialzo atteso più alto nel breve periodo: netto più probabile a 90 giorni di almeno il 5%, positivo a 30 giorni, probabilità di guadagno a 90 giorni di almeno il 55% · ordinati per <b>aderenza</b> ai controlli del vademecum letti sul breve (7, 30 e 90 giorni, direzione a 6 mesi, tenuta a 1 anno, perdita nel caso sfavorevole, qualità), a parità per netto a 90 giorni · <b>⚠ rischio alto</b>: le previsioni sotto l’anno sono le meno verificate; gli ETF a leva amplificano guadagni e perdite e perdono valore se tenuti a lungo${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
         : m.side === 'buy'
-        ? `<b>${m.label}: ${n} ${m.type === 'stock' ? 'azioni' : 'ETF'}</b> che superano i controlli di base del vademecum: ${m.type === 'stock' ? '<b>prezzo fortemente in crescita adesso</b> (in rialzo a 1 settimana e 14 giorni, almeno +5% a 1 mese e +10% a 3 mesi, tendenza a 30 giorni positiva), ' : ''}prezzo più probabile a 6 mesi sopra il prezzo attuale, probabilità di guadagno a 1 anno di almeno il 55%, netto più probabile positivo a 1, 3 e 5 anni · ordinati per <b>aderenza</b>: percentuale di tutti i controlli superati (rischio e qualità compresi), a parità per guadagno netto efficiente · sotto la percentuale i controlli che mancano${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
+        ? `<b>${m.label}: ${n} ${m.type === 'stock' ? 'azioni' : 'ETF'}</b> che superano i controlli di base del vademecum: ${m.type === 'stock' ? '<b>prezzo fortemente in crescita adesso</b> (in rialzo a 1 settimana e 14 giorni, almeno +10% a 1 mese e +25% a 3 mesi, in rialzo a 1 anno, tendenza a 30 giorni positiva), ' : ''}prezzo più probabile a 6 mesi sopra il prezzo attuale, probabilità di guadagno a 1 anno di almeno il 55%, netto più probabile positivo a 1, 3 e 5 anni · ordinati per <b>aderenza</b>: percentuale di tutti i controlli superati (rischio e qualità compresi), a parità per guadagno netto efficiente · sotto la percentuale i controlli che mancano${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
         : `<b>${m.label}: ${n} ${m.type === 'stock' ? 'azioni' : 'ETF'}</b> con il segnale di vendita dell’app (netto più probabile zero o negativo con probabilità di guadagno sotto il 50%) oppure con il prezzo più probabile a 6 mesi oltre il 5% sotto il prezzo attuale · ordinati per <b>peso dei segnali accesi</b>, a parità per previsione a 6 mesi peggiore · riguarda tutti gli strumenti in elenco, non solo quelli che possiedi${when} · <b>stime del modello, non una raccomandazione di investimento</b>`;
     }
     if (qualityMode()) {
@@ -4389,7 +4389,9 @@ async function digestScan() {
       const row = (g, x) => ({ symbol: i.symbol, isin: i.isin || '', name: i.name, gain: g?.median ?? null, p: g?.p ?? null, score: x?.score ?? null, pct: x?.pct ?? null, passed: x?.passed ?? null, total: x?.total ?? null, include: !!x?.include });
       const lt = npCached(i, 1825);
       if (!i.leveraged) {
-        lists[i.type === 'stock' ? 'vmBuyStock' : 'vmBuyEtf'].push(row(lt, c.buy));
+        const pf = state.quotes[i.symbol]?.perf;
+        const grow = i.type === 'stock' && pf && Number.isFinite(pf.m) && Number.isFinite(pf.m3) ? `prezzo: 1 mese ${pct(pf.m, true, 1)}, 3 mesi ${pct(pf.m3, true, 1)}${Number.isFinite(pf.y) ? `, 1 anno ${pct(pf.y, true, 1)}` : ''}` : '';
+        lists[i.type === 'stock' ? 'vmBuyStock' : 'vmBuyEtf'].push({ ...row(lt, c.buy), more: grow });
         lists[i.type === 'stock' ? 'vmSellStock' : 'vmSellEtf'].push(row(lt, c.sell));
       }
       if (i.type === 'stock' || i.leveraged) {
@@ -4444,7 +4446,7 @@ function digestBoxHtml(funnel) {
     return `<div class="small-note"><b>${sell ? '🔴' : '🟢'} ${head}</b> <span class="muted">· ${esc(lab?.label || '')} · netto più probabile ${esc(lab?.gainLabel || '')} · aggiornati alle ${hm(state.digestAt)}, ogni 15 minuti</span></div>${a.top.length ? a.top.map((x, k) => digestRow(x, sell ? 'neg' : 'pos', k)).join('') : '<div class="muted small-note">Nessuno strumento supera ora i controlli.</div>'}`;
   }).join('');
 }
-const digestRow = (x, cls, k) => `<div class="notif notif-${cls === 'neg' ? 'sell' : 'buy'}"><div class="notif-t">${k + 1}. <b>${esc(String(x.name || x.symbol).slice(0, 44))}</b>${x.isin ? ` <span class="muted">· ${esc(x.isin)}</span>` : ''}</div><div class="muted">Netto più probabile <span class="${cls}">${pct(x.gain, true, 1)}</span>${Number.isFinite(x.p) ? ` · probabilità di guadagno ${Math.round(x.p * 100)}%` : ''}${Number.isFinite(x.pct) ? ` · ${cls === 'neg' ? 'segnali di vendita' : 'aderenza al vademecum'} ${Math.round(x.pct * 100)}%${x.total ? ` (${x.passed}/${x.total})` : ''}` : ''}</div></div>`;
+const digestRow = (x, cls, k) => `<div class="notif notif-${cls === 'neg' ? 'sell' : 'buy'}"><div class="notif-t">${k + 1}. <b>${esc(String(x.name || x.symbol).slice(0, 44))}</b>${x.isin ? ` <span class="muted">· ${esc(x.isin)}</span>` : ''}</div><div class="muted">Netto più probabile <span class="${cls}">${pct(x.gain, true, 1)}</span>${Number.isFinite(x.p) ? ` · probabilità di guadagno ${Math.round(x.p * 100)}%` : ''}${Number.isFinite(x.pct) ? ` · ${cls === 'neg' ? 'segnali di vendita' : 'aderenza al vademecum'} ${Math.round(x.pct * 100)}%${x.total ? ` (${x.passed}/${x.total})` : ''}` : ''}${x.more ? ` · ${esc(x.more)}` : ''}</div></div>`;
 function digestSheetHtml() {
   if (!state.digest?.length) return '';
   const row = (x, cls, k) => `<div class="muted small-note">${k + 1}. <b>${esc(String(x.name || x.symbol).slice(0, 44))}</b>${x.isin ? ` <span class="muted">· ${esc(x.isin)}</span>` : ''} · <span class="${cls}">${pct(x.gain, true, 1)}</span>${Number.isFinite(x.p) ? ` · prob. ${Math.round(x.p * 100)}%` : ''}</div>`;

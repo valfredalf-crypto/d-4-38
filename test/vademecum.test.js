@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { VM_SECTIONS, VM, VM_SHORT, vmBuy, vmSell, vmShort, buyChecks, sellSignals, shortChecks } from '../public/js/vademecum.js';
 
 // Azione che supera tutti i controlli del vademecum
-const STOCK = { type: 'stock', hW: 0.02, hW2: 0.03, hM: 0.08, hM3: 0.15, trend: 0.002, leveraged: false, penny: false, pm6Now: 0.08, pGain: 0.62, y1: 0.07, y3: 0.2, y5: 0.35, eff: 0.3, riskAdj: 0.1, asym: 0.7, growth: 0.12, analysts: 12, anWarn: false, mcap: 5e9, price: 40, sellMedian: 0.01, sellP: 0.56 };
+const STOCK = { type: 'stock', hW: 0.02, hW2: 0.03, hM: 0.12, hM3: 0.3, hY: 0.4, trend: 0.002, leveraged: false, penny: false, pm6Now: 0.08, pGain: 0.62, y1: 0.07, y3: 0.2, y5: 0.35, eff: 0.3, riskAdj: 0.1, asym: 0.7, growth: 0.12, analysts: 12, anWarn: false, mcap: 5e9, price: 40, sellMedian: 0.01, sellP: 0.56 };
 // ETF ampio ad accumulazione che supera tutti i controlli
 const ETF = { type: 'etf', leveraged: false, penny: false, pm6Now: 0.06, pGain: 0.68, y1: 0.05, y3: 0.16, y5: 0.28, eff: 0.3, riskAdj: 0.11, asym: 0.62, acc: true, aum: 22e9, ter: 0.0007, top10: 0.21, holdings: true, global: false, sellMedian: 0.004, sellP: 0.55 };
 
@@ -159,13 +159,13 @@ test('vademecum, breve orizzonte: azioni ed ETF a leva con il rialzo atteso più
 
 test('vademecum, azioni da comprare: solo quelle fortemente in crescita adesso', async () => {
   const { strongGrowth, VM_GROW } = await import('../public/js/vademecum.js');
-  assert.deepEqual(VM_GROW, { m: 0.05, m3: 0.1 });
+  assert.deepEqual(VM_GROW, { m: 0.1, m3: 0.25, y: 0 });
   assert.equal(strongGrowth(STOCK), true);
   assert.equal(vmBuy(STOCK).include, true);
-  for (const weak of [{ hW: -0.01 }, { hW2: 0 }, { hM: 0.04 }, { hM3: 0.09 }, { trend: -0.001 }, { hM: null }]) {
+  for (const weak of [{ hW: -0.01 }, { hW2: 0 }, { hM: 0.09 }, { hM3: 0.24 }, { hY: -0.05 }, { hY: null }, { trend: -0.001 }, { hM: null }]) {
     assert.equal(strongGrowth({ ...STOCK, ...weak }), false);
     assert.equal(vmBuy({ ...STOCK, ...weak }).include, false);
   }
   // gli ETF non hanno questo requisito
-  assert.equal(vmBuy({ ...STOCK, type: 'etf', hM: null, hM3: null, trend: null }).include, true);
+  assert.equal(vmBuy({ ...STOCK, type: 'etf', hM: null, hM3: null, hY: null, trend: null }).include, true);
 });

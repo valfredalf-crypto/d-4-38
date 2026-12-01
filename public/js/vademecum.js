@@ -36,12 +36,12 @@ const pct1 = (x) => fin(x) ? `${x >= 0 ? '+' : '−'}${dec(Math.abs(x) * 100, 1)
 const meur = (x) => fin(x) ? (x >= 1e9 ? `${dec(x / 1e9, 1)} mld €` : `${Math.round(x / 1e6)} mln €`) : null;
 
 // Azioni da comprare: solo quelle fortemente in crescita adesso (regola chiesta dall'utente l'1/12/2026).
-//   hW, hW2, hM, hM3  variazione del prezzo in EUR a 1 settimana, 14 giorni, 1 mese e 3 mesi;  trend  crescita degli ultimi 30 giorni
+//   hW, hW2, hM, hM3, hY  variazione del prezzo in EUR a 1 settimana, 14 giorni, 1 mese, 3 mesi e 1 anno;  trend  crescita degli ultimi 30 giorni
 //   (media tra pendenza e incrementi ponderati, rendimento per seduta: trend.js)
-export const VM_GROW = { m: 0.05, m3: 0.1 };
-/** Fortemente in crescita: in rialzo a 1 settimana e 14 giorni, almeno +5% a 1 mese e +10% a 3 mesi, tendenza a 30 giorni positiva. */
+export const VM_GROW = { m: 0.1, m3: 0.25, y: 0 };
+/** Fortemente in crescita: in rialzo a 1 settimana e 14 giorni, almeno +10% a 1 mese e +25% a 3 mesi, in rialzo a 1 anno, tendenza a 30 giorni positiva. */
 export function strongGrowth(v) {
-  return !!v && gt(v.hW, 0) && gt(v.hW2, 0) && ge(v.hM, VM_GROW.m) && ge(v.hM3, VM_GROW.m3) && gt(v.trend, 0);
+  return !!v && gt(v.hW, 0) && gt(v.hW2, 0) && ge(v.hM, VM_GROW.m) && ge(v.hM3, VM_GROW.m3) && gt(v.hY, VM_GROW.y) && gt(v.trend, 0);
 }
 
 /** Controlli per l'acquisto: [{ key, label, ok, val }]. Un dato mancante non supera il controllo. */

@@ -4,7 +4,10 @@
 // Uso: node scripts/live-loop.js   (eseguito da .github/workflows/live.yml)
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { computeSnapshot } from '../lib/snapshot.js';
+import { lsRequests } from '../lib/ls.js';
+import { seedFromFeed } from '../lib/ls-feed.js';
 
 const INTERVAL = Number(process.env.INTERVAL_MINUTES || 5) * 60e3;
 const DEADLINE = Date.now() + Number(process.env.LIVE_MINUTES || 330) * 60e3;
@@ -47,6 +50,9 @@ function refreshLists() {
 async function once() {
   const t0 = Date.now();
   refreshLists();
+  // prezzi e storici di LS Exchange raccolti dal PC (scripts/aggiorna-tr.js): da qui LS risponde spesso 403
+  const feed = seedFromFeed();
+  if (feed) console.log(`Dati di LS Exchange raccolti dal PC (${feed.ageMin} minuti fa): ${feed.quotes} quotazioni e ${feed.hist} storici nuovi, ${feed.mapped} strumenti con prezzi da LS`);
   const snap = await computeSnapshot();
   if (snap.verify?.status === 'fail') {
     console.error(`${snap.generatedAt}: VERIFICA NON SUPERATA, aggiornamento non pubblicato (restano i dati precedenti)`);
@@ -55,10 +61,11 @@ async function once() {
   const json = JSON.stringify({ generatedAt: snap.generatedAt, key: snap.key, market: snap.market, verify: snap.verify, quotes: snap.quotes, results: snap.results });
   fs.writeFileSync(process.env.LIVE_FILE || 'live.json', json);
   if (!DRY) publish(json);
-  console.log(`${snap.generatedAt}: verifica ${snap.verify?.status}, ${snap.ok}/${snap.instruments.length} previsioni, ${Object.keys(snap.quotes).length} quotazioni, ${Math.round(json.length / 1024)} KB, ${((Date.now() - t0) / 1000).toFixed(0)} s, memoria ${Math.round(process.memoryUsage().rss / 1048576)} MB`);
+  console.log(`${snap.generatedAt}: verifica ${snap.verify?.status}, ${snap.ok}/${snap.instruments.length} previsioni, ${Object.keys(snap.quotes).length} quotazioni, ${Math.round(json.length / 1024)} KB, ${((Date.now() - t0) / 1000).toFixed(0)} s, memoria ${Math.round(process.memoryUsage().rss / 1048576)} MB, richieste a LS Exchange: ${lsRequests.quote} quotazioni, ${lsRequests.hist} storici`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// (confronto tramite pathToFileURL: vale anche su Windows, dove il percorso non comincia con «/»)
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.env.GIT_AUTHOR_NAME ||= 'github-actions[bot]';
   process.env.GIT_AUTHOR_EMAIL ||= '41898282+github-actions[bot]@users.noreply.github.com';
   process.env.GIT_COMMITTER_NAME ||= process.env.GIT_AUTHOR_NAME;

@@ -478,7 +478,9 @@ export function analyze({ instrument, history, benchmark, cryptoBenchmark, funda
   // Storico breve: rischio stimato su uno storico ricostruito con un riferimento
   // (MSCI World per azioni ed ETF, Bitcoin per le crypto).
   const proxy = instrument.type === 'crypto' ? (instrument.symbol === CRYPTO_BENCHMARK_SYMBOL ? null : cryptoBenchmark) : bench;
-  const filled = proxy ? backfillWithProxy(history, proxy, { lookbackYears: o.lookbackYears, seedKey: instrument.symbol }) : null;
+  // Chiave stabile dello strumento per i numeri casuali: l'ISIN non cambia quando cambia la fonte dei prezzi (Yahoo ↔ LS Exchange)
+  const stableKey = instrument.isin || instrument.symbol;
+  const filled = proxy ? backfillWithProxy(history, proxy, { lookbackYears: o.lookbackYears, seedKey: stableKey }) : null;
   const fwd = forwardParams(
     {
       type: instrument.type,
@@ -538,7 +540,7 @@ export function analyze({ instrument, history, benchmark, cryptoBenchmark, funda
   o.nr5LossWeight = instrument.type === 'stock' ? 1 / 3 : 0.5;
   // Imposta di bollo italiana: 0,20% annuo sul controvalore, prelevata lungo il percorso (deriva)
   const stampDuty = (o.stampDutyPct ?? 0.2) / 100;
-  const sim = simulate(filled ? filled.closesEur : prices, { ...o, targetDrift: fwd ? fwd.drift - distDrag - stampDuty : null, targetVol: fwd?.vol ?? null, seed: hashString(instrument.symbol) });
+  const sim = simulate(filled ? filled.closesEur : prices, { ...o, targetDrift: fwd ? fwd.drift - distDrag - stampDuty : null, targetVol: fwd?.vol ?? null, seed: hashString(stableKey) });
   if (sim.ok) {
     sim.distYield = distYield;
     sim.distDrag = distDrag;

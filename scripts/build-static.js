@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { universe } from '../lib/store.js';
 import { computeSnapshot } from '../lib/snapshot.js';
+import { seedFromFeed } from '../lib/ls-feed.js';
 import { fileKey, DEFAULT_SETTINGS, BENCHMARK_SYMBOL, CRYPTO_BENCHMARK_SYMBOL } from '../public/js/analyze.js';
 import { runBacktest, backtestPayload } from '../public/js/backtest.js';
 import { CALIBRATION } from '../public/js/calibration.js';
@@ -45,6 +46,9 @@ for (const f of fs.readdirSync(path.join(OUT, 'js'))) {
   fs.writeFileSync(file, code);
 }
 
+// prezzi e storici di LS Exchange raccolti dal PC (scripts/aggiorna-tr.js): da qui LS risponde spesso 403
+const feed = process.env.MOCK === '1' ? null : seedFromFeed();
+if (feed) console.log(`Dati di LS Exchange raccolti dal PC (${feed.ageMin} minuti fa): ${feed.quotes} quotazioni e ${feed.hist} storici nuovi, ${feed.mapped} strumenti con prezzi da LS`);
 const histories = [];
 const { instruments, quotes, results, ok, key, generatedAt, market, verify } = await computeSnapshot({
   onData(inst, history, fundamentals) {

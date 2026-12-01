@@ -1,5 +1,5 @@
 // Analisi completa di uno strumento: parametri prospettici + simulazione Monte Carlo.
-import { simulate, DEFAULT_OPTIONS, historicalMaxDrawdown, WEEKS_PER_YEAR } from './montecarlo.js';
+import { simulate, DEFAULT_OPTIONS, historicalMaxDrawdown, WEEKS_PER_YEAR, hashString } from './montecarlo.js';
 import { cleanDividend, forwardParams, DEFAULT_OUTLOOK } from './outlook.js';
 import { backfillWithProxy } from './backfill.js';
 import { targetUpside, rawDividend } from './consensus.js';
@@ -88,10 +88,24 @@ export function tableResult(r) {
       ...(s.divYield > 0 ? { divYield: r4(s.divYield) } : {}),
       ...(s.taxRate != null && s.taxRate !== 26 ? { taxRate: r4(s.taxRate) } : {}),
       ...(Number.isFinite(s.cagrHist) ? { cagrHist: r4(s.cagrHist), cagrYears: s.cagrYears, ...(Number.isFinite(s.cagr10) ? { cagr10: r4(s.cagr10) } : {}) } : {}),
+      meanRev: s.meanRev != null ? r4(s.meanRev) : null,
       probAtLeast: s.probAtLeast ? s.probAtLeast.map(r4) : null,
       ...(s.mid && Object.keys(s.mid).length ? { mid: Object.fromEntries(Object.entries(s.mid).map(([y, x]) => [y, { m: r4(x.netMedian ?? x.m), q: r4(x.netP25 ?? x.q), l: r4(x.probLoss ?? x.l), e: r4(x.expLoss ?? x.e), s5: r4(x.es5 ?? x.s5) }])) } : {}),
     },
   };
+}
+
+export function meanReversionIndicator(prices) {
+  const n = prices?.length;
+  if (!n || n < 52) return null;
+  const current = prices[n - 1];
+  if (!(current > 0)) return null;
+  const w26 = prices.slice(-26);
+  const w52 = prices.slice(-52);
+  const avg6m = w26.reduce((s, p) => s + p, 0) / w26.length;
+  const avg1y = w52.reduce((s, p) => s + p, 0) / w52.length;
+  const indicator = (avg6m - avg1y) / current;
+  return Number.isFinite(indicator) ? Math.round(indicator * 1e4) / 1e4 : null;
 }
 
 export function tableQuote(q) {
@@ -524,13 +538,14 @@ export function analyze({ instrument, history, benchmark, cryptoBenchmark, funda
   o.nr5LossWeight = instrument.type === 'stock' ? 1 / 3 : 0.5;
   // Imposta di bollo italiana: 0,20% annuo sul controvalore, prelevata lungo il percorso (deriva)
   const stampDuty = (o.stampDutyPct ?? 0.2) / 100;
-  const sim = simulate(filled ? filled.closesEur : prices, { ...o, targetDrift: fwd ? fwd.drift - distDrag - stampDuty : null, targetVol: fwd?.vol ?? null });
+  const sim = simulate(filled ? filled.closesEur : prices, { ...o, targetDrift: fwd ? fwd.drift - distDrag - stampDuty : null, targetVol: fwd?.vol ?? null, seed: hashString(instrument.symbol) });
   if (sim.ok) {
     sim.distYield = distYield;
     sim.distDrag = distDrag;
     sim.taxRate = o.taxRate;
     sim.stampDuty = stampDuty;
     sim.divYield = cleanDividend(fundamentals?.dividendYield); // per la verifica del dividendo non sostenuto
+    sim.meanRev = meanReversionIndicator(prices);
     // Indicatori "storici" mostrati: solo sui dati reali
     const lookback = Math.round(o.lookbackYears * WEEKS_PER_YEAR) + 1;
     sim.historicalMdd = historicalMaxDrawdown(prices.slice(-lookback));

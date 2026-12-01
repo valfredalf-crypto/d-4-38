@@ -1639,6 +1639,7 @@ function estimateHtml(e, inst = null) {
       <tr><td>Volatilità annua σ</td><td class="num">${pct(e.vol, false, 1)}</td></tr>
       ${e.mom ? `<tr><td>Tendenza recente (1 / 4 / 13 / 26 sett.)</td><td class="num">${[e.mom.w1, e.mom.w4, e.mom.w13, e.mom.w26].map((v) => (v == null ? '–' : pct(v, true, 0))).join(' · ')}</td></tr>` : ''}
       ${e.zs ? `<tr><td title="Z-score: quante deviazioni standard il rendimento attuale si discosta dalla media storica. >+2 = forte rialzo anomalo, <−2 = forte ribasso anomalo.">Z-score (sett. / mese / trim.)</td><td class="num">${[e.zs.zW, e.zs.zM, e.zs.zQ].map((z) => z == null ? '–' : `<span class="${z >= 2 ? 'pos' : z <= -2 ? 'neg' : ''}">${z > 0 ? '+' : ''}${z.toFixed(2)}</span>`).join(' · ')}</td></tr>` : ''}
+      ${e.meanRev != null ? `<tr><td title="(Prezzo medio 6 mesi − prezzo medio 1 anno) ÷ prezzo attuale. Positivo = tendenza recente sopra la media annua. Negativo = sotto la media annua.">Momentum 6m/1y</td><td class="num ${e.meanRev > 0 ? 'pos' : e.meanRev < 0 ? 'neg' : ''}">${pct(e.meanRev, true, 2)}</td></tr>` : ''}
       <tr><td>Drawdown massimo osservato</td><td class="num neg">−${pct(e.mdd, false, 1)}</td></tr>
       ${e.beta != null ? `<tr><td>Beta verso il mercato azionario</td><td class="num">${nf2.format(e.beta)}</td></tr>` : ''}
       ${Number.isFinite(e.ter) ? `<tr><td>TER stimato</td><td class="num">${pct(e.ter, false, 2)}</td></tr>` : ''}
@@ -1857,6 +1858,7 @@ function rowValuesCalc(i) {
     [SIM_P90_KEY]: sim && Number.isFinite(sim.netP10) ? Math.max(-1, sim.netP10) * (state.settings.mc.amount || 10000) : null, // non si può perdere più del capitale
     tSl: q?.perf?.sl ?? null,
     tWm: q?.perf?.wm ?? null,
+    meanRev: sim?.meanRev ?? null,  // (avg6m − avg1y) / prezzo: momentum recente vs media annuale
     zW: r?.zs?.zW ?? null,  // z-score settimanale
     zM: r?.zs?.zM ?? null,  // z-score mensile (~4 settimane)
     zQ: r?.zs?.zQ ?? null,  // z-score trimestrale (~13 settimane)
@@ -2059,6 +2061,17 @@ function render() {
       after.after(th);
       after = th;
     }
+    // indicatore momentum: (avg 6m − avg 1y) / prezzo
+    if (shortMode()) {
+      const thMr = document.createElement('th');
+      const onMr = state.view.sort.key === 'meanRev';
+      thMr.className = 'num trend-col' + (onMr ? ' sorted' : '');
+      thMr.dataset.sort = 'meanRev';
+      thMr.title = 'Momentum vs media: (prezzo medio 6 mesi − prezzo medio 1 anno) ÷ prezzo attuale. Positivo = trend recente sopra la media annua (momentum rialzista). Negativo = trend sotto la media annua. Tocca per ordinare.';
+      thMr.innerHTML = `<span class="l">Momentum 6m/1y</span><span class="s">Mom. 6m/1y</span>${onMr ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+      after.after(thMr);
+      after = thMr;
+    }
     // storico: variazioni di oggi, 1 settimana, 14 giorni, 1 mese, 1 anno
     for (const [k, l, tip] of HIST_COLS) {
       const th = document.createElement('th');
@@ -2163,6 +2176,7 @@ function render() {
         ${shortMode() && !qualityMode() ? qCells(r) : ''}
         ${shortMode() && !analystMode() ? anCells(r) : ''}
         ${solidMode() ? (r.tScore == null ? '<td class="num trend-col muted" title="Crescita a 30 giorni non ancora disponibile per questo strumento">–</td>' : `<td class="num trend-col ${cls(r.tScore)}" title="Ultimi 30 giorni, per seduta: pendenza della curva del rendimento ${pct(r.tSl, true, 2)} · media ponderata degli incrementi (più peso alle sedute recenti) ${pct(r.tWm, true, 2)}"><b class="big">${pct(r.tScore, true, 2)}</b><span class="eur">pend. ${pct(r.tSl, true, 2)} · media ${pct(r.tWm, true, 2)}</span></td>`) : ''}
+        ${shortMode() ? (r.meanRev == null ? '<td class="num trend-col muted" title="Dato non disponibile (storico < 1 anno)">–</td>' : `<td class="num trend-col ${cls(r.meanRev)}" title="Momentum: prezzo medio 6m ${pct(r.meanRev, true, 2)} rispetto alla media annua diviso il prezzo attuale"><b class="big">${pct(r.meanRev, true, 2)}</b></td>`) : ''}
         ${shortMode() ? HIST_COLS.map(([k]) => `<td class="num hist-col ${cls(r[k])}">${pct(r[k], true, 2)}</td>`).join('') : ''}
         ${mgMode() ? (() => {
           const rr = state.results[i.symbol];

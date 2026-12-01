@@ -558,6 +558,8 @@ function filtered() {
     if (watch && !watchSet.has(i.symbol)) return false;
     // breve orizzonte: azioni ed ETF a leva; le altre sezioni del vademecum: azioni oppure ETF, senza leva
     if (vm && ((vm.side === 'short' ? !(i.type === 'stock' || (i.type === 'etf' && i.leveraged)) : i.type !== vm.type || i.leveraged) || (!needle && !vmCached(i)?.[vm.side]?.include))) return false;
+    // filtro per punteggio di aderenza (non si applica alla ricerca per nome o ISIN)
+    if (vm && !needle && vmMin() > 0 && !((vmCached(i)?.[vm.side]?.pct ?? 0) >= vmMin() - 1e-9)) return false;
     if (quality && !needle && !qCached(i)?.pass) return false;
     if (levTab) {
       if (!(i.leveraged && i.type === 'etf')) return false;
@@ -1066,6 +1068,16 @@ function stablePositions(days) {
 // Sezioni del vademecum («Azioni da comprare», «Azioni da vendere», «ETF da comprare», «ETF da vendere»): stesse colonne di
 // «Netto più probabile», con davanti l'aderenza ai controlli del vademecum (vademecum.js). Si ricalcolano a ogni aggiornamento dei dati.
 const vmMode = () => VM_SECTIONS[state.view.funnel] || null;
+// Soglia minima del punteggio di aderenza nelle sezioni del vademecum (0 = tutti), salvata su questo dispositivo
+const LS_VM_MIN = 'trmc.vmMin';
+const vmMin = () => {
+  if (state.vmMin == null) {
+    let v = 0;
+    try { v = Number(localStorage.getItem(LS_VM_MIN)) || 0; } catch { /* niente */ }
+    state.vmMin = v >= 0 && v <= 1 ? v : 0;
+  }
+  return state.vmMin;
+};
 function vmStats(inst) {
   const r = state.results[inst.symbol];
   const ok = !!r && !r.error;
@@ -2053,6 +2065,8 @@ function render() {
     state.solidPending = true;
     setTimeout(() => { checkSolidAlerts({ notify: false }); state.solidPending = false; }, 0);
   }
+  const vmWrap = $('#vm-min-wrap');
+  if (vmWrap) vmWrap.hidden = !vmMode();
   const sn = $('#solid-note');
   if (sn) {
     sn.hidden = !solidMode() && !analystMode() && !watchMode() && !qualityMode() && !vmMode();
@@ -4701,6 +4715,17 @@ function bind() {
       } catch {
         /* niente */
       }
+      render();
+    });
+  }
+  const vmSel = $('#vm-min');
+  if (vmSel) {
+    vmSel.value = String(vmMin());
+    if (vmSel.selectedIndex < 0) vmSel.value = '0';
+    vmSel.addEventListener('change', (e) => {
+      state.vmMin = Number(e.target.value) || 0;
+      state.view.limit = PAGE;
+      try { localStorage.setItem(LS_VM_MIN, String(state.vmMin)); } catch { /* niente */ }
       render();
     });
   }

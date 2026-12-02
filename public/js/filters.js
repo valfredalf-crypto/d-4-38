@@ -63,6 +63,10 @@ export const DIV_LEVELS = [2, 4, 6];
 // Indicatori aggiunti il 2/12/2026, con i pulsanti rapidi del pannello dei filtri: [chiave, nome, soglie, percentuale?]
 // Crescita confermata e Momentum: «maggiore di» (soglie in punti percentuali); rapporti probabilità ÷ volatilità: «almeno».
 export const NEW_IND = [
+  ['projOpt365', 'Rendimento netto corretto per il rischio a 1 anno', [0, 2, 5], true],
+  ['projOpt730', 'Rendimento netto corretto per il rischio a 2 anni', [0, 5, 10], true],
+  ['projOpt1095', 'Rendimento netto corretto per il rischio a 3 anni', [0, 5, 10, 15], true],
+  ['projOpt', 'Rendimento netto corretto per il rischio a 5 anni', [0, 10, 20, 30], true],
   ['gConf', 'Crescita confermata', [0, 2, 5, 8], true],
   ['meanRev', 'Momentum 6m/1y', [0, 2, 5, 10], true],
   ['pv365x25', 'P(netto ≥ +25%) a 1 anno ÷ volatilità', [0.5, 1, 1.5], false],
@@ -134,7 +138,10 @@ export const INDICATORS = [
   { key: 'divY', label: 'Rendimento da dividendi (annuo, lordo)', pct: true },
   { key: 'proj', label: 'CAGR netto atteso 5a: netto 019 × (1 − MDD storico)', pct: true },
   { key: 'proj019', label: 'Guadagno finale 5a (CAGR − TER, montante composto, imposta)', pct: true },
-  { key: 'projOpt', label: 'Rendimento netto corretto per il rischio (classifica principale)', pct: true },
+  { key: 'projOpt365', label: 'Rendimento netto corretto per il rischio a 1 anno', pct: true, strict: true },
+  { key: 'projOpt730', label: 'Rendimento netto corretto per il rischio a 2 anni', pct: true, strict: true },
+  { key: 'projOpt1095', label: 'Rendimento netto corretto per il rischio a 3 anni', pct: true, strict: true },
+  { key: 'projOpt', label: 'Rendimento netto corretto per il rischio a 5 anni (classifica principale)', pct: true, strict: true },
   { key: 'cagr', label: 'CAGR atteso annuo (modulo 1)', pct: true },
   { key: 'histMdd', label: 'MDD storico (modulo 4)', pct: true },
   { key: 'overall', label: 'Netto Reale 5A (NR5)', pct: true },

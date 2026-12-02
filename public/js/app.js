@@ -657,7 +657,7 @@ function updateFiltersUi() {
 // Pulsanti rapidi per gli indicatori di tendenza, prospettive e probabilità ÷ volatilità (elenco in filters.js)
 function newIndFiltersHtml() {
   const num = (x) => String(x).replace('.', ',');
-  return `<div class="npf-title"><b>Tendenza, prospettive, probabilità ÷ volatilità, guadagno bilanciato ÷ perdita massima, drawdown ÷ guadagno</b> <span class="muted">tocca una soglia per vedere solo gli strumenti che la superano; tocca ancora per toglierla. Per un intervallo preciso usa minimo e massimo nell’elenco qui sotto</span></div>${NEW_IND.map(([k, l, levels, isPct, low]) => `<div class="npf-row"><span>${l}</span>${levels.map((x) => (low ? `<button type="button" class="ghost" data-npf="${k}" data-max="${x}" aria-pressed="false" title="Mostra solo gli strumenti con ${l} minore di ${num(x)} (più basso è meglio). Tocca ancora per togliere il filtro.">&lt; ${num(x)}</button>` : `<button type="button" class="ghost" data-npf="${k}" data-min="${x}" aria-pressed="false" title="Mostra solo gli strumenti con ${l} ${isPct ? 'maggiore del' : 'di almeno'} ${num(x)}${isPct ? '%' : ''}. Tocca ancora per togliere il filtro.">${isPct ? '&gt;' : '≥'} ${num(x)}${isPct ? '%' : ''}</button>`)).join('')}</div>`).join('')}`;
+  return `<div class="npf-title"><b>Rendimento corretto per il rischio, tendenza, prospettive, probabilità ÷ volatilità, guadagno bilanciato ÷ perdita massima, drawdown ÷ guadagno</b> <span class="muted">tocca una soglia per vedere solo gli strumenti che la superano; tocca ancora per toglierla. Per un intervallo preciso usa minimo e massimo nell’elenco qui sotto</span></div>${NEW_IND.map(([k, l, levels, isPct, low]) => `<div class="npf-row"><span>${l}</span>${levels.map((x) => (low ? `<button type="button" class="ghost" data-npf="${k}" data-max="${x}" aria-pressed="false" title="Mostra solo gli strumenti con ${l} minore di ${num(x)} (più basso è meglio). Tocca ancora per togliere il filtro.">&lt; ${num(x)}</button>` : `<button type="button" class="ghost" data-npf="${k}" data-min="${x}" aria-pressed="false" title="Mostra solo gli strumenti con ${l} ${isPct ? 'maggiore del' : 'di almeno'} ${num(x)}${isPct ? '%' : ''}. Tocca ancora per togliere il filtro.">${isPct ? '&gt;' : '≥'} ${num(x)}${isPct ? '%' : ''}</button>`)).join('')}</div>`).join('')}`;
 }
 
 function buildFiltersPanel() {
@@ -1106,6 +1106,60 @@ function ddgHeads() {
     th.dataset.sort = col[0];
     th.title = ddgTitle(col);
     th.innerHTML = `<span class="l">Drawdown mediano ÷ guadagno mediano ${col[2]}</span><span class="s">DD med./guad. ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    return th;
+  });
+}
+// Rendimento netto corretto per il rischio a 1, 2, 3 e 5 anni (indicatore chiesto dall'utente il 2/12/2026): la stessa formula
+// della classifica principale (projOpt, 5 anni) letta a ogni orizzonte. Guadagno netto atteso sui tre scenari di mercato
+// (pessimistico, moderato, ottimistico), pesati con la probabilità di perdita degli scenari simulati a quell'orizzonte, meno
+// la penalità per la volatilità (σ² × anni) e per la concentrazione (in proporzione agli anni: a 5 anni è quella di sempre).
+// [chiave, anni, periodo, etichetta breve]
+const PO_COLS = [['projOpt365', 1, '1 anno', '1a'], ['projOpt730', 2, '2 anni', '2a'], ['projOpt1095', 3, '3 anni', '3a'], ['projOpt1825', 5, '5 anni', '5a']];
+function projOptAt(i, r, y) {
+  const sim = r && !r.error ? r.sim : null;
+  const exp = r?.forward?.expected;
+  if (!sim || !Number.isFinite(exp)) return null;
+  const x = sim.mid?.[y];
+  const pLoss = x?.probLoss ?? x?.l;
+  if (!Number.isFinite(pLoss)) return null; // scenari non disponibili a quell'orizzonte
+  const amount = state.settings.mc.amount || 10000;
+  const net = (cagr) => {
+    const pp = projParams(i, r, false, cagr);
+    return pp ? project(pp, amount, y).netPct : null;
+  };
+  let egain;
+  const scSel = scenarioCagr(r);
+  if (scSel != null) egain = net(scSel);
+  else {
+    const gp = net(blendCagr('pess', exp));
+    const gm = net(blendCagr('base', exp));
+    const go = net(blendCagr('opt', exp));
+    if (gp == null || gm == null || go == null) return null;
+    const wP = pLoss;
+    const wO = (1 - pLoss) * 0.5;
+    const wM = Math.max(0, 1 - wP - wO);
+    egain = (wP * gp + wM * gm + wO * go) / (wP + wM + wO);
+  }
+  if (egain == null) return null;
+  const vol = Number.isFinite(r.forward?.vol) ? r.forward.vol : 0.2;
+  const top10 = Number.isFinite(r.forward?.top10) ? r.forward.top10 : null;
+  const conc = top10 != null ? 0.5 * Math.max(0, top10 - 0.3) : 0;
+  return egain - vol * vol * y - conc * (y / 5);
+}
+const poTitle = ([, , period]) => `Rendimento netto corretto per il rischio a ${period}: guadagno netto atteso sui tre scenari di mercato (pessimistico, moderato, ottimistico, pesati per la probabilità di perdita a ${period}) meno una penalità per la volatilità (σ² × anni) e per la concentrazione. In euro sul capitale impostato, percentuale sotto. Stessa formula della classifica principale a 5 anni. Più alto è meglio. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+function poCell(r, col, extra = '') {
+  const x = r[col[0]];
+  if (x == null || !Number.isFinite(x)) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca la previsione o la simulazione a ${col[2]} per questo strumento">–</td>`;
+  return `<td class="num pv-col${extra} ${cls(x)}"><b class="big">${x > 0 ? '+' : ''}${Math.round(x * (state.settings.mc.amount || 10000)).toLocaleString('it-IT')} €</b><span class="eur">${pct(x, true, 1)}</span></td>`;
+}
+function poHeads() {
+  return PO_COLS.map((col) => {
+    const th = document.createElement('th');
+    const on = state.view.sort.key === col[0];
+    th.className = 'num pv-col' + (on ? ' sorted' : '');
+    th.dataset.sort = col[0];
+    th.title = poTitle(col);
+    th.innerHTML = `<span class="l">Rendimento netto corretto per il rischio ${col[2]}</span><span class="s">Rend. rischio ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
     return th;
   });
 }
@@ -2105,6 +2159,7 @@ function rowValuesCalc(i) {
   for (const [d] of NP_FILTER_PERIODS) Object.defineProperty(v, npFilterKey(d), { enumerable: false, configurable: true, get: () => npCached(i, d)?.medianEur ?? null });
   for (const [d] of P_GAIN_PERIODS) Object.defineProperty(v, pGainKey(d), { enumerable: false, configurable: true, get: () => npShown(i, d)?.p ?? null });
   // probabilità di un guadagno netto alto ÷ volatilità realizzata: calcolata solo se serve (ordinamento)
+  for (const col of PO_COLS) Object.defineProperty(v, col[0], { enumerable: false, configurable: true, get: () => (col[1] === 5 ? v.projOpt : projOptAt(i, r, col[1])) });
   Object.defineProperty(v, 'gConf', { enumerable: false, configurable: true, get: () => gcOf(i).value });
   for (const col of PV_COLS) Object.defineProperty(v, col[0], { enumerable: false, configurable: true, get: () => pvOf(i, col).ratio });
   for (const [d] of P_GAIN_PERIODS) Object.defineProperty(v, p90Key(d), { enumerable: false, configurable: true, get: () => npShown(i, d)?.p10Eur ?? null });
@@ -2294,6 +2349,7 @@ function render() {
     }
     // indicatore momentum: (avg 6m − avg 1y) / prezzo
     if (shortMode()) {
+      for (const th of poHeads()) { after.after(th); after = th; } // rendimento netto corretto per il rischio a 1, 2, 3 e 5 anni
       const thMr = document.createElement('th');
       const onMr = state.view.sort.key === 'meanRev';
       thMr.className = 'num trend-col' + (onMr ? ' sorted' : '');
@@ -2421,6 +2477,7 @@ function render() {
         ${shortMode() && !qualityMode() ? qCells(r) : ''}
         ${shortMode() && !analystMode() ? anCells(r) : ''}
         ${solidMode() ? (r.tScore == null ? '<td class="num trend-col muted" title="Crescita a 30 giorni non ancora disponibile per questo strumento">–</td>' : `<td class="num trend-col ${cls(r.tScore)}" title="Ultimi 30 giorni, per seduta: pendenza della curva del rendimento ${pct(r.tSl, true, 2)} · media ponderata degli incrementi (più peso alle sedute recenti) ${pct(r.tWm, true, 2)}"><b class="big">${pct(r.tScore, true, 2)}</b><span class="eur">pend. ${pct(r.tSl, true, 2)} · media ${pct(r.tWm, true, 2)}</span></td>`) : ''}
+        ${shortMode() ? PO_COLS.map((col) => poCell(r, col)).join('') : ''}
         ${shortMode() ? (r.meanRev == null ? '<td class="num trend-col muted" title="Dato non disponibile (storico < 1 anno)">–</td>' : `<td class="num trend-col ${cls(r.meanRev)}" title="Momentum: prezzo medio 6m ${pct(r.meanRev, true, 2)} rispetto alla media annua diviso il prezzo attuale"><b class="big">${pct(r.meanRev, true, 2)}</b></td>`) : ''}
         ${shortMode() && !vmMode() ? gcCell(i, r) : ''}
         ${shortMode() ? PV_COLS.map((col) => pvCell(i, col)).join('') : ''}
@@ -2448,7 +2505,7 @@ function render() {
           const g = amt * ((1 + mg.score) ** yrs - 1);
           const net = Math.round(g > 0 ? g * (1 - tx) : g);
           return `<td class="num ${cls(mg.score)}"><b class="big">${net > 0 ? '+' : ''}${net.toLocaleString('it-IT')} €</b><span class="eur">${pct(mg.score, true)}/anno · guadagno netto ${yrs}a su ${amt.toLocaleString('it-IT')} € (imposta ${Math.round(tx * 100)}%)<span class="xl"> · ${parts.join(' · ')}${i.type === 'etf' ? ` · TER${Number.isFinite(ter) ? ' ' + pct(ter, false, 2) : ''} già nel prezzo` : ''}</span></span></td>`;
-        })() : `<td class="num ${cls(r.projOpt)}"><b class="big">${r.projOpt == null ? '–' : `${r.projOpt > 0 ? '+' : ''}${Math.round(r.projOpt * (state.settings.mc.amount || 10000)).toLocaleString('it-IT')} €`}</b>${r.projOpt == null ? '' : `<span class="eur">${pct(r.projOpt, true)}<span class="xl"> · rendimento netto atteso (3 scenari) meno penalità per la volatilità</span></span>`}</td>`}
+        })() : `<td class="num pv-static ${cls(r.projOpt)}"><b class="big">${r.projOpt == null ? '–' : `${r.projOpt > 0 ? '+' : ''}${Math.round(r.projOpt * (state.settings.mc.amount || 10000)).toLocaleString('it-IT')} €`}</b>${r.projOpt == null ? '' : `<span class="eur">${pct(r.projOpt, true)}<span class="xl"> · rendimento netto atteso (3 scenari) meno penalità per la volatilità</span></span>`}</td>`}
         <td class="num ${cls(r.proj019)}"><b class="big">${r.proj019 == null ? '–' : `${r.proj019 > 0 ? '+' : ''}${Math.round(r.proj019 * (state.settings.mc.amount || 10000)).toLocaleString('it-IT')} €`}</b>${r.proj019 == null ? '' : `<span class="eur">${pct(r.proj019, true)}<span class="xl"> · CAGR ${pct(r.cagr, false)} − TER ${pct(Number.isFinite(state.results[i.symbol]?.fund?.ter) ? state.results[i.symbol].fund.ter : DEFAULT_TER[i.type] ?? 0, false, 2)}, ${s_tax(i)}</span></span>`}</td>
         <td class="num ${cls(r.proj)}"><b class="big">${r.proj == null ? '–' : `${r.proj > 0 ? '+' : ''}${Math.round(r.proj * (state.settings.mc.amount || 10000)).toLocaleString('it-IT')} €`}</b>${r.proj == null ? '' : `<span class="eur">${pct(r.proj, true)}<span class="xl"> · netto 019 ${r.proj019 > 0 ? '+' : ''}${Math.round(r.proj019 * (state.settings.mc.amount || 10000)).toLocaleString('it-IT')} € (${pct(r.proj019, true)})${r.histMdd != null ? ` × (1 − <span class="neg">MDD storico ${pct(r.histMdd, false, 0)}</span>)` : ''} · CAGR atteso ${pct(r.cagr, false)} = ${r.cagr > 0 ? '+' : ''}${Math.round(r.cagr * (state.settings.mc.amount || 10000)).toLocaleString('it-IT')} €/anno</span></span>`}</td>
         <td class="num">${r.net019OverLoss == null ? '–' : r.net019OverLoss === Infinity || r.net019OverLoss > 99 ? '<span class="pos" title="Perdita massima quasi nulla (monetari, obbligazionari brevissimi): valore altissimo, ma il guadagno è piccolo">&gt;99</span>' : `<span class="${r.net019OverLoss >= 1 ? 'pos' : r.net019OverLoss < 0 ? 'neg' : ''}">${nf2.format(r.net019OverLoss)}</span>`}</td>
@@ -2482,6 +2539,7 @@ function render() {
         ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td>' : `<td class="num pv-static ${cls(r.meanRev)}">${pct(r.meanRev, true, 2)}</td>${gcCell(i, r, ' pv-static')}`}
         ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td><td class="pv-static"></td>' : BOL_COLS.slice(0, 3).map((col) => bolCell(i, col, ' pv-static')).join('')}
         ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td>' : DDG_COLS.slice(0, 2).map((col) => ddgCell(i, col, ' pv-static')).join('')}
+        ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td><td class="pv-static"></td>' : PO_COLS.slice(0, 3).map((col) => poCell(r, col, ' pv-static')).join('')}
       </tr>`;
     })
     .join('');
@@ -5076,7 +5134,7 @@ function bind() {
       if (s.key === key) s.dir = -s.dir;
       else {
         s.key = key;
-        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', 'meanRev', 'gConf', ...PV_COLS.map((c) => c[0]), 'bol365', 'bol730', 'bol1095', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
+        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', 'meanRev', 'gConf', ...PO_COLS.map((c) => c[0]), ...PV_COLS.map((c) => c[0]), 'bol365', 'bol730', 'bol1095', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
       }
       render();
     }

@@ -1010,9 +1010,10 @@ function npShown(inst, d) {
 // [chiave, giorni, soglia del netto, campo della volatilità, periodo, etichetta breve]
 // Crescita confermata: tendenza passata (Momentum 6m/1y) unita alla variazione più probabile del prezzo nei prossimi 6 mesi
 // (trend.js). Alta solo se il titolo è salito e il modello si aspetta che salga ancora; negativa se una delle due lo è.
+const momOf = (sim) => (Number.isFinite(sim?.meanRev) ? Math.max(-1, Math.min(1, sim.meanRev)) : null); // limitato a ±100% (analyze.js)
 function gcOf(inst) {
   const r = state.results[inst.symbol];
-  const t = r && !r.error ? r.sim?.meanRev : null;
+  const t = r && !r.error ? momOf(r.sim) : null;
   const f6 = npShown(inst, PM6_DAYS)?.pxF;
   const f = f6 != null && state.quotes[inst.symbol]?.priceEur > 0 ? f6 - 1 : null;
   return { t: Number.isFinite(t) ? t : null, f: Number.isFinite(f) ? f : null, value: confirmedGrowth(t, f) };
@@ -1077,16 +1078,21 @@ const PV_COLS = [
 function pvOf(inst, [, days, thr, volKey]) {
   const r = state.results[inst.symbol];
   const v = r && !r.error ? r.sim?.[volKey] : null;
-  const vol = Number.isFinite(v) && v > 0 ? v : null;
+  // Volatilità realizzata molto diversa da quella usata dal modello per le previsioni (meno di un terzo o più del triplo:
+  // titoli fermi per un'offerta d'acquisto, dati sporchi): la probabilità al numeratore nasce da un'altra volatilità e il
+  // rapporto sarebbe gonfiato o schiacciato. Meglio nessun dato che uno falso.
+  const mv = r && !r.error ? r.forward?.vol : null;
+  const coherent = !(mv > 0) || (v >= mv / 3 && v <= mv * 3);
+  const vol = Number.isFinite(v) && v > 0 && coherent ? v : null;
   const d = distCached(inst, days);
   const p = d ? probNetAtLeast(d, thr) : null;
-  return { p: Number.isFinite(p) ? p : null, vol, ratio: Number.isFinite(p) && vol ? p / vol : null };
+  return { p: Number.isFinite(p) ? p : null, vol, odd: Number.isFinite(v) && v > 0 && !coherent, ratio: Number.isFinite(p) && vol ? p / vol : null };
 }
 const pvTitle = ([, , thr, , period]) => `Probabilità di un guadagno netto di almeno +${Math.round(thr * 100)}% a ${period} (dopo costi e imposte, dalla distribuzione delle previsioni) divisa per la volatilità annua realizzata ${period === '1 anno' ? 'nell’ultimo anno' : 'negli ultimi 3 anni'} (deviazione standard dei rendimenti settimanali, annualizzata). Più alto è meglio: più probabilità di un guadagno alto per ogni punto di volatilità. Esempio: probabilità 40% e volatilità 25% danno 1,60. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 const pvLabel = ([, , thr, , period, s]) => [`P(netto ≥ +${Math.round(thr * 100)}%) ${period} ÷ volatilità`, `P≥${Math.round(thr * 100)}% ${s} ÷ vol`];
 function pvCell(inst, col, extra = '') {
   const x = pvOf(inst, col);
-  if (x.ratio == null) return `<td class="num pv-col${extra} muted" title="${x.vol == null ? `Volatilità non disponibile: lo storico non copre ${col[4] === '1 anno' ? 'l’ultimo anno' : 'gli ultimi 3 anni'} (o i dati con questo indicatore non sono ancora arrivati)` : 'Previsione non disponibile per questo periodo'}">–</td>`;
+  if (x.ratio == null) return `<td class="num pv-col${extra} muted" title="${x.odd ? 'Non calcolato: la volatilità misurata è troppo diversa da quella usata dal modello per le previsioni (titolo quasi fermo o dati anomali), il rapporto non sarebbe attendibile' : x.vol == null ? `Volatilità non disponibile: lo storico non copre ${col[4] === '1 anno' ? 'l’ultimo anno' : 'gli ultimi 3 anni'} (o i dati con questo indicatore non sono ancora arrivati)` : 'Previsione non disponibile per questo periodo'}">–</td>`;
   return `<td class="num pv-col${extra}" title="Probabilità ${pct(x.p, false, 1)} ÷ volatilità ${pct(x.vol, false, 1)}"><b class="big">${nf2.format(x.ratio)}</b><span class="eur">P ${pct(x.p, false, 0)} · vol ${pct(x.vol, false, 0)}</span></td>`;
 }
 function pvHeads() {
@@ -2019,7 +2025,7 @@ function rowValuesCalc(i) {
     [SIM_P90_KEY]: sim && Number.isFinite(sim.netP10) ? Math.max(-1, sim.netP10) * (state.settings.mc.amount || 10000) : null, // non si può perdere più del capitale
     tSl: q?.perf?.sl ?? null,
     tWm: q?.perf?.wm ?? null,
-    meanRev: sim?.meanRev ?? null,  // (avg6m − avg1y) / prezzo: momentum recente vs media annuale
+    meanRev: momOf(sim),  // (avg6m − avg1y) / prezzo: momentum recente vs media annuale, limitato a ±100%
     ...Object.fromEntries(BOL_COLS.slice(0, 3).map((col) => [col[0], bolOf(i, col).ratio])), // guadagno bilanciato ÷ perdita massima a 1, 2 e 3 anni
     vol1y: sim?.vol1y ?? null, // volatilità annua realizzata nell'ultimo anno e negli ultimi 3 anni
     vol3y: sim?.vol3y ?? null,

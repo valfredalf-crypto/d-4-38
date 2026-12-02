@@ -33,3 +33,16 @@ test('crescita confermata: senza uno dei due dati non c’è valore', () => {
   assert.equal(confirmedGrowth(NaN, 0.05), null);
   assert.equal(confirmedGrowth(0.05, Infinity), null);
 });
+
+test('momentum: limitato a ±100% quando il prezzo attuale è crollato quasi a zero', async () => {
+  const { meanReversionIndicator, MOMENTUM_CAP } = await import('../public/js/analyze.js');
+  assert.equal(MOMENTUM_CAP, 1);
+  // titolo sceso da 10 € a 0,01 €: senza limite il rapporto sarebbe di decine di migliaia per cento
+  const crash = [...Array(40).fill(10), ...Array(11).fill(2), 0.01];
+  assert.equal(meanReversionIndicator(crash), -1);
+  // andamento normale: valore invariato
+  const up = Array.from({ length: 60 }, (_, k) => 100 + k);
+  const v = meanReversionIndicator(up);
+  assert.ok(v > 0 && v < 0.2);
+  assert.equal(meanReversionIndicator(up.slice(0, 30)), null); // meno di un anno di storico
+});

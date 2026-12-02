@@ -113,6 +113,7 @@ export function realizedVol(prices, weeks) {
   return vol > 0 ? vol : null;
 }
 
+export const MOMENTUM_CAP = 1;
 export function meanReversionIndicator(prices) {
   const n = prices?.length;
   if (!n || n < 52) return null;
@@ -122,7 +123,9 @@ export function meanReversionIndicator(prices) {
   const w52 = prices.slice(-52);
   const avg6m = w26.reduce((s, p) => s + p, 0) / w26.length;
   const avg1y = w52.reduce((s, p) => s + p, 0) / w52.length;
-  const indicator = (avg6m - avg1y) / current;
+  // Limitato a ±100%: quando il prezzo attuale è crollato quasi a zero (o dopo un raggruppamento di azioni) la divisione per
+  // il prezzo dà numeri enormi e senza significato (visti fino a −31.685%); oltre −100% il messaggio è lo stesso: crollo.
+  const indicator = Math.max(-MOMENTUM_CAP, Math.min(MOMENTUM_CAP, (avg6m - avg1y) / current));
   return Number.isFinite(indicator) ? Math.round(indicator * 1e4) / 1e4 : null;
 }
 

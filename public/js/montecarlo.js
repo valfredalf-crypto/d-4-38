@@ -5,7 +5,7 @@ export const WEEKS_PER_YEAR = 52;
 /** Soglie di rendimento netto per le probabilità (0 = non perdere, 0.25 = almeno +25%, …). */
 export const PROB_THRESHOLDS = [0, 0.1, 0.25, 0.5, 1];
 /** Orizzonti intermedi (anni) letti sugli stessi scenari: guadagno netto mediano, probabilità di perdita, perdite attese. */
-export const MID_YEARS = [1, 3];
+export const MID_YEARS = [1, 2, 3];
 /**
  * Avversione al rischio per l'equivalente certo (utilità CRRA, γ = 3: investitore moderatamente prudente).
  * L'equivalente certo è il guadagno sicuro che vale quanto la distribuzione incerta dei risultati:
@@ -166,7 +166,7 @@ export function simulate(prices, options = {}) {
   const cashYieldNet = (o.cashYield || 0) * (1 - (o.cashTax ?? o.taxRate) / 100);
   const cash = new Float64Array(o.sims);
   // orizzonti intermedi: valore di ogni scenario (e dividendi incassati fin lì) alla settimana corrispondente
-  const mids = (o.midYears ?? MID_YEARS).map((y) => ({ y, t: Math.round(y * WEEKS_PER_YEAR) })).filter((x) => x.t > 0 && x.t < steps).map((x) => ({ ...x, v: new Float64Array(o.sims), c: new Float64Array(o.sims) }));
+  const mids = (o.midYears ?? MID_YEARS).map((y) => ({ y, t: Math.round(y * WEEKS_PER_YEAR) })).filter((x) => x.t > 0 && x.t < steps).map((x) => ({ ...x, v: new Float64Array(o.sims), c: new Float64Array(o.sims), d: new Float64Array(o.sims) }));
   const midAt = new Int8Array(steps + 1).fill(-1); // settimana → indice dell'orizzonte intermedio (una sola lettura per passo)
   mids.forEach((md, k) => { midAt[md.t] = k; });
   let downSq = 0; // per la deviazione negativa (Sortino)
@@ -205,6 +205,7 @@ export function simulate(prices, options = {}) {
       if (mi >= 0) {
         mids[mi].v[s] = v;
         mids[mi].c[s] = (cashYieldNet * cashAcc) / WEEKS_PER_YEAR;
+        mids[mi].d[s] = mdd; // massimo drawdown dello scenario fino a questo orizzonte
       }
     }
     finals[s] = Math.exp(v) - 1;
@@ -302,7 +303,13 @@ export function simulate(prices, options = {}) {
     const ns = Array.from(md.v, (v, i) => netReturn(Math.exp(v) - 1, o) + md.c[i]).sort((a, b) => a - b);
     const nWorst = Math.max(1, Math.floor(ns.length * 0.05));
     const es5 = Math.max(0, -ns.slice(0, nWorst).reduce((a, x) => a + x, 0) / nWorst); // perdita media nel 5% peggiore degli scenari
-    return [md.y, { netMedian: percentile(ns, 0.5), netP25: percentile(ns, 0.25), probLoss: ns.filter((x) => x < 0).length / ns.length, expLoss: ns.reduce((a, x) => a + Math.max(-x, 0), 0) / ns.length, es5 }];
+    const expLoss = ns.reduce((a, x) => a + Math.max(-x, 0), 0) / ns.length;
+    // guadagno bilanciato e perdita massima all'orizzonte: stesse definizioni di fine periodo (balanced, maxLoss)
+    const p75 = percentile(ns, 0.75);
+    const balanced = ns.reduce((a, x) => a + credibleGain(x, p75), 0) / ns.length - LOSS_AVERSION * expLoss;
+    const dd = Array.from(md.d).sort((a, b) => a - b);
+    const maxLoss = o.lossMetric === 'mdd_median' ? percentile(dd, 0.5) : o.lossMetric === 'final_p5' ? Math.max(0, -percentile(ns, 0.05)) : percentile(dd, 0.95);
+    return [md.y, { netMedian: percentile(ns, 0.5), netP25: percentile(ns, 0.25), probLoss: ns.filter((x) => x < 0).length / ns.length, expLoss, es5, balanced, maxLoss }];
   }));
   // NR5 = guadagno netto medio − ½ × perdita media nel 5% peggiore. La media usa i guadagni "credibili"
   // (oltre il 75° percentile pesano sempre meno): altrimenti titoli-lotteria con l'89% di probabilità di

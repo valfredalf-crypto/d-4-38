@@ -92,7 +92,7 @@ export function tableResult(r) {
       ...(Number.isFinite(s.vol1y) ? { vol1y: r4(s.vol1y) } : {}),
       ...(Number.isFinite(s.vol3y) ? { vol3y: r4(s.vol3y) } : {}),
       probAtLeast: s.probAtLeast ? s.probAtLeast.map(r4) : null,
-      ...(s.mid && Object.keys(s.mid).length ? { mid: Object.fromEntries(Object.entries(s.mid).map(([y, x]) => [y, { m: r4(x.netMedian ?? x.m), q: r4(x.netP25 ?? x.q), l: r4(x.probLoss ?? x.l), e: r4(x.expLoss ?? x.e), s5: r4(x.es5 ?? x.s5) }])) } : {}),
+      ...(s.mid && Object.keys(s.mid).length ? { mid: Object.fromEntries(Object.entries(s.mid).map(([y, x]) => [y, { m: r4(x.netMedian ?? x.m), q: r4(x.netP25 ?? x.q), l: r4(x.probLoss ?? x.l), e: r4(x.expLoss ?? x.e), s5: r4(x.es5 ?? x.s5), b: r4(x.balanced ?? x.b), d: r4(x.maxLoss ?? x.d) }])) } : {}),
     },
   };
 }

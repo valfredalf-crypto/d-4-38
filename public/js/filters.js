@@ -68,6 +68,10 @@ export const NEW_IND = [
   ['pv365x25', 'P(netto ≥ +25%) a 1 anno ÷ volatilità', [0.5, 1, 1.5], false],
   ['pv1095x25', 'P(netto ≥ +25%) a 3 anni ÷ volatilità', [1, 1.5, 2], false],
   ['pv1095x50', 'P(netto ≥ +50%) a 3 anni ÷ volatilità', [0.5, 1, 1.5], false],
+  ['bol365', 'Guadagno bilanciato ÷ perdita max a 1 anno', [0, 0.25, 0.5, 1], false],
+  ['bol730', 'Guadagno bilanciato ÷ perdita max a 2 anni', [0, 0.25, 0.5, 1], false],
+  ['bol1095', 'Guadagno bilanciato ÷ perdita max a 3 anni', [0, 0.5, 1, 1.5], false],
+  ['balancedOverLoss', 'Guadagno bilanciato ÷ perdita max a 5 anni', [0, 0.5, 1, 1.5], false],
 ];
 
 export const INDICATORS = [
@@ -135,7 +139,10 @@ export const INDICATORS = [
   { key: 'sortino', label: 'Indice di Sortino', pct: false },
   { key: 'growthEvidence', label: 'Crescita confermata dalle evidenze (0–100%)', pct: true },
   { key: 'ratio', label: 'Rapporto perdita/guadagno', pct: false },
-  { key: 'balancedOverLoss', label: 'Rapporto guadagno bilanciato / perdita max', pct: false },
+  { key: 'bol365', label: 'Rapporto guadagno bilanciato / perdita max a 1 anno', pct: false },
+  { key: 'bol730', label: 'Rapporto guadagno bilanciato / perdita max a 2 anni', pct: false },
+  { key: 'bol1095', label: 'Rapporto guadagno bilanciato / perdita max a 3 anni', pct: false },
+  { key: 'balancedOverLoss', label: 'Rapporto guadagno bilanciato / perdita max a 5 anni', pct: false },
   { key: 'meanOverLoss', label: 'Rapporto guadagno medio / perdita max', pct: false },
   { key: 'net019OverLoss', label: 'Rapporto Netto 019 / perdita max 5a', pct: false },
   { key: 'finalLoss', label: 'Perdita finale 5a (caso sfavorevole)', pct: true },

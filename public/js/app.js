@@ -344,6 +344,16 @@ async function checkLiveData(force = false) {
       if (nr?.sim && nr.sim.netP10 == null && Number.isFinite(prev?.sim?.netP10)) nr = { ...nr, sim: { ...nr.sim, netP10: prev.sim.netP10 } };
       // lo stesso per gli scenari letti a 1 e 3 anni
       if (nr?.sim && nr.sim.mid == null && prev?.sim?.mid) nr = { ...nr, sim: { ...nr.sim, mid: prev.sim.mid } };
+      // guadagno bilanciato e perdita massima a 1, 2 e 3 anni: il job dei dati live li pubblica solo dopo il riavvio sul nuovo codice
+      if (nr?.sim?.mid && prev?.sim?.mid) {
+        let mid = null;
+        for (const [y, p] of Object.entries(prev.sim.mid)) {
+          const c = nr.sim.mid[y];
+          if (!c) (mid ||= { ...nr.sim.mid })[y] = p;
+          else if (c.b == null && c.d == null && (p.b != null || p.d != null)) (mid ||= { ...nr.sim.mid })[y] = { ...c, b: p.b, d: p.d };
+        }
+        if (mid) nr = { ...nr, sim: { ...nr.sim, mid } };
+      }
       // e per la volatilità realizzata a 1 e 3 anni (cambia poco da un'ora all'altra)
       for (const f of ['vol1y', 'vol3y']) if (nr?.sim && nr.sim[f] == null && Number.isFinite(prev?.sim?.[f])) nr = { ...nr, sim: { ...nr.sim, [f]: prev.sim[f] } };
       state.results[k] = nr;
@@ -641,7 +651,7 @@ function updateFiltersUi() {
 // Pulsanti rapidi per gli indicatori di tendenza, prospettive e probabilità ÷ volatilità (elenco in filters.js)
 function newIndFiltersHtml() {
   const num = (x) => String(x).replace('.', ',');
-  return `<div class="npf-title"><b>Tendenza, prospettive e probabilità ÷ volatilità</b> <span class="muted">tocca una soglia per vedere solo gli strumenti che la superano; tocca ancora per toglierla. Per un intervallo preciso usa minimo e massimo nell’elenco qui sotto</span></div>${NEW_IND.map(([k, l, levels, isPct]) => `<div class="npf-row"><span>${l}</span>${levels.map((x) => `<button type="button" class="ghost" data-npf="${k}" data-min="${x}" aria-pressed="false" title="Mostra solo gli strumenti con ${l} ${isPct ? 'maggiore del' : 'di almeno'} ${num(x)}${isPct ? '%' : ''}. Tocca ancora per togliere il filtro.">${isPct ? '&gt;' : '≥'} ${num(x)}${isPct ? '%' : ''}</button>`).join('')}</div>`).join('')}`;
+  return `<div class="npf-title"><b>Tendenza, prospettive, probabilità ÷ volatilità e guadagno bilanciato ÷ perdita massima</b> <span class="muted">tocca una soglia per vedere solo gli strumenti che la superano; tocca ancora per toglierla. Per un intervallo preciso usa minimo e massimo nell’elenco qui sotto</span></div>${NEW_IND.map(([k, l, levels, isPct]) => `<div class="npf-row"><span>${l}</span>${levels.map((x) => `<button type="button" class="ghost" data-npf="${k}" data-min="${x}" aria-pressed="false" title="Mostra solo gli strumenti con ${l} ${isPct ? 'maggiore del' : 'di almeno'} ${num(x)}${isPct ? '%' : ''}. Tocca ancora per togliere il filtro.">${isPct ? '&gt;' : '≥'} ${num(x)}${isPct ? '%' : ''}</button>`).join('')}</div>`).join('')}`;
 }
 
 function buildFiltersPanel() {
@@ -1024,6 +1034,40 @@ function gcCell(inst, r, extra = '') {
   const verdict = x.t > 0 && x.f > 0 ? 'Salito e atteso ancora in salita' : x.t > 0 ? 'Salito, ma il modello non prevede altra salita' : x.f > 0 ? 'In calo finora, con prospettive positive' : 'In calo e senza prospettive di salita';
   const tip = `${verdict}: tendenza passata ${pct(x.t, true, 1)}, prezzo previsto a 6 mesi ${pct(x.f, true, 1)}${more ? ' · ' + more : ''}`;
   return `<td class="num trend-col${extra} ${cls(x.value)}" title="${esc(tip)}"><b class="big">${pct(x.value, true, 1)}</b><span class="eur">passato ${pct(x.t, true, 1)} · previsto 6 mesi ${pct(x.f, true, 1)}</span></td>`;
+}
+// Guadagno bilanciato ÷ perdita massima a 1, 2, 3 e 5 anni, sugli stessi scenari simulati (indicatore chiesto dall'utente il
+// 2/12/2026): a 5 anni è il rapporto già in classifica (balancedOverLoss); a 1, 2 e 3 anni le stesse due grandezze lette a
+// quell'orizzonte (sim.mid). Più alto è meglio: quanto guadagno bilanciato per ogni unità di perdita massima.
+// [chiave, anni, periodo, etichetta breve]
+const BOL_COLS = [['bol365', 1, '1 anno', '1a'], ['bol730', 2, '2 anni', '2a'], ['bol1095', 3, '3 anni', '3a'], ['balancedOverLoss', 5, '5 anni', '5a']];
+function bolOf(inst, [, y]) {
+  const r = state.results[inst.symbol];
+  const sim = r && !r.error ? r.sim : null;
+  if (!sim) return { bal: null, loss: null, ratio: null };
+  const x = y === 5 ? sim : sim.mid?.[y];
+  const bal = y === 5 ? sim.balanced : x?.balanced ?? x?.b;
+  const loss = y === 5 ? sim.maxLoss : x?.maxLoss ?? x?.d;
+  if (!Number.isFinite(bal) || !Number.isFinite(loss)) return { bal: null, loss: null, ratio: null };
+  return { bal, loss, ratio: loss > 0 ? bal / loss : bal > 0 ? Infinity : 0 };
+}
+const bolTitle = ([, , period]) => `Guadagno bilanciato a ${period} ÷ perdita massima a ${period}, sugli scenari simulati. Guadagno bilanciato: media dei guadagni netti (gli scenari più estremi pesano meno) meno 2,25 volte la media delle perdite. Perdita massima: calo massimo dal picco al minimo nello scenario sfavorevole (95° percentile). Più alto è meglio; verde da 1 in su. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+function bolCell(inst, col, extra = '') {
+  const x = bolOf(inst, col);
+  if (x.ratio == null) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca la simulazione a ${col[2]} per questo strumento (o i dati con questo indicatore non sono ancora arrivati)">–</td>`;
+  const sub = `<span class="eur">bilanciato ${pct(x.bal, true, 1)} · perdita max ${x.loss > 0 ? '−' : ''}${pct(x.loss, false, 1)}</span>`;
+  if (x.ratio === Infinity || x.ratio > 99) return `<td class="num pv-col${extra}"><b class="big pos" title="Perdita massima quasi nulla: valore altissimo, ma il guadagno è piccolo">&gt;99</b>${sub}</td>`;
+  return `<td class="num pv-col${extra}"><b class="big ${x.ratio >= 1 ? 'pos' : x.ratio < 0 ? 'neg' : ''}">${nf2.format(x.ratio)}</b>${sub}</td>`;
+}
+function bolHeads() {
+  return BOL_COLS.map((col) => {
+    const th = document.createElement('th');
+    const on = state.view.sort.key === col[0];
+    th.className = 'num pv-col' + (on ? ' sorted' : '');
+    th.dataset.sort = col[0];
+    th.title = bolTitle(col);
+    th.innerHTML = `<span class="l">Guad. bilanciato ÷ perdita max ${col[2]}</span><span class="s">Bilanc./perd. ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    return th;
+  });
 }
 const PV_COLS = [
   ['pv365x25', 365, 0.25, 'vol1y', '1 anno', '1a'],
@@ -1964,6 +2008,7 @@ function rowValuesCalc(i) {
     tSl: q?.perf?.sl ?? null,
     tWm: q?.perf?.wm ?? null,
     meanRev: sim?.meanRev ?? null,  // (avg6m − avg1y) / prezzo: momentum recente vs media annuale
+    ...Object.fromEntries(BOL_COLS.slice(0, 3).map((col) => [col[0], bolOf(i, col).ratio])), // guadagno bilanciato ÷ perdita massima a 1, 2 e 3 anni
     vol1y: sim?.vol1y ?? null, // volatilità annua realizzata nell'ultimo anno e negli ultimi 3 anni
     vol3y: sim?.vol3y ?? null,
     zW: r?.zs?.zW ?? null,  // z-score settimanale
@@ -2185,6 +2230,7 @@ function render() {
       if (!vmMode()) { const thGc = gcHead(); after.after(thGc); after = thGc; } // nel vademecum sta accanto all'aderenza
       // probabilità di un guadagno netto alto ÷ volatilità realizzata (1 anno e 3 anni)
       for (const th of pvHeads()) { after.after(th); after = th; }
+      for (const th of bolHeads()) { after.after(th); after = th; } // guadagno bilanciato ÷ perdita massima a 1, 2, 3 e 5 anni
     }
     // storico: variazioni di oggi, 1 settimana, 14 giorni, 1 mese, 1 anno
     for (const [k, l, tip] of HIST_COLS) {
@@ -2294,6 +2340,7 @@ function render() {
         ${shortMode() ? (r.meanRev == null ? '<td class="num trend-col muted" title="Dato non disponibile (storico < 1 anno)">–</td>' : `<td class="num trend-col ${cls(r.meanRev)}" title="Momentum: prezzo medio 6m ${pct(r.meanRev, true, 2)} rispetto alla media annua diviso il prezzo attuale"><b class="big">${pct(r.meanRev, true, 2)}</b></td>`) : ''}
         ${shortMode() && !vmMode() ? gcCell(i, r) : ''}
         ${shortMode() ? PV_COLS.map((col) => pvCell(i, col)).join('') : ''}
+        ${shortMode() ? BOL_COLS.map((col) => bolCell(i, col)).join('') : ''}
         ${shortMode() ? HIST_COLS.map(([k]) => `<td class="num hist-col ${cls(r[k])}">${pct(r[k], true, 2)}</td>`).join('') : ''}
         ${mgMode() ? (() => {
           const rr = state.results[i.symbol];
@@ -2348,6 +2395,7 @@ function render() {
         <td class="num ${cls(r.sortino)}">${r.sortino == null ? '–' : nf2.format(r.sortino)}</td>
         ${shortMode() ? PV_COLS.map(() => '<td class="pv-static"></td>').join('') : PV_COLS.map((col) => pvCell(i, col, ' pv-static')).join('')}
         ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td>' : `<td class="num pv-static ${cls(r.meanRev)}">${pct(r.meanRev, true, 2)}</td>${gcCell(i, r, ' pv-static')}`}
+        ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td><td class="pv-static"></td>' : BOL_COLS.slice(0, 3).map((col) => bolCell(i, col, ' pv-static')).join('')}
       </tr>`;
     })
     .join('');
@@ -4936,7 +4984,7 @@ function bind() {
       if (s.key === key) s.dir = -s.dir;
       else {
         s.key = key;
-        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', 'meanRev', 'gConf', ...PV_COLS.map((c) => c[0]), SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
+        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', 'meanRev', 'gConf', ...PV_COLS.map((c) => c[0]), 'bol365', 'bol730', 'bol1095', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
       }
       render();
     }

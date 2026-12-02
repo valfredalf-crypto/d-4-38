@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { STOCK_TOP, STOCK_TOP_MIN, STOCK_TOP_MISS, stockTop, stockTopChecks, stockTopFill, art } from '../public/js/stock-top.js';
+import { STOCK_TOP, STOCK_TOP_MIN, STOCK_TOP_MISS, stockTop, stockTopChecks, stockTopFill, stockTopMembers, art } from '../public/js/stock-top.js';
 
 // Azione che supera tutti i criteri
 const GOOD = { ev1: 25, ev2: 50, ev3: 80, ev5: 150, growth: 0.06, eff3: 0.16, eff5: 0.29, vol1: 0.23, vol3: 0.21, volM: 0.17, penny: false };
@@ -68,4 +68,51 @@ test('azioni selezionate: con meno di 5 che superano tutto, l’elenco si comple
 
 test('testi: percentuali con l’articolo giusto', () => {
   assert.deepEqual([0.005, 0.015, 0.025, 0.065, 0.03, 0.08, 0.15, 0.3, 0.11].map(art), ['lo 0,5%', 'l’1,5%', 'il 2,5%', 'il 6,5%', 'il 3%', 'l’8%', 'il 15%', 'il 30%', 'l’11%']);
+});
+
+test('azioni selezionate: soglia doppia sulla crescita confermata (si entra al 3%, si esce sotto il 2%)', () => {
+  assert.deepEqual([STOCK_TOP.growth, STOCK_TOP.growthKeep], [0.03, 0.02]);
+  const mid = { ...GOOD, growth: 0.025 }; // tra le due soglie
+  // non era in elenco: non entra
+  const out = stockTop(mid);
+  assert.deepEqual([out.pass, out.held, out.checks.filter((c) => !c.ok).map((c) => c.key)], [false, false, ['growth']]);
+  // era in elenco: resta, segnalata come «già in elenco»
+  const stay = stockTop(mid, STOCK_TOP, true);
+  assert.deepEqual([stay.pass, stay.held, stay.passed], [true, true, 10]);
+  assert.match(stay.checks.find((c) => c.key === 'growth').label, /già in elenco/);
+  // esattamente alla soglia di uscita resta, appena sotto esce
+  assert.equal(stockTop({ ...GOOD, growth: STOCK_TOP.growthKeep }, STOCK_TOP, true).pass, true);
+  assert.equal(stockTop({ ...GOOD, growth: STOCK_TOP.growthKeep - 0.001 }, STOCK_TOP, true).pass, false);
+  // sopra la soglia d’ingresso non cambia nulla: non è «tenuta»
+  assert.deepEqual([stockTop(GOOD, STOCK_TOP, true).pass, stockTop(GOOD, STOCK_TOP, true).held], [true, false]);
+  // la soglia di uscita vale solo per la crescita: gli altri criteri restano quelli
+  assert.equal(stockTop({ ...mid, ev1: STOCK_TOP.ev1 - 1 }, STOCK_TOP, true).pass, false);
+  assert.equal(stockTop({ ...mid, vol1: STOCK_TOP.vol + 0.01 }, STOCK_TOP, true).pass, false);
+  // dato mancante e titoli a centesimi: mai, anche se erano in elenco
+  assert.equal(stockTop({ ...GOOD, growth: null }, STOCK_TOP, true).pass, false);
+  assert.equal(stockTop({ ...mid, penny: true }, STOCK_TOP, true).pass, false);
+});
+
+test('azioni selezionate: la memoria dell’elenco cambia solo per esiti veri, non per dati mancanti', () => {
+  const it = (symbol, o = {}, kept = false, noPrice = false) => ({ symbol, x: stockTop({ ...GOOD, ...o }, STOCK_TOP, kept), noPrice });
+  const prev = new Set(['A', 'B', 'C', 'D', 'E', 'F']);
+  const next = stockTopMembers(prev, [
+    it('A', {}, true), // supera tutto: resta
+    it('B', { growth: 0.025 }, true), // tra le soglie: resta
+    it('C', { growth: 0.01 }, true), // sotto la soglia di uscita: esce
+    it('D', { growth: null }, true), // crescita non disponibile ora: resta in memoria
+    it('E', { penny: true }, true, true), // prezzo non ancora caricato: resta in memoria
+    it('N', {}), // nuova, supera tutto: entra
+    it('M', { growth: 0.025 }), // nuova, tra le soglie: non entra
+  ]);
+  assert.deepEqual([...next].sort(), ['A', 'B', 'D', 'E', 'F', 'N']); // F non valutata ora: resta
+  // titolo a centesimi con il prezzo noto, o un altro criterio fallito con il suo valore: esce
+  assert.equal(stockTopMembers(new Set(['P']), [it('P', { penny: true }, true)]).has('P'), false);
+  assert.equal(stockTopMembers(new Set(['V']), [it('V', { vol1: 0.4 }, true)]).has('V'), false);
+  // al giro dopo, chi era tra le soglie resta finché non scende sotto quella di uscita
+  const again = stockTopMembers(next, [it('B', { growth: 0.021 }, next.has('B')), it('N', { growth: 0.019 }, next.has('N'))]);
+  assert.deepEqual([again.has('B'), again.has('N')], [true, false]);
+  // senza memoria (primo avvio): vale la sola soglia d’ingresso
+  assert.deepEqual([...stockTopMembers(null, [it('A'), it('M', { growth: 0.025 })])], ['A']);
+  assert.equal(stockTopMembers(undefined, null).size, 0);
 });

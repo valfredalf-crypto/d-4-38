@@ -8,7 +8,7 @@ import { histValues } from './history.js';
 import { SOLID_MIN, solidRecent, solidPass } from './solid.js';
 import { trendScore, confirmedGrowth } from './trend.js';
 import { ETF_TOP, ETF_TOP_MIN, ETF_TOP_MISS, etfTop, etfTopFill, growthWeighted, art } from './etf-top.js';
-import { STOCK_TOP, STOCK_TOP_MIN, STOCK_TOP_MISS, stockTop, stockTopFill, art as stArt } from './stock-top.js';
+import { STOCK_TOP, STOCK_TOP_MIN, STOCK_TOP_MISS, stockTop, stockTopFill, stockTopMembers, art as stArt } from './stock-top.js';
 import { distanceFrom } from './range.js';
 import { evaluateSolid, stampAlerts } from './solid-alerts.js';
 import { analystView, combineForecasts } from './analysts.js';
@@ -1278,6 +1278,17 @@ function etCells(inst, from = 0, to = ET_COLS.length) {
 window.trmcEtfTop = () => state.instruments.filter((i) => i.type === 'etf' && !i.leveraged).map((i) => { const x = etfTopCached(i); return x ? { symbol: i.symbol, name: i.name, pass: x.pass, passed: x.passed, shown: etfTopIncluded(i), ...x.v } : null; }).filter(Boolean);
 // Sezione «Azioni selezionate» (regole in stock-top.js): le azioni che superano insieme tutti i criteri chiesti dall'utente.
 const stockTopMode = () => state.view.funnel === 'stockTop';
+// Soglia doppia sulla crescita confermata: le azioni in elenco all'ultimo ricalcolo, ricordate su questo dispositivo.
+// Chi è in memoria esce solo sotto la soglia di uscita (STOCK_TOP.growthKeep); gli altri entrano con STOCK_TOP.growth.
+const STOCK_TOP_KEY = 'trmc.stockTopIn';
+let stockTopIn = (() => {
+  try {
+    const a = JSON.parse(localStorage.getItem(STOCK_TOP_KEY) || '[]');
+    return new Set(Array.isArray(a) ? a.filter((s) => typeof s === 'string') : []);
+  } catch {
+    return new Set();
+  }
+})();
 // Tre criteri (le volatilità) costano poco: chi ne manca più di quanti il completamento ne ammette non entra comunque,
 // e gli altri valori (previsioni a più orizzonti) non si calcolano. Così la sezione resta rapida su oltre 10.000 azioni.
 function stockTopValues(i) {
@@ -1285,7 +1296,7 @@ function stockTopValues(i) {
   const sim = r && !r.error ? r.sim : null;
   if (!sim || i.type !== 'stock') return null;
   const price = state.quotes[i.symbol]?.priceEur;
-  const cheap = { vol1: sim.vol1y ?? null, vol3: sim.vol3y ?? null, volM: r.forward?.vol ?? null, penny: !(price >= PENNY_MIN_EUR) };
+  const cheap = { vol1: sim.vol1y ?? null, vol3: sim.vol3y ?? null, volM: r.forward?.vol ?? null, penny: !(price >= PENNY_MIN_EUR), noPrice: !(price > 0) };
   const lim = STOCK_TOP.vol;
   const missed = [cheap.vol1, cheap.vol3, cheap.volM].filter((x) => !(Number.isFinite(x) && x <= lim)).length;
   if (cheap.penny || missed > STOCK_TOP_MISS) return { ...cheap, ev1: null, ev2: null, ev3: null, ev5: null, growth: null, eff3: null, eff5: null, partial: true };
@@ -1299,7 +1310,7 @@ function stockTopCached(inst) {
   const c = m.v.get('stockTop');
   if (c && c.q === q) return c.x;
   const v = stockTopValues(inst);
-  const x = v ? { ...stockTop(v), v } : null;
+  const x = v ? { ...stockTop(v, STOCK_TOP, stockTopIn.has(inst.symbol)), v } : null;
   m.v.set('stockTop', { q, x });
   return x;
 }
@@ -1308,17 +1319,32 @@ function stockTopFillSet() {
   const key = `${state.liveVersion}|${state.dataVersion}|${npCfgKey()}`;
   if (stockTopFillMemo && stockTopFillMemo.key === key && stockTopFillMemo.quotes === state.quotes && stockTopFillMemo.results === state.results) return stockTopFillMemo.set;
   const items = [];
+  const all = [];
+  const known = new Set();
   for (const i of state.instruments) {
     if (i.type !== 'stock') continue;
+    known.add(i.symbol);
     const x = stockTopCached(i);
+    if (x) all.push({ symbol: i.symbol, x, noPrice: !!x.v.noPrice });
     if (x && !x.v.partial) items.push({ symbol: i.symbol, x });
   }
   stockTopFillMemo = { key, quotes: state.quotes, results: state.results, set: stockTopFill(items) };
+  // memoria dell'elenco per il prossimo ricalcolo: chi supera tutto entra o resta, esce solo chi fallisce davvero.
+  // Gli esiti già calcolati restano validi: chi entra ora supera anche la soglia di uscita, chi esce fallisce anche quella d'ingresso.
+  if (known.size) {
+    const next = stockTopMembers(stockTopIn, all);
+    for (const s of [...next]) if (!known.has(s)) next.delete(s); // titoli usciti dall'universo
+    if (next.size !== stockTopIn.size || [...next].some((s) => !stockTopIn.has(s))) {
+      stockTopIn = next;
+      try { localStorage.setItem(STOCK_TOP_KEY, JSON.stringify([...next])); } catch { /* memoria piena o non disponibile: vale per questa sessione */ }
+    }
+  }
   return stockTopFillMemo.set;
 }
 function stockTopIncluded(i) {
+  const fill = stockTopFillSet(); // aggiorna anche la memoria dell'elenco (una volta per versione dei dati)
   const x = stockTopCached(i);
-  return !!x && !x.v.partial && (x.pass || (x.total - x.passed <= STOCK_TOP_MISS && stockTopFillSet().has(i.symbol)));
+  return !!x && !x.v.partial && (x.pass || (x.total - x.passed <= STOCK_TOP_MISS && fill.has(i.symbol)));
 }
 function stScoreHead() {
   const th = document.createElement('th');
@@ -1334,7 +1360,7 @@ function stScoreCell(inst) {
   if (!x || x.v.partial) return '<td class="num q-col muted" title="Non valutata: volatilità oltre la soglia o titolo a centesimi">–</td>';
   const tip = x.checks.map((c) => `${c.ok ? '✓' : '✗'} ${c.label}${c.val ? ` (${c.val})` : ''}`).join(' · ');
   const miss = x.checks.filter((c) => !c.ok).map((c) => (c.val ? `${c.tag} (${c.val})` : c.tag));
-  return `<td class="num q-col" title="${esc(tip)}"><b class="big ${x.pass ? 'pos' : ''}">${x.passed}/${x.total}</b><span class="eur">${miss.length ? 'manca: ' + esc(miss.slice(0, 2).join(', ')) : 'tutti superati'}</span></td>`;
+  return `<td class="num q-col" title="${esc(tip)}"><b class="big ${x.pass ? 'pos' : ''}">${x.passed}/${x.total}</b><span class="eur">${miss.length ? 'manca: ' + esc(miss.slice(0, 2).join(', ')) : x.held ? 'tutti superati · già in elenco' : 'tutti superati'}</span></td>`;
 }
 // [chiave di ordinamento, campo dei valori, intestazione, intestazione breve, descrizione, è una volatilità?]
 const ST_COLS = [
@@ -1342,7 +1368,7 @@ const ST_COLS = [
   ['ev730', 'ev2', 'Guadagno efficiente ÷ volatilità 2 anni', 'Effic./vol 2a', `Guadagno netto efficiente a 2 anni ÷ volatilità × 100: serve almeno ${STOCK_TOP.ev2}`],
   ['ev1095', 'ev3', 'Guadagno efficiente ÷ volatilità 3 anni', 'Effic./vol 3a', `Guadagno netto efficiente a 3 anni ÷ volatilità × 100: serve almeno ${STOCK_TOP.ev3}`],
   ['ev1825', 'ev5', 'Guadagno efficiente ÷ volatilità 5 anni', 'Effic./vol 5a', `Guadagno netto efficiente a 5 anni ÷ volatilità × 100: serve almeno ${STOCK_TOP.ev5}`],
-  ['gConf', 'growth', 'Crescita confermata', 'Cresc. confermata', `Tendenza passata unita alla previsione del prezzo a 6 mesi: serve almeno ${stArt(STOCK_TOP.growth)}`],
+  ['gConf', 'growth', 'Crescita confermata', 'Cresc. confermata', `Tendenza passata unita alla previsione del prezzo a 6 mesi: per entrare serve almeno ${stArt(STOCK_TOP.growth)}; chi è già in elenco esce solo sotto ${stArt(STOCK_TOP.growthKeep)}`],
   ['bal1095', 'eff3', 'Netto efficiente 3 anni', 'Effic. 3a', `Guadagno netto efficiente a 3 anni: guadagno sicuro che vale quanto l’insieme incerto degli esiti, già netto di imposta e costi. Serve almeno ${stArt(STOCK_TOP.eff3)}`],
   ['bal1825', 'eff5', 'Netto efficiente 5 anni', 'Effic. 5a', `Guadagno netto efficiente a 5 anni: serve almeno ${stArt(STOCK_TOP.eff5)}`],
   ['vol1y', 'vol1', 'Volatilità ultimo anno', 'Vol. 1a', `Volatilità annua realizzata nell’ultimo anno: al massimo ${stArt(STOCK_TOP.vol)}`, true],
@@ -1370,7 +1396,7 @@ function stCells(inst) {
   }).join('');
 }
 // Diagnostica: valori dei criteri per tutte le azioni valutate, per controllare le soglie della sezione
-window.trmcStockTop = () => state.instruments.filter((i) => i.type === 'stock').map((i) => { const x = stockTopCached(i); return x ? { symbol: i.symbol, name: i.name, pass: x.pass, passed: x.passed, shown: stockTopIncluded(i), ...x.v } : null; }).filter(Boolean);
+window.trmcStockTop = () => state.instruments.filter((i) => i.type === 'stock').map((i) => { const x = stockTopCached(i); return x ? { symbol: i.symbol, name: i.name, pass: x.pass, held: x.held, passed: x.passed, shown: stockTopIncluded(i), ...x.v } : null; }).filter(Boolean);
 // parametri della proiezione per scenario: gli stessi per tutti gli orizzonti, quindi calcolati una volta per strumento
 function poPP(i, r, cagr) {
   npCached(i, 365);
@@ -2717,7 +2743,8 @@ function render() {
     if (stockTopMode()) {
       const when = dataWhen() ? ` · dati aggiornati al ${dataWhen()}, la sezione si ricalcola a ogni aggiornamento` : '';
       const full = rows.filter((x) => stockTopCached(x.inst)?.pass).length;
-      sn.innerHTML = `<b>Azioni selezionate: ${all.length.toLocaleString('it-IT')} azioni</b> scelte con dieci criteri, da superare tutti insieme${full < all.length ? ` (${full} li superano tutti)` : ''}: <b>guadagno netto efficiente ÷ volatilità × 100</b> tra i più alti, almeno ${STOCK_TOP.ev1} a 1 anno, ${STOCK_TOP.ev2} a 2 anni, ${STOCK_TOP.ev3} a 3 anni e ${STOCK_TOP.ev5} a 5 anni · <b>crescita confermata</b> di almeno ${stArt(STOCK_TOP.growth)} · <b>guadagno netto efficiente</b> di almeno ${stArt(STOCK_TOP.eff3)} a 3 anni e ${stArt(STOCK_TOP.eff5)} a 5 anni · <b>volatilità bassa o moderata</b>: al massimo ${stArt(STOCK_TOP.vol)} l’anno nell’ultimo anno, negli ultimi 3 anni e in quella usata per le previsioni a 5 anni · niente titoli a centesimi · se quelle che li superano tutti sono meno di ${STOCK_TOP_MIN}, l’elenco si completa con le azioni che ne mancano al massimo ${STOCK_TOP_MISS} (la colonna «Criteri» dice quali) · ordinate per criteri superati, a parità per il rapporto guadagno efficiente ÷ volatilità a 5 anni${when} · <b>stime del modello, non una raccomandazione di investimento</b>`;
+      const held = rows.filter((x) => stockTopCached(x.inst)?.held).length;
+      sn.innerHTML = `<b>Azioni selezionate: ${all.length.toLocaleString('it-IT')} azioni</b> scelte con dieci criteri, da superare tutti insieme${full < all.length ? ` (${full} li superano tutti)` : ''}: <b>guadagno netto efficiente ÷ volatilità × 100</b> tra i più alti, almeno ${STOCK_TOP.ev1} a 1 anno, ${STOCK_TOP.ev2} a 2 anni, ${STOCK_TOP.ev3} a 3 anni e ${STOCK_TOP.ev5} a 5 anni · <b>crescita confermata</b> di almeno ${stArt(STOCK_TOP.growth)} per entrare; chi è già in elenco esce solo sotto ${stArt(STOCK_TOP.growthKeep)}, così l’elenco non cambia a ogni aggiornamento (${held} in elenco con questa regola; la memoria dell’elenco è su questo dispositivo) · <b>guadagno netto efficiente</b> di almeno ${stArt(STOCK_TOP.eff3)} a 3 anni e ${stArt(STOCK_TOP.eff5)} a 5 anni · <b>volatilità bassa o moderata</b>: al massimo ${stArt(STOCK_TOP.vol)} l’anno nell’ultimo anno, negli ultimi 3 anni e in quella usata per le previsioni a 5 anni · niente titoli a centesimi · se quelle che li superano tutti sono meno di ${STOCK_TOP_MIN}, l’elenco si completa con le azioni che ne mancano al massimo ${STOCK_TOP_MISS} (la colonna «Criteri» dice quali) · ordinate per criteri superati, a parità per il rapporto guadagno efficiente ÷ volatilità a 5 anni${when} · <b>stime del modello, non una raccomandazione di investimento</b>`;
     }
     if (etfTopMode()) {
       const when = dataWhen() ? ` · dati aggiornati al ${dataWhen()}, la sezione si ricalcola a ogni aggiornamento` : '';

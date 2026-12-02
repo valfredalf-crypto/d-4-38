@@ -6,7 +6,7 @@ import { parityGroup, chooseByMaxGrowth, gapThreshold } from './advice.js';
 import { ema, stabilizeRanks } from './stable.js';
 import { histValues } from './history.js';
 import { SOLID_MIN, solidRecent, solidPass } from './solid.js';
-import { trendScore } from './trend.js';
+import { trendScore, confirmedGrowth } from './trend.js';
 import { distanceFrom } from './range.js';
 import { evaluateSolid, stampAlerts } from './solid-alerts.js';
 import { analystView, combineForecasts } from './analysts.js';
@@ -992,6 +992,33 @@ function npShown(inst, d) {
 // il 2/12/2026): P(netto ≥ +25%) a 1 anno ÷ volatilità dell'ultimo anno; P(netto ≥ +25%) e P(netto ≥ +50%) a 3 anni ÷ volatilità
 // degli ultimi 3 anni. Più alto è meglio: più probabilità di un guadagno alto per ogni punto di volatilità.
 // [chiave, giorni, soglia del netto, campo della volatilità, periodo, etichetta breve]
+// Crescita confermata: tendenza passata (Momentum 6m/1y) unita alla variazione più probabile del prezzo nei prossimi 6 mesi
+// (trend.js). Alta solo se il titolo è salito e il modello si aspetta che salga ancora; negativa se una delle due lo è.
+function gcOf(inst) {
+  const r = state.results[inst.symbol];
+  const t = r && !r.error ? r.sim?.meanRev : null;
+  const f6 = npShown(inst, PM6_DAYS)?.pxF;
+  const f = f6 != null && state.quotes[inst.symbol]?.priceEur > 0 ? f6 - 1 : null;
+  return { t: Number.isFinite(t) ? t : null, f: Number.isFinite(f) ? f : null, value: confirmedGrowth(t, f) };
+}
+const GC_TITLE = 'Crescita confermata: unisce la tendenza passata con le prospettive. Tendenza = Momentum 6m/1y (prezzo medio degli ultimi 6 mesi rispetto alla media dell’ultimo anno). Prospettiva = variazione più probabile del prezzo nei prossimi 6 mesi secondo il modello, che pesa prezzo obiettivo degli analisti, crescita degli utili attesa, fondamentali e storico. Se entrambe sono positive vale la loro media geometrica (alta solo se lo sono tutte e due); se una è negativa vale quella: la crescita non è confermata. Esempio: tendenza +8% e prospettiva +5% danno +6,3%. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.';
+function gcHead() {
+  const th = document.createElement('th');
+  const on = state.view.sort.key === 'gConf';
+  th.className = 'num trend-col' + (on ? ' sorted' : '');
+  th.dataset.sort = 'gConf';
+  th.title = GC_TITLE;
+  th.innerHTML = `<span class="l">Crescita confermata</span><span class="s">Cresc. confermata</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+  return th;
+}
+function gcCell(inst, r, extra = '') {
+  const x = gcOf(inst);
+  if (x.value == null) return `<td class="num trend-col${extra} muted" title="${x.t == null ? 'Tendenza non disponibile: serve almeno un anno di storico' : 'Previsione a 6 mesi non disponibile'}">–</td>`;
+  const more = [Number.isFinite(r?.anUp) ? `potenziale secondo gli analisti a 12 mesi ${pct(r.anUp, true, 0)}` : '', Number.isFinite(r?.growthExp) ? `crescita degli utili attesa ${pct(r.growthExp, true, 1)} l’anno` : ''].filter(Boolean).join(' · ');
+  const verdict = x.t > 0 && x.f > 0 ? 'Salito e atteso ancora in salita' : x.t > 0 ? 'Salito, ma il modello non prevede altra salita' : x.f > 0 ? 'In calo finora, con prospettive positive' : 'In calo e senza prospettive di salita';
+  const tip = `${verdict}: tendenza passata ${pct(x.t, true, 1)}, prezzo previsto a 6 mesi ${pct(x.f, true, 1)}${more ? ' · ' + more : ''}`;
+  return `<td class="num trend-col${extra} ${cls(x.value)}" title="${esc(tip)}"><b class="big">${pct(x.value, true, 1)}</b><span class="eur">passato ${pct(x.t, true, 1)} · previsto 6 mesi ${pct(x.f, true, 1)}</span></td>`;
+}
 const PV_COLS = [
   ['pv365x25', 365, 0.25, 'vol1y', '1 anno', '1a'],
   ['pv1095x25', 1095, 0.25, 'vol3y', '3 anni', '3a'],
@@ -1241,7 +1268,7 @@ function vmHeads() {
     e.innerHTML = `<span class="l">Guadagno netto efficiente ${balLong(d)}</span><span class="s">Netto effic. ${balShort(d)}</span>${sel ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
     return e;
   });
-  return [th, ...eff];
+  return [th, gcHead(), ...eff]; // crescita confermata subito dopo l'aderenza
 }
 function vmEffCells(r) {
   const amt = state.settings.mc.amount || 10000;
@@ -1953,6 +1980,7 @@ function rowValuesCalc(i) {
   for (const [d] of NP_FILTER_PERIODS) Object.defineProperty(v, npFilterKey(d), { enumerable: false, configurable: true, get: () => npCached(i, d)?.medianEur ?? null });
   for (const [d] of P_GAIN_PERIODS) Object.defineProperty(v, pGainKey(d), { enumerable: false, configurable: true, get: () => npShown(i, d)?.p ?? null });
   // probabilità di un guadagno netto alto ÷ volatilità realizzata: calcolata solo se serve (ordinamento)
+  Object.defineProperty(v, 'gConf', { enumerable: false, configurable: true, get: () => gcOf(i).value });
   for (const col of PV_COLS) Object.defineProperty(v, col[0], { enumerable: false, configurable: true, get: () => pvOf(i, col).ratio });
   for (const [d] of P_GAIN_PERIODS) Object.defineProperty(v, p90Key(d), { enumerable: false, configurable: true, get: () => npShown(i, d)?.p10Eur ?? null });
   // prezzo più probabile al periodo scelto nella barra (1 gg … 5 anni) e differenza dal prezzo attuale
@@ -2148,6 +2176,7 @@ function render() {
       thMr.innerHTML = `<span class="l">Momentum 6m/1y</span><span class="s">Mom. 6m/1y</span>${onMr ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
       after.after(thMr);
       after = thMr;
+      if (!vmMode()) { const thGc = gcHead(); after.after(thGc); after = thGc; } // nel vademecum sta accanto all'aderenza
       // probabilità di un guadagno netto alto ÷ volatilità realizzata (1 anno e 3 anni)
       for (const th of pvHeads()) { after.after(th); after = th; }
     }
@@ -2243,7 +2272,7 @@ function render() {
         })()}${esc(i.symbol)}${i.isin ? ' · ' + esc(i.isin) : ''}</span>${shortMode() ? mInd(r) : ''}</td>
         ${analystMode() ? anCells(r) : ''}
         ${qualityMode() ? qCells(r) : ''}
-        ${vmMode() ? vmCells(r) + vmEffCells(r) : ''}
+        ${vmMode() ? vmCells(r) + gcCell(i, r) + vmEffCells(r) : ''}
         ${shortMode() ? NP_PERIODS.map(([d, l]) => { const x = r.npShow?.(d); if (!x) return '<td class="num muted">–</td>'; const tip = `${x.penny ? 'Titolo a centesimi (prezzo sotto 0,50 €): previsione poco affidabile, fuori dalla classifica. ' : ''}${l}: più probabile ${Math.round(x.medianEur)} € · atteso (media) ${Math.round(x.meanEur)} € · probabilità di guadagno ${x.p != null ? Math.round(x.p * 100) + '%' : 'n.d.'} · previsione ${pct(x.rate, true, 1)}/anno${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''}`; return `<td class="num ${cls(x.median)}" title="${tip}"><b class="big">${x.medianEur > 0 ? '+' : ''}${Math.round(x.medianEur).toLocaleString('it-IT')} €</b><span class="eur">${pct(x.median, true, 1)}${x.p != null ? ` · P ${pct(x.p, false, 0)}` : ''}</span></td>`; }).join('') : ''}
         ${shortMode() ? pxCells(r) : ''}
         ${shortMode() ? rangeCells(r) : ''}
@@ -2257,6 +2286,7 @@ function render() {
         ${shortMode() && !analystMode() ? anCells(r) : ''}
         ${solidMode() ? (r.tScore == null ? '<td class="num trend-col muted" title="Crescita a 30 giorni non ancora disponibile per questo strumento">–</td>' : `<td class="num trend-col ${cls(r.tScore)}" title="Ultimi 30 giorni, per seduta: pendenza della curva del rendimento ${pct(r.tSl, true, 2)} · media ponderata degli incrementi (più peso alle sedute recenti) ${pct(r.tWm, true, 2)}"><b class="big">${pct(r.tScore, true, 2)}</b><span class="eur">pend. ${pct(r.tSl, true, 2)} · media ${pct(r.tWm, true, 2)}</span></td>`) : ''}
         ${shortMode() ? (r.meanRev == null ? '<td class="num trend-col muted" title="Dato non disponibile (storico < 1 anno)">–</td>' : `<td class="num trend-col ${cls(r.meanRev)}" title="Momentum: prezzo medio 6m ${pct(r.meanRev, true, 2)} rispetto alla media annua diviso il prezzo attuale"><b class="big">${pct(r.meanRev, true, 2)}</b></td>`) : ''}
+        ${shortMode() && !vmMode() ? gcCell(i, r) : ''}
         ${shortMode() ? PV_COLS.map((col) => pvCell(i, col)).join('') : ''}
         ${shortMode() ? HIST_COLS.map(([k]) => `<td class="num hist-col ${cls(r[k])}">${pct(r[k], true, 2)}</td>`).join('') : ''}
         ${mgMode() ? (() => {
@@ -2311,6 +2341,7 @@ function render() {
         <td class="num ${cls(r.sharpe)}">${r.sharpe == null ? '–' : nf2.format(r.sharpe)}</td>
         <td class="num ${cls(r.sortino)}">${r.sortino == null ? '–' : nf2.format(r.sortino)}</td>
         ${shortMode() ? PV_COLS.map(() => '<td class="pv-static"></td>').join('') : PV_COLS.map((col) => pvCell(i, col, ' pv-static')).join('')}
+        ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td>' : `<td class="num pv-static ${cls(r.meanRev)}">${pct(r.meanRev, true, 2)}</td>${gcCell(i, r, ' pv-static')}`}
       </tr>`;
     })
     .join('');
@@ -4899,7 +4930,7 @@ function bind() {
       if (s.key === key) s.dir = -s.dir;
       else {
         s.key = key;
-        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', 'meanRev', ...PV_COLS.map((c) => c[0]), SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
+        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', 'meanRev', 'gConf', ...PV_COLS.map((c) => c[0]), SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
       }
       render();
     }

@@ -64,3 +64,17 @@ export function trend30(timestamps, closes, price, now = Date.now()) {
 export function trendScore(perf) {
   return fin(perf?.sl) && fin(perf?.wm) ? (perf.sl + perf.wm) / 2 : null;
 }
+
+/**
+ * Crescita confermata (indicatore chiesto dall'utente il 2/12/2026): unisce la tendenza passata con le prospettive.
+ *   trend    Momentum 6m/1y: (prezzo medio degli ultimi 6 mesi − prezzo medio dell'ultimo anno) ÷ prezzo attuale
+ *   outlook  variazione più probabile del prezzo nei prossimi 6 mesi secondo il modello (prezzo obiettivo degli analisti,
+ *            crescita degli utili, fondamentali, storico), rispetto al prezzo attuale
+ * Se il titolo è salito e ci si aspetta che salga ancora, vale la media geometrica delle due (alta solo se lo sono entrambe);
+ * se una delle due è zero o negativa vale la più bassa: la crescita non è confermata. Continua al passaggio per lo zero,
+ * così un piccolo cambio nei dati non fa saltare il valore. null se manca uno dei due dati.
+ */
+export function confirmedGrowth(trend, outlook) {
+  if (!fin(trend) || !fin(outlook)) return null;
+  return trend > 0 && outlook > 0 ? Math.sqrt(trend * outlook) : Math.min(trend, outlook);
+}

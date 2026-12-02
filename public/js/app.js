@@ -558,7 +558,8 @@ async function refreshQuotes(symbols) {
 function filtered() {
   const { q, onlyComputed, allEtf, distFilter } = state.view;
   const vm = vmMode();
-  const type = vm ? 'all' : state.view.type; // le sezioni del vademecum scelgono da sole azioni o ETF
+  const day = dayMode();
+  const type = vm || day ? 'all' : state.view.type; // le sezioni del vademecum e del rendimento di oggi scelgono da sole azioni o ETF
   const needle = q.trim().toLowerCase();
   const code = needle.replace(/[\s-]/g, ''); // ISIN o ticker anche scritti con spazi/trattini
   const active = activeFilters(state.view.filters);
@@ -572,6 +573,7 @@ function filtered() {
   const quality = qualityMode();
   return state.instruments.filter((i) => {
     if (watch && !watchSet.has(i.symbol)) return false;
+    if (day && (i.type !== day || i.leveraged || (!needle && !Number.isFinite(todayOf(i))))) return false;
     // breve orizzonte: azioni ed ETF a leva; le altre sezioni del vademecum: azioni oppure ETF, senza leva
     if (vm && ((vm.side === 'short' ? !(i.type === 'stock' || (i.type === 'etf' && i.leveraged)) : i.type !== vm.type || i.leveraged) || (!needle && !vmIncluded(i, vm.side)))) return false;
     // filtro per punteggio di aderenza (non si applica alla ricerca per nome o ISIN)
@@ -1393,7 +1395,23 @@ function vmCells(r) {
   const added = vmAdded(r.inst, x) ? '<b>crescita moderata</b> · ' : ''; // completa l'elenco: non supera le soglie della crescita forte
   return `<td class="num q-col" title="${esc(tip)}"><b class="big ${buy ? 'pos' : 'neg'}">${Math.round(x.pct * 100)}%</b><span class="eur">${added}${x.passed}/${x.total}${sub ? ' · ' + esc(sub) : ''}</span></td>`;
 }
-const shortMode = () => !!vmMode() || state.view.funnel === 'short' || state.view.funnel === 'solid' || state.view.funnel === 'analyst' || state.view.funnel === 'watch' || state.view.funnel === 'quality';
+// Sezioni «rendimento di oggi» (chieste dall'utente il 2/12/2026): azioni ed ETF, in due sezioni separate, ordinati dal
+// rendimento giornaliero più alto (variazione del prezzo di oggi in EUR: dalla chiusura del giorno prima al prezzo attuale).
+// Senza prodotti a leva o short, che hanno la loro scheda. Restituisce il tipo di strumento della sezione aperta, o null.
+const DAY_SECTIONS = { dayStock: 'stock', dayEtf: 'etf' };
+const dayMode = () => DAY_SECTIONS[state.view.funnel] || null;
+const todayOf = (i) => histValues(i, state.quotes[i.symbol]).hD;
+function dayHead() {
+  const th = document.createElement('th');
+  const on = state.view.sort.key === 'hD';
+  th.className = 'num trend-col' + (on ? ' sorted' : '');
+  th.dataset.sort = 'hD';
+  th.title = 'Rendimento di oggi: variazione del prezzo in EUR dalla chiusura del giorno prima al prezzo attuale, lorda (senza costi né imposte). È il rendimento già realizzato nella seduta, non una previsione. Tocca per ordinare dal più alto; tocca ancora per invertire.';
+  th.innerHTML = `<span class="l">Rendimento di oggi</span><span class="s">Oggi</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+  return th;
+}
+const dayCell = (r) => `<td class="num trend-col ${cls(r.hD)}"><b class="big">${pct(r.hD, true, 2)}</b><span class="eur">prezzo ${eur(r.price)}</span></td>`;
+const shortMode = () => !!dayMode() || !!vmMode() || state.view.funnel === 'short' || state.view.funnel === 'solid' || state.view.funnel === 'analyst' || state.view.funnel === 'watch' || state.view.funnel === 'quality';
 // Sezione «Qualità»: stesse colonne di «Netto più probabile», con davanti punteggio, qualità della crescita, asimmetria del
 // rischio e rendimento atteso a 1, 3 e 5 anni; entra solo chi supera i tre controlli in tutti i periodi (quality.js).
 const qualityMode = () => state.view.funnel === 'quality';
@@ -2228,6 +2246,7 @@ function render() {
   if (shortMode()) {
     const nameTh = $('#table thead th[data-sort="name"]');
     let after = nameTh;
+    if (dayMode()) { const th = dayHead(); after.after(th); after = th; }
     if (analystMode()) for (const th of anHeads()) { after.after(th); after = th; }
     if (qualityMode()) for (const th of qHeads()) { after.after(th); after = th; }
     if (vmMode()) for (const th of vmHeads()) { after.after(th); after = th; }
@@ -2320,7 +2339,7 @@ function render() {
   if (vmWrap) vmWrap.hidden = !vmMode();
   const sn = $('#solid-note');
   if (sn) {
-    sn.hidden = !solidMode() && !analystMode() && !watchMode() && !qualityMode() && !vmMode();
+    sn.hidden = !solidMode() && !analystMode() && !watchMode() && !qualityMode() && !vmMode() && !dayMode();
     if (vmMode()) {
       const m = vmMode();
       const n = all.length.toLocaleString('it-IT');
@@ -2341,6 +2360,11 @@ function render() {
       sn.innerHTML = n
         ? `<b>⭐ Watch list: ${n} ${n === 1 ? 'strumento preferito' : 'strumenti preferiti'}</b>${all.length !== n ? ` (${all.length} in questa scheda)` : ''} · si aggiungono con il pulsante «Condividi» nella scheda dello strumento, si tolgono con «Togli» · sotto il nome: data e prezzo di quando l’hai aggiunto e variazione da allora · stesse colonne di «Netto più probabile» · la lista è salvata in questo browser: su un altro telefono o PC va ricreata · <span class="muted">stime del modello, non una raccomandazione</span>`
         : '<b>⭐ Watch list vuota</b> · apri la scheda di uno strumento (tocca la riga) e premi «Condividi» in alto: lo strumento entra qui e la scheda viene salvata come file.';
+    }
+    if (dayMode()) {
+      const etf = dayMode() === 'etf';
+      const when = dataWhen() ? ` · dati aggiornati al ${dataWhen()}` : '';
+      sn.innerHTML = `<b>${etf ? 'ETF' : 'Azioni'}: rendimento di oggi · ${all.length.toLocaleString('it-IT')} ${etf ? 'ETF' : 'azioni'}</b> dal rendimento giornaliero più alto al più basso: variazione del prezzo di oggi in EUR, dalla chiusura del giorno prima al prezzo attuale, lorda (senza costi né imposte) · senza prodotti a leva o short (sono nella scheda «Leva/Short») · la sezione si ricalcola a ogni aggiornamento dei dati${when} · è il rendimento già realizzato nella seduta, non una previsione: per la previsione del modello a 1 giorno tocca l’intestazione «Più probabile 1 gg» · <span class="muted">non una raccomandazione di investimento</span>`;
     }
     if (analystMode()) {
       const withUp = rows.filter((x) => x.anUp != null).length;
@@ -2381,6 +2405,7 @@ function render() {
           const fc = funnelOf(i);
           return fc.pass ? `<span class="growth-tag" title="Imbuto superato: indice globale puro, accumulazione, ${esc(fc.reason)}">✅ imbuto</span> · ` : '';
         })()}${esc(i.symbol)}${i.isin ? ' · ' + esc(i.isin) : ''}</span>${shortMode() ? mInd(r) : ''}</td>
+        ${dayMode() ? dayCell(r) : ''}
         ${analystMode() ? anCells(r) : ''}
         ${qualityMode() ? qCells(r) : ''}
         ${vmMode() ? vmCells(r) + gcCell(i, r) + vmEffCells(r) : ''}
@@ -4980,7 +5005,8 @@ function bind() {
   if (fm) {
     fm.value = state.view.funnel || 'short';
     // all'avvio con la sezione «Netto più probabile» già scelta: ordinamento per il periodo salvato
-    if (vmMode()) state.view.sort = { key: 'vmScore', dir: -1 };
+    if (dayMode()) state.view.sort = { key: 'hD', dir: -1 };
+    else if (vmMode()) state.view.sort = { key: 'vmScore', dir: -1 };
     else if (analystMode()) state.view.sort = { key: 'anUp', dir: -1 };
     else if (solidMode()) state.view.sort = { key: 'tScore', dir: -1 };
     else if (qualityMode()) state.view.sort = { key: 'qScore', dir: -1 };
@@ -4989,7 +5015,7 @@ function bind() {
       state.view.funnel = e.target.value;
       state.view.limit = PAGE;
       if (shortMode()) {
-        state.view.sort = vmMode() ? { key: 'vmScore', dir: -1 } : analystMode() ? { key: 'anUp', dir: -1 } : solidMode() ? { key: 'tScore', dir: -1 } : qualityMode() ? { key: 'qScore', dir: -1 } : { key: 'np' + state.view.np, dir: -1 };
+        state.view.sort = dayMode() ? { key: 'hD', dir: -1 } : vmMode() ? { key: 'vmScore', dir: -1 } : analystMode() ? { key: 'anUp', dir: -1 } : solidMode() ? { key: 'tScore', dir: -1 } : qualityMode() ? { key: 'qScore', dir: -1 } : { key: 'np' + state.view.np, dir: -1 };
         if (window.matchMedia?.('(max-width: 700px)').matches) setMview('short');
       } else if (mgMode()) state.view.sort = { key: 'maxGrowth', dir: -1 };
       else if (npViewSort(state.view.sort.key) || state.view.sort.key === 'maxGrowth') state.view.sort = { key: 'projOpt', dir: -1 };

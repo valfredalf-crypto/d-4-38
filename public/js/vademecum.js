@@ -18,6 +18,7 @@ export const VM_SECTIONS = {
   vmBuyEtf: { type: 'etf', side: 'buy', label: 'ETF da comprare' },
   vmSellEtf: { type: 'etf', side: 'sell', label: 'ETF da vendere' },
   vmBuyShort: { type: 'short', side: 'short', label: 'Breve orizzonte: azioni ed ETF a leva da comprare' },
+  vmBest: { type: 'stock', side: 'best', label: 'Azioni migliori: breve e lungo termine' },
 };
 // Soglie del vademecum
 export const VM = { pGain: 0.55, y3: 0.1, y5: 0.2, pm6Good: 0.05, analysts: 3, mcap: 1e9, price: 0.5, aum: 5e8, aumGlobal: 1e9, aumTiny: 1e8, ter: 0.003, terGlobal: 0.0025, top10: 0.35, sellP: 0.5, sell6a: -0.05, sell6b: -0.1 };
@@ -192,4 +193,36 @@ export function vmShort(v) {
   const include = !v.penny && ge(v.d90, VM_SHORT.d90) && gt(v.d30, 0) && ge(v.p90, VM_SHORT.p);
   const tie = fin(v.d90) ? Math.max(0, Math.min(0.999, v.d90)) : 0;
   return { side: 'short', include, passed, total: checks.length, pct: passed / checks.length, score: (passed / checks.length) * 100 + tie, checks };
+}
+
+// ---- Azioni migliori a breve e a lungo termine (sezione chiesta dall'utente il 2/12/2026): le azioni che conviene di più
+// comprare perché il guadagno netto atteso è positivo sul breve (30 e 90 giorni) e alto sul lungo (1, 3 e 5 anni), con aderenza
+// elevata ai controlli del vademecum, del breve e del lungo periodo insieme. Nessuna regola sulla crescita recente del prezzo:
+// quella resta nella sezione «Azioni da comprare». Servono gli stessi valori del breve orizzonte (d7, d30, d90, p30, p90, low90).
+export const VM_BEST = { pct: 0.7, p: 0.55 }; // aderenza minima; probabilità di guadagno a 90 giorni
+const BEST_TAGS = { ...SHORT_TAGS, ...BUY_TAGS };
+
+/** Controlli della sezione: quelli del breve periodo e quelli del lungo, senza doppioni. */
+export function bestChecks(v) {
+  const long = buyChecks(v);
+  const have = new Set(long.map((c) => c.key));
+  return [...shortChecks(v).filter((c) => !have.has(c.key)), ...long];
+}
+
+/**
+ * Entra un’azione (senza leva, non a centesimi) con: netto più probabile positivo a 30 e a 90 giorni e probabilità di guadagno a
+ * 90 giorni di almeno il 55%; prezzo più probabile a 6 mesi sopra il prezzo attuale, probabilità di guadagno a 1 anno di almeno
+ * il 55%, netto più probabile positivo a 1 anno, oltre il 10% a 3 anni e oltre il 20% a 5 anni; aderenza di almeno il 70%.
+ * Punteggio = percentuale di controlli superati; a parità decide il guadagno netto efficiente a 5 anni.
+ */
+export function vmBest(v) {
+  if (!v || v.type !== 'stock') return null;
+  const checks = bestChecks(v).map((c) => ({ ...c, tag: BEST_TAGS[c.key] }));
+  const passed = checks.filter((c) => c.ok).length;
+  const pct = passed / checks.length;
+  const shortOk = gt(v.d30, 0) && gt(v.d90, 0) && ge(v.p90, VM_BEST.p);
+  const longOk = gt(v.pm6Now, 0) && ge(v.pGain, VM.pGain) && gt(v.y1, 0) && gt(v.y3, VM.y3) && gt(v.y5, VM.y5);
+  const include = !v.leveraged && !v.penny && shortOk && longOk && pct >= VM_BEST.pct;
+  const tie = fin(v.eff) ? Math.max(0, Math.min(0.999, v.eff)) : 0;
+  return { side: 'best', include, passed, total: checks.length, pct, score: pct * 100 + tie, checks };
 }

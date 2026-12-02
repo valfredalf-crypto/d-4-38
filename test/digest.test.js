@@ -7,7 +7,7 @@ const it = (symbol, gain, include = true, score = 90) => ({ symbol, isin: 'XX' +
 test('riepilogo: cinque sezioni, primi 5 ciascuna', () => {
   assert.equal(DIGEST_N, 5);
   assert.equal(DIGEST_MS, 15 * 60e3);
-  assert.deepEqual(DIGEST_SECTIONS.map((s) => s.key), ['vmBuyStock', 'vmBuyEtf', 'vmSellStock', 'vmSellEtf', 'vmBuyShort', 'vmSellShort', 'solidStock', 'solidEtf', 'solidSell']);
+  assert.deepEqual(DIGEST_SECTIONS.map((s) => s.key), ['vmBuyStock', 'vmBuyEtf', 'vmSellStock', 'vmSellEtf', 'vmBuyShort', 'vmSellShort', 'vmBest', 'solidStock', 'solidEtf', 'solidSell']);
 });
 
 test('riepilogo di «Solidi e in crescita»: azioni, ETF e da vendere, mostrati nella sezione', () => {

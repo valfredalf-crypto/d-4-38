@@ -8,7 +8,7 @@ const STOCK = { type: 'stock', hW: 0.02, hW2: 0.03, hM: 0.12, hM3: 0.3, hY: 0.4,
 const ETF = { type: 'etf', leveraged: false, penny: false, pm6Now: 0.06, pGain: 0.68, y1: 0.05, y3: 0.16, y5: 0.28, eff: 0.3, riskAdj: 0.11, asym: 0.62, acc: true, aum: 22e9, ter: 0.0007, top10: 0.21, holdings: true, global: false, sellMedian: 0.004, sellP: 0.55 };
 
 test('vademecum: quattro sezioni, azioni ed ETF, acquisto e vendita', () => {
-  assert.deepEqual(Object.keys(VM_SECTIONS), ['vmBuyStock', 'vmSellStock', 'vmBuyEtf', 'vmSellEtf', 'vmBuyShort']);
+  assert.deepEqual(Object.keys(VM_SECTIONS), ['vmBuyStock', 'vmSellStock', 'vmBuyEtf', 'vmSellEtf', 'vmBuyShort', 'vmBest']);
   assert.deepEqual(VM_SECTIONS.vmBuyStock, { type: 'stock', side: 'buy', label: 'Azioni da comprare' });
   assert.deepEqual(VM_SECTIONS.vmSellEtf, { type: 'etf', side: 'sell', label: 'ETF da vendere' });
   assert.equal(vmBuy(null), null);

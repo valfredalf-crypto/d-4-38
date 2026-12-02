@@ -13,6 +13,7 @@ export const DIGEST_SECTIONS = [
   { key: 'vmSellEtf', label: 'ETF da vendere', side: 'sell', gainLabel: 'a 5 anni' },
   { key: 'vmBuyShort', label: 'Breve orizzonte: da comprare', side: 'buy', gainLabel: 'a 90 giorni' },
   { key: 'vmSellShort', label: 'Breve orizzonte: da vendere', side: 'sell', gainLabel: 'a 90 giorni', showIn: 'vmBuyShort' },
+  { key: 'vmBest', label: 'Azioni migliori: breve e lungo termine', side: 'buy', gainLabel: 'a 5 anni', head: 'Primi 5 che conviene di più comprare: guadagno netto positivo a breve e alto a 1, 3 e 5 anni, aderenza più alta' },
   // Sezione «Solidi e in crescita»: i primi 5 tra le azioni e tra gli ETF della sezione (netto più probabile a 5 anni più alto)
   // e, da vendere, chi tra gli strumenti della sezione o appena usciti ha ora un calo previsto a 7 e a 30 giorni
   { key: 'solidStock', label: 'Solidi e in crescita: azioni da comprare', side: 'buy', gainLabel: 'a 5 anni', showIn: 'solid', head: 'Primi 5 su cui conviene investire tra le azioni della sezione: netto più probabile a 5 anni più alto' },

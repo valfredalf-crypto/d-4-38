@@ -17,7 +17,7 @@ import { DEFAULT_OUTLOOK } from './outlook.js';
 import { qualityScore } from './quality.js';
 import { WATCH_KEY, FAV_FOLDER, parseWatch, addWatch, removeWatch, cardFileName, cardDocument } from './watch.js';
 import { buildPdf } from './pdf.js';
-import { VM_SECTIONS, vmBuy, vmSell, vmShort, vmFill } from './vademecum.js';
+import { VM_SECTIONS, vmBuy, vmSell, vmShort, vmFill, vmBest, VM_BEST } from './vademecum.js';
 import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
 import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
@@ -1248,6 +1248,7 @@ function vmStats(inst) {
   let buy;
   let sell;
   let short;
+  let best;
   return {
     get buy() { return buy === undefined ? (buy = vmBuy(v)) : buy; },
     get sell() { return sell === undefined ? (sell = vmSell(v)) : sell; },
@@ -1258,6 +1259,15 @@ function vmStats(inst) {
       const d90 = npCached(inst, 90);
       const cap = state.settings.mc.amount || 10000;
       return (short = vmShort({ ...v, d7: d7?.median ?? null, d30: d30?.median ?? null, d90: d90?.median ?? null, p30: d30?.p ?? null, p90: d90?.p ?? null, low90: d90?.p10Eur != null ? d90.p10Eur / cap : null }));
+    },
+    // azioni migliori a breve e a lungo termine: stessi valori del breve orizzonte, calcolati solo se servono
+    get best() {
+      if (best !== undefined) return best;
+      const d7 = npCached(inst, 7);
+      const d30 = npCached(inst, 30);
+      const d90 = npCached(inst, 90);
+      const cap = state.settings.mc.amount || 10000;
+      return (best = vmBest({ ...v, d7: d7?.median ?? null, d30: d30?.median ?? null, d90: d90?.median ?? null, p30: d30?.p ?? null, p90: d90?.p ?? null, low90: d90?.p10Eur != null ? d90.p10Eur / cap : null }));
     },
   };
 }
@@ -1301,7 +1311,9 @@ function vmHeads() {
   const th = document.createElement('th');
   th.className = 'num q-col' + (on ? ' sorted' : '');
   th.dataset.sort = 'vmScore';
-  th.title = m.side === 'short'
+  th.title = m.side === 'best'
+    ? 'Aderenza ai controlli del vademecum, del breve e del lungo periodo insieme: percentuale dei controlli superati (netto più probabile a 7, 30 e 90 giorni, probabilità di guadagno, caso sfavorevole a 90 giorni, direzione a 6 mesi, netto a 1, 3 e 5 anni, guadagno netto efficiente e corretto per il rischio, asimmetria, utili, analisti, capitalizzazione). Sotto: controlli superati sul totale e quelli mancanti. Stima del modello, non una raccomandazione. Tocca per ordinare.'
+    : m.side === 'short'
     ? 'Aderenza al vademecum sul breve orizzonte: percentuale dei controlli superati (netto più probabile a 7, 30 e 90 giorni, probabilità di guadagno, direzione a 6 mesi, tenuta a 1 anno, perdita nel caso sfavorevole a 90 giorni e qualità dello strumento). Sotto: controlli superati sul totale e quelli mancanti. Stima del modello, non una raccomandazione. Tocca per ordinare.'
     : m.side === 'buy'
     ? 'Aderenza al vademecum: percentuale dei controlli superati (direzione a 6 mesi, probabilità di guadagno, netto più probabile a 1, 3 e 5 anni, guadagno netto efficiente, corretto per il rischio, asimmetria e qualità dello strumento). Sotto: controlli superati sul totale e quelli mancanti. Stima del modello, non una raccomandazione. Tocca per ordinare.'
@@ -2268,7 +2280,9 @@ function render() {
       const m = vmMode();
       const n = all.length.toLocaleString('it-IT');
       const when = dataWhen() ? ` · dati aggiornati al ${dataWhen()}, la sezione si ricalcola a ogni aggiornamento` : '';
-      sn.innerHTML = m.side === 'short'
+      sn.innerHTML = m.side === 'best'
+        ? `<b>${m.label}: ${n} azioni</b> che conviene di più comprare secondo il modello, perché il guadagno netto atteso è positivo sul breve e alto sul lungo: netto più probabile positivo a 30 e a 90 giorni, probabilità di guadagno a 90 giorni di almeno il 55% · prezzo più probabile a 6 mesi sopra il prezzo attuale, probabilità di guadagno a 1 anno di almeno il 55%, netto più probabile positivo a 1 anno, oltre il 10% a 3 anni e oltre il 20% a 5 anni · <b>aderenza</b> di almeno il ${Math.round(VM_BEST.pct * 100)}% ai controlli del breve e del lungo periodo · ordinate per aderenza, a parità per guadagno netto efficiente a 5 anni · niente leva né titoli a centesimi${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
+        : m.side === 'short'
         ? `<b>${m.label}: ${n} strumenti</b> con il rialzo atteso più alto nel breve periodo: netto più probabile a 90 giorni di almeno il 5%, positivo a 30 giorni, probabilità di guadagno a 90 giorni di almeno il 55% · ordinati per <b>aderenza</b> ai controlli del vademecum letti sul breve (7, 30 e 90 giorni, direzione a 6 mesi, tenuta a 1 anno, perdita nel caso sfavorevole, qualità), a parità per netto a 90 giorni · <b>⚠ rischio alto</b>: le previsioni sotto l’anno sono le meno verificate; gli ETF a leva amplificano guadagni e perdite e perdono valore se tenuti a lungo${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
         : m.side === 'buy'
         ? `<b>${m.label}: ${n} ${m.type === 'stock' ? 'azioni' : 'ETF'}</b> che superano i controlli di base del vademecum: ${m.type === 'stock' ? '<b>prezzo fortemente in crescita adesso</b> (in rialzo a 1 settimana e 14 giorni, almeno +10% a 1 mese e +25% a 3 mesi, in rialzo a 1 anno, tendenza a 30 giorni positiva), ' : ''}prezzo più probabile a 6 mesi sopra il prezzo attuale, probabilità di guadagno a 1 anno di almeno il 55%, netto più probabile positivo a 1, 3 e 5 anni${m.type === 'stock' ? ' · se le azioni in crescita forte sono meno di 5, l’elenco si completa con le migliori per aderenza tra quelle in <b>crescita moderata</b> (in rialzo a 1 settimana, 1 mese, 3 mesi e 1 anno, stessi altri controlli), mostrate dopo' : ''} · ordinati per <b>aderenza</b>: percentuale di tutti i controlli superati (rischio e qualità compresi), a parità per guadagno netto efficiente · sotto la percentuale i controlli che mancano${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
@@ -4488,7 +4502,8 @@ function vmTrackedNow(prev) {
     const i = bySym.get(symbol);
     const c = i ? vmCached(i) : null;
     if (!c) continue;
-    const side = VM_SECTIONS[prev.tracked[symbol].key]?.side === 'short' ? 'short' : 'buy';
+    const sd = VM_SECTIONS[prev.tracked[symbol].key]?.side;
+    const side = sd === 'short' || sd === 'best' ? sd : 'buy';
     const sell = c.sell;
     const f6 = npCached(i, PM6_DAYS)?.pxF;
     const pm6 = f6 != null && state.quotes[symbol]?.priceEur > 0 ? f6 - 1 : null;
@@ -4576,6 +4591,10 @@ async function digestScan() {
         const added = vmAdded(i, c.buy); // completa l'elenco delle azioni da comprare: dopo quelle in crescita forte
         lists[i.type === 'stock' ? 'vmBuyStock' : 'vmBuyEtf'].push({ ...row(lt, c.buy), include: !!c.buy?.include || added, later: added, more: added ? `crescita moderata${grow ? ` · ${grow}` : ''}` : grow });
         lists[i.type === 'stock' ? 'vmSellStock' : 'vmSellEtf'].push(row(lt, c.sell));
+      }
+      if (i.type === 'stock' && !i.leveraged) {
+        const s90 = npCached(i, 90)?.median;
+        lists.vmBest.push({ ...row(lt, c.best), more: Number.isFinite(s90) ? `a 90 giorni ${pct(s90, true, 1)}` : '' });
       }
       if (i.type === 'stock' || i.leveraged) {
         const d90 = npCached(i, 90);

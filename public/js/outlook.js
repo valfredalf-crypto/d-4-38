@@ -54,8 +54,12 @@ export const DEFAULT_OUTLOOK = { ...BASE_OUTLOOK, ...(dragChanged && !APPLY_VOL_
 const WEEK = 7 * 86400;
 
 export function weekKey(ts) {
-  // Le chiusure settimanali di borse diverse possono avere timestamp leggermente diversi.
-  return Math.floor((ts + 3 * 86400) / WEEK);
+  // Le barre settimanali di fonti diverse portano date diverse per la stessa settimana: Yahoo per le borse europee domenica
+  // sera UTC (mezzanotte di lunedì a Berlino), per Tokyo domenica pomeriggio, per New York lunedì mattina; LS Exchange lunedì
+  // 00:00 UTC, e l'ultima barra la data dell'ultimo prezzo. Il cambio di settimana cade quindi a sabato 00:00 UTC, a borse
+  // chiuse. (Con il cambio a lunedì 00:00 UTC le barre europee di Yahoo finivano nella settimana prima: il beta di uno
+  // strumento con prezzi di LS Exchange o quotato negli Stati Uniti veniva calcolato su settimane sfasate di una.)
+  return Math.floor((ts + 5 * 86400) / WEEK);
 }
 
 /** Beta settimanale rispetto al benchmark (MSCI World in EUR), con aggiustamento di Blume verso 1. */

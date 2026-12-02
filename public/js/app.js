@@ -344,6 +344,8 @@ async function checkLiveData(force = false) {
       if (nr?.sim && nr.sim.netP10 == null && Number.isFinite(prev?.sim?.netP10)) nr = { ...nr, sim: { ...nr.sim, netP10: prev.sim.netP10 } };
       // lo stesso per gli scenari letti a 1 e 3 anni
       if (nr?.sim && nr.sim.mid == null && prev?.sim?.mid) nr = { ...nr, sim: { ...nr.sim, mid: prev.sim.mid } };
+      // e per la volatilità realizzata a 1 e 3 anni (cambia poco da un'ora all'altra)
+      for (const f of ['vol1y', 'vol3y']) if (nr?.sim && nr.sim[f] == null && Number.isFinite(prev?.sim?.[f])) nr = { ...nr, sim: { ...nr.sim, [f]: prev.sim[f] } };
       state.results[k] = nr;
       state.priced[k] = live.quotes?.[k]?.priceEur;
     }
@@ -985,6 +987,54 @@ function npShown(inst, d) {
     m.v.set(k, y ? { ...y, penny: true } : null);
   }
   return m.v.get(k);
+}
+// Probabilità di un guadagno netto alto rapportata alla volatilità realizzata dello stesso periodo (indicatori chiesti dall'utente
+// il 2/12/2026): P(netto ≥ +25%) a 1 anno ÷ volatilità dell'ultimo anno; P(netto ≥ +25%) e P(netto ≥ +50%) a 3 anni ÷ volatilità
+// degli ultimi 3 anni. Più alto è meglio: più probabilità di un guadagno alto per ogni punto di volatilità.
+// [chiave, giorni, soglia del netto, campo della volatilità, periodo, etichetta breve]
+const PV_COLS = [
+  ['pv365x25', 365, 0.25, 'vol1y', '1 anno', '1a'],
+  ['pv1095x25', 1095, 0.25, 'vol3y', '3 anni', '3a'],
+  ['pv1095x50', 1095, 0.5, 'vol3y', '3 anni', '3a'],
+];
+function pvOf(inst, [, days, thr, volKey]) {
+  const r = state.results[inst.symbol];
+  const v = r && !r.error ? r.sim?.[volKey] : null;
+  const vol = Number.isFinite(v) && v > 0 ? v : null;
+  const d = distCached(inst, days);
+  const p = d ? probNetAtLeast(d, thr) : null;
+  return { p: Number.isFinite(p) ? p : null, vol, ratio: Number.isFinite(p) && vol ? p / vol : null };
+}
+const pvTitle = ([, , thr, , period]) => `Probabilità di un guadagno netto di almeno +${Math.round(thr * 100)}% a ${period} (dopo costi e imposte, dalla distribuzione delle previsioni) divisa per la volatilità annua realizzata ${period === '1 anno' ? 'nell’ultimo anno' : 'negli ultimi 3 anni'} (deviazione standard dei rendimenti settimanali, annualizzata). Più alto è meglio: più probabilità di un guadagno alto per ogni punto di volatilità. Esempio: probabilità 40% e volatilità 25% danno 1,60. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+const pvLabel = ([, , thr, , period, s]) => [`P(netto ≥ +${Math.round(thr * 100)}%) ${period} ÷ volatilità`, `P≥${Math.round(thr * 100)}% ${s} ÷ vol`];
+function pvCell(inst, col, extra = '') {
+  const x = pvOf(inst, col);
+  if (x.ratio == null) return `<td class="num pv-col${extra} muted" title="${x.vol == null ? `Volatilità non disponibile: lo storico non copre ${col[4] === '1 anno' ? 'l’ultimo anno' : 'gli ultimi 3 anni'} (o i dati con questo indicatore non sono ancora arrivati)` : 'Previsione non disponibile per questo periodo'}">–</td>`;
+  return `<td class="num pv-col${extra}" title="Probabilità ${pct(x.p, false, 1)} ÷ volatilità ${pct(x.vol, false, 1)}"><b class="big">${nf2.format(x.ratio)}</b><span class="eur">P ${pct(x.p, false, 0)} · vol ${pct(x.vol, false, 0)}</span></td>`;
+}
+function pvHeads() {
+  return PV_COLS.map((col) => {
+    const th = document.createElement('th');
+    const on = state.view.sort.key === col[0];
+    const [l, s] = pvLabel(col);
+    th.className = 'num pv-col' + (on ? ' sorted' : '');
+    th.dataset.sort = col[0];
+    th.title = pvTitle(col);
+    th.innerHTML = `<span class="l">${l}</span><span class="s">${s}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    return th;
+  });
+}
+// Su telefono le sezioni mostrano le colonne aggiunte dall'app (dalla 3 all'ultima aggiunta) e nascondono le altre: quante sono
+// cambia da sezione a sezione, quindi la regola si scrive a ogni ridisegno invece di un numero fisso nel foglio di stile.
+function npColsStyle(last) {
+  let st = document.getElementById('np-cols');
+  if (!st) {
+    st = document.createElement('style');
+    st.id = 'np-cols';
+    document.head.appendChild(st);
+  }
+  const css = `@media (max-width: 640px) { body.np-mode #table th:nth-child(n+3):nth-child(-n+${last}), body.np-mode #table td:nth-child(n+3):nth-child(-n+${last}) { display: table-cell !important; } body.np-mode #table th:nth-child(n+${last + 1}), body.np-mode #table td:nth-child(n+${last + 1}) { display: none !important; } }`;
+  if (st.textContent !== css) st.textContent = css;
 }
 function distCached(inst, d) {
   return npShown(inst, d)?.dist ?? null;
@@ -1881,6 +1931,8 @@ function rowValuesCalc(i) {
     tSl: q?.perf?.sl ?? null,
     tWm: q?.perf?.wm ?? null,
     meanRev: sim?.meanRev ?? null,  // (avg6m − avg1y) / prezzo: momentum recente vs media annuale
+    vol1y: sim?.vol1y ?? null, // volatilità annua realizzata nell'ultimo anno e negli ultimi 3 anni
+    vol3y: sim?.vol3y ?? null,
     zW: r?.zs?.zW ?? null,  // z-score settimanale
     zM: r?.zs?.zM ?? null,  // z-score mensile (~4 settimane)
     zQ: r?.zs?.zQ ?? null,  // z-score trimestrale (~13 settimane)
@@ -1900,6 +1952,8 @@ function rowValuesCalc(i) {
   // filtri «netto più probabile» in euro: valgono in ogni classifica; il valore si calcola solo se un filtro lo chiede
   for (const [d] of NP_FILTER_PERIODS) Object.defineProperty(v, npFilterKey(d), { enumerable: false, configurable: true, get: () => npCached(i, d)?.medianEur ?? null });
   for (const [d] of P_GAIN_PERIODS) Object.defineProperty(v, pGainKey(d), { enumerable: false, configurable: true, get: () => npShown(i, d)?.p ?? null });
+  // probabilità di un guadagno netto alto ÷ volatilità realizzata: calcolata solo se serve (ordinamento)
+  for (const col of PV_COLS) Object.defineProperty(v, col[0], { enumerable: false, configurable: true, get: () => pvOf(i, col).ratio });
   for (const [d] of P_GAIN_PERIODS) Object.defineProperty(v, p90Key(d), { enumerable: false, configurable: true, get: () => npShown(i, d)?.p10Eur ?? null });
   // prezzo più probabile al periodo scelto nella barra (1 gg … 5 anni) e differenza dal prezzo attuale
   Object.defineProperty(v, 'pxDiff', { enumerable: false, configurable: true, get: () => { const f = npShown(i, state.view.np)?.pxF; return f != null ? f - 1 : null; } });
@@ -2034,7 +2088,7 @@ function render() {
   }
   document.body.classList.toggle('np-mode', shortMode());
   // intestazioni delle 9 colonne dei periodi, subito dopo «Strumento»
-  $$('#table thead th.np-col, #table thead th.px-col, #table thead th.rg-col, #table thead th.mg-col, #table thead th.sim-col, #table thead th.sa-col, #table thead th.simp-col, #table thead th.pd-col, #table thead th.rk-col, #table thead th.q-col, #table thead th.an-col, #table thead th.trend-col, #table thead th.hist-col').forEach((th) => th.remove());
+  $$('#table thead th.np-col, #table thead th.px-col, #table thead th.rg-col, #table thead th.mg-col, #table thead th.sim-col, #table thead th.sa-col, #table thead th.simp-col, #table thead th.pd-col, #table thead th.rk-col, #table thead th.q-col, #table thead th.an-col, #table thead th.trend-col, #table thead th.hist-col, #table thead th.pv-col:not(.pv-static)').forEach((th) => th.remove());
   document.body.classList.toggle('solid-mode', solidMode());
   if (shortMode()) {
     const nameTh = $('#table thead th[data-sort="name"]');
@@ -2094,6 +2148,8 @@ function render() {
       thMr.innerHTML = `<span class="l">Momentum 6m/1y</span><span class="s">Mom. 6m/1y</span>${onMr ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
       after.after(thMr);
       after = thMr;
+      // probabilità di un guadagno netto alto ÷ volatilità realizzata (1 anno e 3 anni)
+      for (const th of pvHeads()) { after.after(th); after = th; }
     }
     // storico: variazioni di oggi, 1 settimana, 14 giorni, 1 mese, 1 anno
     for (const [k, l, tip] of HIST_COLS) {
@@ -2105,6 +2161,7 @@ function render() {
       after.after(th);
       after = th;
     }
+    npColsStyle([...after.parentNode.children].indexOf(after) + 1);
   }
   // «Netto più probabile»: all'apertura i dati statici (di ore fa) vengono sostituiti dopo pochi secondi da quelli live e la
   // classifica cambiava a vista d'occhio. Si mostra solo con i dati aggiornati (al massimo 25 s di attesa).
@@ -2200,6 +2257,7 @@ function render() {
         ${shortMode() && !analystMode() ? anCells(r) : ''}
         ${solidMode() ? (r.tScore == null ? '<td class="num trend-col muted" title="Crescita a 30 giorni non ancora disponibile per questo strumento">–</td>' : `<td class="num trend-col ${cls(r.tScore)}" title="Ultimi 30 giorni, per seduta: pendenza della curva del rendimento ${pct(r.tSl, true, 2)} · media ponderata degli incrementi (più peso alle sedute recenti) ${pct(r.tWm, true, 2)}"><b class="big">${pct(r.tScore, true, 2)}</b><span class="eur">pend. ${pct(r.tSl, true, 2)} · media ${pct(r.tWm, true, 2)}</span></td>`) : ''}
         ${shortMode() ? (r.meanRev == null ? '<td class="num trend-col muted" title="Dato non disponibile (storico < 1 anno)">–</td>' : `<td class="num trend-col ${cls(r.meanRev)}" title="Momentum: prezzo medio 6m ${pct(r.meanRev, true, 2)} rispetto alla media annua diviso il prezzo attuale"><b class="big">${pct(r.meanRev, true, 2)}</b></td>`) : ''}
+        ${shortMode() ? PV_COLS.map((col) => pvCell(i, col)).join('') : ''}
         ${shortMode() ? HIST_COLS.map(([k]) => `<td class="num hist-col ${cls(r[k])}">${pct(r[k], true, 2)}</td>`).join('') : ''}
         ${mgMode() ? (() => {
           const rr = state.results[i.symbol];
@@ -2252,6 +2310,7 @@ function render() {
         <td class="num">${pct(r.prob50, false, 0)}</td>
         <td class="num ${cls(r.sharpe)}">${r.sharpe == null ? '–' : nf2.format(r.sharpe)}</td>
         <td class="num ${cls(r.sortino)}">${r.sortino == null ? '–' : nf2.format(r.sortino)}</td>
+        ${shortMode() ? PV_COLS.map(() => '<td class="pv-static"></td>').join('') : PV_COLS.map((col) => pvCell(i, col, ' pv-static')).join('')}
       </tr>`;
     })
     .join('');
@@ -4840,7 +4899,7 @@ function bind() {
       if (s.key === key) s.dir = -s.dir;
       else {
         s.key = key;
-        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
+        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', 'meanRev', ...PV_COLS.map((c) => c[0]), SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
       }
       render();
     }

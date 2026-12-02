@@ -89,10 +89,28 @@ export function tableResult(r) {
       ...(s.taxRate != null && s.taxRate !== 26 ? { taxRate: r4(s.taxRate) } : {}),
       ...(Number.isFinite(s.cagrHist) ? { cagrHist: r4(s.cagrHist), cagrYears: s.cagrYears, ...(Number.isFinite(s.cagr10) ? { cagr10: r4(s.cagr10) } : {}) } : {}),
       meanRev: s.meanRev != null ? r4(s.meanRev) : null,
+      ...(Number.isFinite(s.vol1y) ? { vol1y: r4(s.vol1y) } : {}),
+      ...(Number.isFinite(s.vol3y) ? { vol3y: r4(s.vol3y) } : {}),
       probAtLeast: s.probAtLeast ? s.probAtLeast.map(r4) : null,
       ...(s.mid && Object.keys(s.mid).length ? { mid: Object.fromEntries(Object.entries(s.mid).map(([y, x]) => [y, { m: r4(x.netMedian ?? x.m), q: r4(x.netP25 ?? x.q), l: r4(x.probLoss ?? x.l), e: r4(x.expLoss ?? x.e), s5: r4(x.es5 ?? x.s5) }])) } : {}),
     },
   };
+}
+
+/**
+ * Volatilità annua realizzata nelle ultime `weeks` settimane: deviazione standard dei rendimenti settimanali × √52.
+ * null se lo storico copre meno dell'80% del periodo (un anno di volatilità non si misura su pochi mesi).
+ */
+export function realizedVol(prices, weeks) {
+  const need = Math.ceil(weeks * 0.8);
+  if (!prices || prices.length < need + 1) return null;
+  const win = prices.slice(-(weeks + 1));
+  const rets = [];
+  for (let i = 1; i < win.length; i++) if (win[i - 1] > 0 && win[i] > 0) rets.push(Math.log(win[i] / win[i - 1]));
+  if (rets.length < need) return null;
+  const mean = rets.reduce((a, x) => a + x, 0) / rets.length;
+  const vol = Math.sqrt(rets.reduce((a, x) => a + (x - mean) ** 2, 0) / (rets.length - 1)) * Math.sqrt(WEEKS_PER_YEAR);
+  return vol > 0 ? vol : null;
 }
 
 export function meanReversionIndicator(prices) {
@@ -548,6 +566,9 @@ export function analyze({ instrument, history, benchmark, cryptoBenchmark, funda
     sim.stampDuty = stampDuty;
     sim.divYield = cleanDividend(fundamentals?.dividendYield); // per la verifica del dividendo non sostenuto
     sim.meanRev = meanReversionIndicator(prices);
+    // volatilità realizzata nell'ultimo anno e negli ultimi 3 anni (dati reali): denominatore degli indicatori probabilità ÷ volatilità
+    sim.vol1y = realizedVol(prices, 52);
+    sim.vol3y = realizedVol(prices, 156);
     // Indicatori "storici" mostrati: solo sui dati reali
     const lookback = Math.round(o.lookbackYears * WEEKS_PER_YEAR) + 1;
     sim.historicalMdd = historicalMaxDrawdown(prices.slice(-lookback));

@@ -2,11 +2,11 @@
 "meta": {
 "description": "ISIN importati dai file \"rendimento-vault-backup-csv-v1\" (azioni parti 1,3,4,6,7,12,15 di 20; ETF parti 1,3,4,6,7,9,12,15 di 17). Le obbligazioni singole non sono supportate.",
 "createdAt": "2026-10-23",
-"updatedAt": "2026-11-29",
+"updatedAt": "2026-12-02",
 "radarImport": "+50 ISIN dal dataset radar-classifica-2026-11-22 (ETF/ETP, 2978 ISIN totali)",
 "catalogImport": "+2035 ISIN dal catalogo \"Trade Republic - Catalogo completo DEFINITIVO\" (sezione ETF/ETC, 2959 ISIN)",
 "universeImport": "+7229 ISIN dal file ufficiale Trade Republic Instrument_Universe_IT_en.pdf del 22/11/2026 (7227 azioni, 2 ETF/ETP; 14542 ISIN nel file)",
-"universeUpdate": "+25 ISIN dal file ufficiale Trade Republic Instrument_Universe_IT_en.pdf del 28/11/2026 (21 azioni, 4 ETF/ETP; 14543 ISIN nel file)"
+"universeUpdate": "+1 ISIN dal file ufficiale Trade Republic Instrument_Universe_IT_en.pdf del 02/12/2026 (1 azioni, 0 ETF/ETP; 14533 ISIN nel file)"
 },
 "instruments": [
 {
@@ -76576,6 +76576,11 @@
 "isin": "IE00BGYWSZ44",
 "name": "Vanguard USD Corporate 1-3 Year Bond UCITS ETF (GBP Hedged",
 "type": "etf"
+},
+{
+"isin": "MHY2001C1012",
+"name": "Costamare Bulkers Holdings Ltd Registered Shares",
+"type": "stock"
 }
 ]
 }

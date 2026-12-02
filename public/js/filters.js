@@ -72,6 +72,10 @@ export const NEW_IND = [
   ['bol730', 'Guadagno bilanciato ÷ perdita max a 2 anni', [0, 0.25, 0.5, 1], false],
   ['bol1095', 'Guadagno bilanciato ÷ perdita max a 3 anni', [0, 0.5, 1, 1.5], false],
   ['balancedOverLoss', 'Guadagno bilanciato ÷ perdita max a 5 anni', [0, 0.5, 1, 1.5], false],
+  // più basso è meglio: pulsanti «minore di» (quinto elemento)
+  ['ddg365', 'Drawdown mediano ÷ guadagno mediano a 1 anno', [2, 5, 10], false, true],
+  ['ddg1095', 'Drawdown mediano ÷ guadagno mediano a 3 anni', [1, 2, 3], false, true],
+  ['ratioMedian', 'Drawdown mediano ÷ guadagno mediano a 5 anni', [0.5, 1, 2], false, true],
 ];
 
 export const INDICATORS = [
@@ -146,7 +150,9 @@ export const INDICATORS = [
   { key: 'meanOverLoss', label: 'Rapporto guadagno medio / perdita max', pct: false },
   { key: 'net019OverLoss', label: 'Rapporto Netto 019 / perdita max 5a', pct: false },
   { key: 'finalLoss', label: 'Perdita finale 5a (caso sfavorevole)', pct: true },
-  { key: 'ratioMedian', label: 'Rapporto drawdown mediano/guadagno', pct: false },
+  { key: 'ddg365', label: 'Rapporto drawdown mediano/guadagno mediano a 1 anno (più basso = meglio)', pct: false },
+  { key: 'ddg1095', label: 'Rapporto drawdown mediano/guadagno mediano a 3 anni (più basso = meglio)', pct: false },
+  { key: 'ratioMedian', label: 'Rapporto drawdown mediano/guadagno mediano a 5 anni (più basso = meglio)', pct: false },
   { key: 'netGain', label: 'Guadagno mediano 5a', pct: true },
   { key: 'netMean', label: 'Guadagno medio 5a', pct: true },
   { key: 'maxLoss', label: 'Perdita massima 5a', pct: true },

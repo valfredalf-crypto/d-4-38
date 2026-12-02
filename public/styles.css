@@ -279,6 +279,8 @@ table.mini .num { white-space: nowrap; }
   body.mview-risk #table th:nth-child(32), body.mview-risk #table td:nth-child(32),
   body.mview-risk #table th:nth-child(11), body.mview-risk #table td:nth-child(11),
   body.mview-risk #table th:nth-child(n+38):nth-child(-n+40), body.mview-risk #table td:nth-child(n+38):nth-child(-n+40) { display: table-cell; } /* 11 e 38–40: guadagno bilanciato ÷ perdita max a 5 anni e a 1, 2 e 3 anni */
+  body.mview-risk #table th:nth-child(27), body.mview-risk #table td:nth-child(27),
+  body.mview-risk #table th:nth-child(n+41):nth-child(-n+42), body.mview-risk #table td:nth-child(n+41):nth-child(-n+42) { display: table-cell; } /* 27 e 41–42: drawdown mediano ÷ guadagno mediano a 5 anni e a 1 e 3 anni */
   body.mview-risk #table th:nth-child(n+3):nth-child(-n+7), body.mview-risk #table td:nth-child(n+3):nth-child(-n+7) { display: none; }
   /* Vista "Probabilità": probabile 75% (10), mediana (22), P(≥+25%) (29), P(≥+50%) (30) */
   body.mview-prob #table th:nth-child(10), body.mview-prob #table td:nth-child(10),

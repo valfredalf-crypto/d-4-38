@@ -350,7 +350,11 @@ async function checkLiveData(force = false) {
         for (const [y, p] of Object.entries(prev.sim.mid)) {
           const c = nr.sim.mid[y];
           if (!c) (mid ||= { ...nr.sim.mid })[y] = p;
-          else if (c.b == null && c.d == null && (p.b != null || p.d != null)) (mid ||= { ...nr.sim.mid })[y] = { ...c, b: p.b, d: p.d };
+          else {
+            let cc = null;
+            for (const f of ['b', 'd', 'dm']) if (c[f] == null && p[f] != null) (cc ||= { ...c })[f] = p[f];
+            if (cc) (mid ||= { ...nr.sim.mid })[y] = cc;
+          }
         }
         if (mid) nr = { ...nr, sim: { ...nr.sim, mid } };
       }
@@ -651,7 +655,7 @@ function updateFiltersUi() {
 // Pulsanti rapidi per gli indicatori di tendenza, prospettive e probabilità ÷ volatilità (elenco in filters.js)
 function newIndFiltersHtml() {
   const num = (x) => String(x).replace('.', ',');
-  return `<div class="npf-title"><b>Tendenza, prospettive, probabilità ÷ volatilità e guadagno bilanciato ÷ perdita massima</b> <span class="muted">tocca una soglia per vedere solo gli strumenti che la superano; tocca ancora per toglierla. Per un intervallo preciso usa minimo e massimo nell’elenco qui sotto</span></div>${NEW_IND.map(([k, l, levels, isPct]) => `<div class="npf-row"><span>${l}</span>${levels.map((x) => `<button type="button" class="ghost" data-npf="${k}" data-min="${x}" aria-pressed="false" title="Mostra solo gli strumenti con ${l} ${isPct ? 'maggiore del' : 'di almeno'} ${num(x)}${isPct ? '%' : ''}. Tocca ancora per togliere il filtro.">${isPct ? '&gt;' : '≥'} ${num(x)}${isPct ? '%' : ''}</button>`).join('')}</div>`).join('')}`;
+  return `<div class="npf-title"><b>Tendenza, prospettive, probabilità ÷ volatilità, guadagno bilanciato ÷ perdita massima, drawdown ÷ guadagno</b> <span class="muted">tocca una soglia per vedere solo gli strumenti che la superano; tocca ancora per toglierla. Per un intervallo preciso usa minimo e massimo nell’elenco qui sotto</span></div>${NEW_IND.map(([k, l, levels, isPct, low]) => `<div class="npf-row"><span>${l}</span>${levels.map((x) => (low ? `<button type="button" class="ghost" data-npf="${k}" data-max="${x}" aria-pressed="false" title="Mostra solo gli strumenti con ${l} minore di ${num(x)} (più basso è meglio). Tocca ancora per togliere il filtro.">&lt; ${num(x)}</button>` : `<button type="button" class="ghost" data-npf="${k}" data-min="${x}" aria-pressed="false" title="Mostra solo gli strumenti con ${l} ${isPct ? 'maggiore del' : 'di almeno'} ${num(x)}${isPct ? '%' : ''}. Tocca ancora per togliere il filtro.">${isPct ? '&gt;' : '≥'} ${num(x)}${isPct ? '%' : ''}</button>`)).join('')}</div>`).join('')}`;
 }
 
 function buildFiltersPanel() {
@@ -1067,6 +1071,39 @@ function bolHeads() {
     th.dataset.sort = col[0];
     th.title = bolTitle(col);
     th.innerHTML = `<span class="l">Guad. bilanciato ÷ perdita max ${col[2]}</span><span class="s">Bilanc./perd. ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    return th;
+  });
+}
+// Drawdown mediano ÷ guadagno netto mediano a 1, 3 e 5 anni, sugli stessi scenari simulati (indicatore chiesto dall'utente il
+// 2/12/2026): a 5 anni è il rapporto già in classifica (ratioMedian); a 1 e 3 anni le stesse grandezze lette a quell'orizzonte.
+// Più basso è meglio: quanta perdita tipica lungo il percorso per ogni unità di guadagno tipico; ∞ se il guadagno è ≤ 0.
+const DDG_COLS = [['ddg365', 1, '1 anno', '1a'], ['ddg1095', 3, '3 anni', '3a'], ['ratioMedian', 5, '5 anni', '5a']];
+function ddgOf(inst, [, y]) {
+  const r = state.results[inst.symbol];
+  const sim = r && !r.error ? r.sim : null;
+  if (!sim) return { dd: null, gain: null, ratio: null };
+  const x = sim.mid?.[y];
+  const dd = y === 5 ? sim.mddMedian : x?.mddMedian ?? x?.dm;
+  const gain = y === 5 ? sim.netGain : x?.netMedian ?? x?.m;
+  if (!Number.isFinite(dd) || !Number.isFinite(gain)) return { dd: null, gain: null, ratio: null };
+  return { dd, gain, ratio: gain > 0 ? dd / gain : Infinity };
+}
+const ddgTitle = ([, , period]) => `Drawdown mediano a ${period} ÷ guadagno netto mediano a ${period}, sugli scenari simulati. Drawdown mediano: calo massimo dal picco al minimo nello scenario tipico (metà degli scenari fa meglio, metà peggio). Guadagno mediano: guadagno netto tipico dopo costi e imposte. Più basso è meglio: sotto 1 il guadagno tipico supera la perdita tipica lungo il percorso; ∞ se il guadagno tipico è zero o negativo. Stima del modello, non una garanzia. Tocca per ordinare dal più basso.`;
+function ddgCell(inst, col, extra = '') {
+  const x = ddgOf(inst, col);
+  if (x.ratio == null) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca la simulazione a ${col[2]} per questo strumento (o i dati con questo indicatore non sono ancora arrivati)">–</td>`;
+  const sub = `<span class="eur">drawdown −${pct(x.dd, false, 1)} · guadagno ${pct(x.gain, true, 1)}</span>`;
+  if (x.ratio === Infinity) return `<td class="num pv-col${extra}"><b class="big neg" title="Guadagno tipico zero o negativo a ${col[2]}">∞</b>${sub}</td>`;
+  return `<td class="num pv-col${extra}"><b class="big ${x.ratio < 1 ? 'pos' : ''}">${x.ratio > 99 ? '&gt;99' : nf2.format(x.ratio)}</b>${sub}</td>`;
+}
+function ddgHeads() {
+  return DDG_COLS.map((col) => {
+    const th = document.createElement('th');
+    const on = state.view.sort.key === col[0];
+    th.className = 'num pv-col' + (on ? ' sorted' : '');
+    th.dataset.sort = col[0];
+    th.title = ddgTitle(col);
+    th.innerHTML = `<span class="l">Drawdown mediano ÷ guadagno mediano ${col[2]}</span><span class="s">DD med./guad. ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
     return th;
   });
 }
@@ -2026,6 +2063,7 @@ function rowValuesCalc(i) {
     tSl: q?.perf?.sl ?? null,
     tWm: q?.perf?.wm ?? null,
     meanRev: momOf(sim),  // (avg6m − avg1y) / prezzo: momentum recente vs media annuale, limitato a ±100%
+    ...Object.fromEntries(DDG_COLS.slice(0, 2).map((col) => [col[0], ddgOf(i, col).ratio])), // drawdown mediano ÷ guadagno mediano a 1 e 3 anni
     ...Object.fromEntries(BOL_COLS.slice(0, 3).map((col) => [col[0], bolOf(i, col).ratio])), // guadagno bilanciato ÷ perdita massima a 1, 2 e 3 anni
     vol1y: sim?.vol1y ?? null, // volatilità annua realizzata nell'ultimo anno e negli ultimi 3 anni
     vol3y: sim?.vol3y ?? null,
@@ -2249,6 +2287,7 @@ function render() {
       // probabilità di un guadagno netto alto ÷ volatilità realizzata (1 anno e 3 anni)
       for (const th of pvHeads()) { after.after(th); after = th; }
       for (const th of bolHeads()) { after.after(th); after = th; } // guadagno bilanciato ÷ perdita massima a 1, 2, 3 e 5 anni
+      for (const th of ddgHeads()) { after.after(th); after = th; } // drawdown mediano ÷ guadagno mediano a 1, 3 e 5 anni
     }
     // storico: variazioni di oggi, 1 settimana, 14 giorni, 1 mese, 1 anno
     for (const [k, l, tip] of HIST_COLS) {
@@ -2361,6 +2400,7 @@ function render() {
         ${shortMode() && !vmMode() ? gcCell(i, r) : ''}
         ${shortMode() ? PV_COLS.map((col) => pvCell(i, col)).join('') : ''}
         ${shortMode() ? BOL_COLS.map((col) => bolCell(i, col)).join('') : ''}
+        ${shortMode() ? DDG_COLS.map((col) => ddgCell(i, col)).join('') : ''}
         ${shortMode() ? HIST_COLS.map(([k]) => `<td class="num hist-col ${cls(r[k])}">${pct(r[k], true, 2)}</td>`).join('') : ''}
         ${mgMode() ? (() => {
           const rr = state.results[i.symbol];
@@ -2416,6 +2456,7 @@ function render() {
         ${shortMode() ? PV_COLS.map(() => '<td class="pv-static"></td>').join('') : PV_COLS.map((col) => pvCell(i, col, ' pv-static')).join('')}
         ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td>' : `<td class="num pv-static ${cls(r.meanRev)}">${pct(r.meanRev, true, 2)}</td>${gcCell(i, r, ' pv-static')}`}
         ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td><td class="pv-static"></td>' : BOL_COLS.slice(0, 3).map((col) => bolCell(i, col, ' pv-static')).join('')}
+        ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td>' : DDG_COLS.slice(0, 2).map((col) => ddgCell(i, col, ' pv-static')).join('')}
       </tr>`;
     })
     .join('');

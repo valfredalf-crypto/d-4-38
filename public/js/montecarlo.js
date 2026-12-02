@@ -309,7 +309,7 @@ export function simulate(prices, options = {}) {
     const balanced = ns.reduce((a, x) => a + credibleGain(x, p75), 0) / ns.length - LOSS_AVERSION * expLoss;
     const dd = Array.from(md.d).sort((a, b) => a - b);
     const maxLoss = o.lossMetric === 'mdd_median' ? percentile(dd, 0.5) : o.lossMetric === 'final_p5' ? Math.max(0, -percentile(ns, 0.05)) : percentile(dd, 0.95);
-    return [md.y, { netMedian: percentile(ns, 0.5), netP25: percentile(ns, 0.25), probLoss: ns.filter((x) => x < 0).length / ns.length, expLoss, es5, balanced, maxLoss }];
+    return [md.y, { netMedian: percentile(ns, 0.5), netP25: percentile(ns, 0.25), probLoss: ns.filter((x) => x < 0).length / ns.length, expLoss, es5, balanced, maxLoss, mddMedian: percentile(dd, 0.5) }];
   }));
   // NR5 = guadagno netto medio − ½ × perdita media nel 5% peggiore. La media usa i guadagni "credibili"
   // (oltre il 75° percentile pesano sempre meno): altrimenti titoli-lotteria con l'89% di probabilità di

@@ -148,7 +148,10 @@ test('scenari letti a 1, 2 e 3 anni: stessi scenari, risultati a 5 anni invariat
   assert.deepEqual(Object.keys(simulate(prices, { sims: 200, years: 2 }).mid), ['1']);
   // pubblicazione compatta
   const tr = tableResult({ forward: {}, sim: { netMedian: 0.3, mid: a.mid } });
-  assert.deepEqual(Object.keys(tr.sim.mid['1']), ['m', 'q', 'l', 'e', 's5', 'b', 'd']); // b: guadagno bilanciato, d: perdita massima
+  assert.deepEqual(Object.keys(tr.sim.mid['1']), ['m', 'q', 'l', 'e', 's5', 'b', 'd', 'dm']); // b: guadagno bilanciato, d: perdita massima, dm: drawdown mediano
+  // il drawdown mediano sta sotto la perdita massima (scenario sfavorevole) e cresce con l'orizzonte
+  assert.ok(a.mid[1].mddMedian < a.mid[1].maxLoss && a.mid[1].mddMedian <= a.mid[3].mddMedian && a.mid[3].mddMedian <= a.mddMedian);
+  assert.ok(Math.abs(tr.sim.mid['3'].dm - a.mid[3].mddMedian) < 1e-4);
   assert.ok(Math.abs(tr.sim.mid['3'].m - a.mid[3].netMedian) < 1e-4);
   assert.equal('mid' in tableResult({ forward: {}, sim: { netMedian: 0.3 } }).sim, false);
 });

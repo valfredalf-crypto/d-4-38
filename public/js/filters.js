@@ -60,11 +60,27 @@ export const AN_UP_LEVELS = [10, 25, 50];
 export const AN_N_LEVELS = [3, 5, 10];
 export const DIV_LEVELS = [2, 4, 6];
 
+// Indicatori aggiunti il 2/12/2026, con i pulsanti rapidi del pannello dei filtri: [chiave, nome, soglie, percentuale?]
+// Crescita confermata e Momentum: «maggiore di» (soglie in punti percentuali); rapporti probabilità ÷ volatilità: «almeno».
+export const NEW_IND = [
+  ['gConf', 'Crescita confermata', [0, 2, 5, 8], true],
+  ['meanRev', 'Momentum 6m/1y', [0, 2, 5, 10], true],
+  ['pv365x25', 'P(netto ≥ +25%) a 1 anno ÷ volatilità', [0.5, 1, 1.5], false],
+  ['pv1095x25', 'P(netto ≥ +25%) a 3 anni ÷ volatilità', [1, 1.5, 2], false],
+  ['pv1095x50', 'P(netto ≥ +50%) a 3 anni ÷ volatilità', [0.5, 1, 1.5], false],
+];
+
 export const INDICATORS = [
   // prezzo attuale, prezzo più probabile al periodo scelto nella barra (1 gg … 5 anni) e differenza tra i due
   { key: 'price', label: 'Prezzo attuale (€)', pct: false },
   { key: 'pxMed', label: 'Prezzo più probabile al periodo scelto (€)', pct: false },
   { key: 'pxDiff', label: 'Differenza: prezzo più probabile rispetto al prezzo attuale (%)', pct: true },
+  // tendenza e prospettive, probabilità di un guadagno netto alto rapportata alla volatilità realizzata
+  { key: 'gConf', label: 'Crescita confermata: tendenza passata unita alla previsione del prezzo a 6 mesi', pct: true, strict: true },
+  { key: 'meanRev', label: 'Momentum 6m/1y: (prezzo medio 6 mesi − prezzo medio 1 anno) ÷ prezzo attuale', pct: true, strict: true },
+  { key: 'pv365x25', label: 'Probabilità di netto ≥ +25% a 1 anno ÷ volatilità dell’ultimo anno (rapporto)', pct: false },
+  { key: 'pv1095x25', label: 'Probabilità di netto ≥ +25% a 3 anni ÷ volatilità degli ultimi 3 anni (rapporto)', pct: false },
+  { key: 'pv1095x50', label: 'Probabilità di netto ≥ +50% a 3 anni ÷ volatilità degli ultimi 3 anni (rapporto)', pct: false },
   { key: 'pm6', label: 'Prezzo più probabile a 6 mesi (€)', pct: false },
   { key: 'pm6Now', label: '(Prezzo più probabile a 6 mesi − prezzo attuale) ÷ prezzo attuale (%)', pct: true },
   { key: 'maxGrowth', label: 'Max Growth Score (rendimento annuo del punteggio, %)', pct: true },

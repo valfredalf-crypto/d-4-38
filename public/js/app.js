@@ -8,6 +8,7 @@ import { histValues } from './history.js';
 import { SOLID_MIN, solidRecent, solidPass } from './solid.js';
 import { trendScore, confirmedGrowth } from './trend.js';
 import { ETF_TOP, ETF_TOP_MIN, ETF_TOP_MISS, etfTop, etfTopFill, art } from './etf-top.js';
+import { STOCK_TOP, STOCK_TOP_MIN, STOCK_TOP_MISS, stockTop, stockTopFill, art as stArt } from './stock-top.js';
 import { distanceFrom } from './range.js';
 import { evaluateSolid, stampAlerts } from './solid-alerts.js';
 import { analystView, combineForecasts } from './analysts.js';
@@ -561,7 +562,8 @@ function filtered() {
   const vm = vmMode();
   const day = dayMode();
   const etfSel = etfTopMode();
-  const type = vm || day || etfSel ? 'all' : state.view.type; // le sezioni del vademecum e del rendimento di oggi scelgono da sole azioni o ETF
+  const stockSel = stockTopMode();
+  const type = vm || day || etfSel || stockSel ? 'all' : state.view.type; // le sezioni del vademecum e del rendimento di oggi scelgono da sole azioni o ETF
   const needle = q.trim().toLowerCase();
   const code = needle.replace(/[\s-]/g, ''); // ISIN o ticker anche scritti con spazi/trattini
   const active = activeFilters(state.view.filters);
@@ -575,6 +577,7 @@ function filtered() {
   const quality = qualityMode();
   return state.instruments.filter((i) => {
     if (watch && !watchSet.has(i.symbol)) return false;
+    if (stockSel && (i.type !== 'stock' || (!needle && !stockTopIncluded(i)))) return false;
     if (etfSel && (i.type !== 'etf' || i.leveraged || (!needle && !etfTopIncluded(i)))) return false;
     if (day && (i.type !== day || i.leveraged || (!needle && !Number.isFinite(todayOf(i))))) return false;
     // breve orizzonte: azioni ed ETF a leva; le altre sezioni del vademecum: azioni oppure ETF, senza leva
@@ -660,7 +663,7 @@ function updateFiltersUi() {
 // Pulsanti rapidi per gli indicatori di tendenza, prospettive e probabilità ÷ volatilità (elenco in filters.js)
 function newIndFiltersHtml() {
   const num = (x) => String(x).replace('.', ',');
-  return `<div class="npf-title"><b>Rendimento corretto per il rischio, tendenza, prospettive, probabilità ÷ volatilità, guadagno bilanciato ÷ perdita massima, drawdown ÷ guadagno</b> <span class="muted">tocca una soglia per vedere solo gli strumenti che la superano; tocca ancora per toglierla. Per un intervallo preciso usa minimo e massimo nell’elenco qui sotto</span></div>${NEW_IND.map(([k, l, levels, isPct, low]) => `<div class="npf-row"><span>${l}</span>${levels.map((x) => (low ? `<button type="button" class="ghost" data-npf="${k}" data-max="${x}" aria-pressed="false" title="Mostra solo gli strumenti con ${l} minore di ${num(x)} (più basso è meglio). Tocca ancora per togliere il filtro.">&lt; ${num(x)}</button>` : `<button type="button" class="ghost" data-npf="${k}" data-min="${x}" aria-pressed="false" title="Mostra solo gli strumenti con ${l} ${isPct ? 'maggiore del' : 'di almeno'} ${num(x)}${isPct ? '%' : ''}. Tocca ancora per togliere il filtro.">${isPct ? '&gt;' : '≥'} ${num(x)}${isPct ? '%' : ''}</button>`)).join('')}</div>`).join('')}`;
+  return `<div class="npf-title"><b>Guadagno efficiente ÷ volatilità, rendimento corretto per il rischio, tendenza, prospettive, probabilità ÷ volatilità, guadagno bilanciato ÷ perdita massima, drawdown ÷ guadagno</b> <span class="muted">tocca una soglia per vedere solo gli strumenti che la superano; tocca ancora per toglierla. Per un intervallo preciso usa minimo e massimo nell’elenco qui sotto</span></div>${NEW_IND.map(([k, l, levels, isPct, low]) => `<div class="npf-row"><span>${l}</span>${levels.map((x) => (low ? `<button type="button" class="ghost" data-npf="${k}" data-max="${x}" aria-pressed="false" title="Mostra solo gli strumenti con ${l} minore di ${num(x)} (più basso è meglio). Tocca ancora per togliere il filtro.">&lt; ${num(x)}</button>` : `<button type="button" class="ghost" data-npf="${k}" data-min="${x}" aria-pressed="false" title="Mostra solo gli strumenti con ${l} ${isPct ? 'maggiore del' : 'di almeno'} ${num(x)}${isPct ? '%' : ''}. Tocca ancora per togliere il filtro.">${isPct ? '&gt;' : '≥'} ${num(x)}${isPct ? '%' : ''}</button>`)).join('')}</div>`).join('')}`;
 }
 
 function buildFiltersPanel() {
@@ -1137,7 +1140,7 @@ function projOptAt(i, r, y) {
   if (!Number.isFinite(pLoss)) return null; // scenari non disponibili a quell'orizzonte
   const amount = state.settings.mc.amount || 10000;
   const net = (cagr) => {
-    const pp = projParams(i, r, false, cagr);
+    const pp = poPP(i, r, cagr);
     return pp ? project(pp, amount, y).netPct : null;
   };
   let egain;
@@ -1182,10 +1185,9 @@ function etfTopValues(i) {
   const r = state.results[i.symbol];
   const sim = r && !r.error ? r.sim : null;
   if (!sim || i.type !== 'etf') return null;
-  const cv = consensusValues(i, r);
-  // «scenario molto prudente»: guadagno netto efficiente con la prudenza massima della scala (γ = 3), non quella adattata alla volatilità
-  const eff = sim.ce ? ceAtGamma(sim.ce, RG_GAMMA_MAX) : sim.ce3 ?? null;
-  return { po3: projOptAt(i, r, 3), po5: projOptAt(i, r, 5), po7: projOptAt(i, r, 7), eff, growth: gcOf(i).value, analysts: cv.anUp, anWarn: cv.anWarn, below: state.quotes[i.symbol]?.perf?.ub ?? null, leveraged: !!i.leveraged };
+  // guadagno netto efficiente della colonna normale: prudenza adattata alla volatilità dello strumento (scelta dell'utente)
+  const eff = sim.ce ? ceAtGamma(sim.ce, rgGamma(Number.isFinite(r.forward?.vol) ? r.forward.vol : sim.annualVol)) ?? sim.ce1 ?? null : sim.ce1 ?? null;
+  return { ev3: evOf(i, 1095).ratio, ev5: evOf(i, 1825).ratio, ev7: evOf(i, 2555).ratio, eff, growth: gcOf(i).value, below: state.quotes[i.symbol]?.perf?.ub ?? null, leveraged: !!i.leveraged };
 }
 function etfTopCached(inst) {
   npCached(inst, 365); // crea (o rinnova) la memoria dello strumento
@@ -1223,7 +1225,7 @@ function etScoreHead() {
   const on = state.view.sort.key === 'etScore';
   th.className = 'num q-col' + (on ? ' sorted' : '');
   th.dataset.sort = 'etScore';
-  th.title = 'Criteri della sezione superati, su 7: rendimento netto corretto per il rischio a 3, 5 e 7 anni, guadagno netto efficiente nello scenario molto prudente, crescita confermata, potenziale secondo gli analisti, ultimo anno sopra la linea di base. Sotto, quelli che mancano. A parità decide il rendimento corretto per il rischio a 5 anni. Tocca per ordinare.';
+  th.title = 'Criteri della sezione superati, su 6: guadagno netto efficiente ÷ volatilità a 3, 5 e 7 anni, guadagno netto efficiente a 5 anni, crescita confermata, ultimo anno sopra la linea di base. Sotto, quelli che mancano. A parità decide il rapporto guadagno efficiente ÷ volatilità a 5 anni. Tocca per ordinare.';
   th.innerHTML = `<span class="l">Criteri superati</span><span class="s">Criteri</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
   return th;
 }
@@ -1236,12 +1238,11 @@ function etScoreCell(inst) {
 }
 // [chiave di ordinamento, campo dei valori, intestazione, intestazione breve, descrizione]
 const ET_COLS = [
-  ['projOpt1095', 'po3', 'Rend. corretto per il rischio 3 anni', 'Rend. rischio 3a', `Rendimento netto corretto per il rischio a 3 anni: serve almeno ${art(ETF_TOP.po3)}`],
-  ['projOpt1825', 'po5', 'Rend. corretto per il rischio 5 anni', 'Rend. rischio 5a', `Rendimento netto corretto per il rischio a 5 anni: serve almeno ${art(ETF_TOP.po5)}`],
-  ['projOpt2555', 'po7', 'Rend. corretto per il rischio 7 anni', 'Rend. rischio 7a', `Rendimento netto corretto per il rischio a 7 anni: serve almeno ${art(ETF_TOP.po7)}. Oltre i 5 anni della simulazione la probabilità di perdita viene dal modello delle previsioni`],
-  ['effMax', 'eff', 'Netto efficiente 5 anni, molto prudente', 'Effic. prudente', `Guadagno netto efficiente a 5 anni con la prudenza massima (scenario molto prudente): guadagno sicuro che vale quanto l’insieme incerto degli scenari per un investitore molto avverso al rischio. Serve almeno ${art(ETF_TOP.eff)}`],
+  ['ev1095', 'ev3', 'Guadagno efficiente ÷ volatilità 3 anni', 'Effic./vol 3a', `Guadagno netto efficiente a 3 anni ÷ volatilità × 100: serve almeno ${ETF_TOP.ev3}`],
+  ['ev1825', 'ev5', 'Guadagno efficiente ÷ volatilità 5 anni', 'Effic./vol 5a', `Guadagno netto efficiente a 5 anni ÷ volatilità × 100: serve almeno ${ETF_TOP.ev5}`],
+  ['ev2555', 'ev7', 'Guadagno efficiente ÷ volatilità 7 anni', 'Effic./vol 7a', `Guadagno netto efficiente a 7 anni ÷ volatilità × 100: serve almeno ${ETF_TOP.ev7}`],
+  ['plausible', 'eff', 'Netto efficiente 5 anni', 'Effic. 5a', `Guadagno netto efficiente a 5 anni: guadagno sicuro che vale quanto l’insieme incerto degli scenari, con la prudenza adattata alla volatilità dello strumento (lo stesso della colonna «Guadagno netto efficiente»). Serve almeno ${art(ETF_TOP.eff)}`],
   ['gConf', 'growth', 'Crescita confermata', 'Cresc. confermata', `Tendenza passata unita alla previsione del prezzo a 6 mesi: serve almeno ${art(ETF_TOP.growth)}`],
-  ['anUp', 'analysts', 'Potenziale analisti 12 mesi', 'Analisti 12m', `Potenziale secondo gli analisti: media ponderata dei prezzi obiettivo dei titoli del fondo rispetto al prezzo. Serve almeno ${art(ETF_TOP.analysts)}`],
   ['ub', 'below', 'Ultimo anno sotto la linea di base', 'Sotto la base', `Quota delle sedute dell’ultimo anno chiuse sotto la linea di base, cioè sotto il prezzo di un anno fa (la linea tratteggiata del grafico a 1 anno di Trade Republic). 0% = mai sotto. Al massimo ${art(ETF_TOP.below)}`],
 ];
 function etHeads() {
@@ -1261,11 +1262,146 @@ function etCells(inst) {
     const val = x?.v?.[f];
     if (val == null || !Number.isFinite(val)) return '<td class="num q-col muted" title="Dato non disponibile per questo strumento">–</td>';
     const ok = x.checks.find((c) => c.key === f)?.ok;
-    return `<td class="num q-col ${ok ? 'pos' : 'neg'}"><b class="big">${f === 'below' ? pct(val, false, 0) : pct(val, true, 1)}</b></td>`;
+    return `<td class="num q-col ${ok ? 'pos' : 'neg'}"><b class="big">${f === 'below' ? pct(val, false, 0) : f.startsWith('ev') ? evNum(val) : pct(val, true, 1)}</b></td>`;
   }).join('');
 }
 // Diagnostica (come trmcSelfCheck): valori dei criteri per tutti gli ETF senza leva, per controllare le soglie della sezione
 window.trmcEtfTop = () => state.instruments.filter((i) => i.type === 'etf' && !i.leveraged).map((i) => { const x = etfTopCached(i); return x ? { symbol: i.symbol, name: i.name, pass: x.pass, passed: x.passed, shown: etfTopIncluded(i), ...x.v } : null; }).filter(Boolean);
+// Sezione «Azioni selezionate» (regole in stock-top.js): le azioni che superano insieme tutti i criteri chiesti dall'utente.
+const stockTopMode = () => state.view.funnel === 'stockTop';
+// Tre criteri (le volatilità) costano poco: chi ne manca più di quanti il completamento ne ammette non entra comunque,
+// e gli altri valori (previsioni a più orizzonti) non si calcolano. Così la sezione resta rapida su oltre 10.000 azioni.
+function stockTopValues(i) {
+  const r = state.results[i.symbol];
+  const sim = r && !r.error ? r.sim : null;
+  if (!sim || i.type !== 'stock') return null;
+  const price = state.quotes[i.symbol]?.priceEur;
+  const cheap = { vol1: sim.vol1y ?? null, vol3: sim.vol3y ?? null, volM: r.forward?.vol ?? null, penny: !(price >= PENNY_MIN_EUR) };
+  const lim = STOCK_TOP.vol;
+  const missed = [cheap.vol1, cheap.vol3, cheap.volM].filter((x) => !(Number.isFinite(x) && x <= lim)).length;
+  if (cheap.penny || missed > STOCK_TOP_MISS) return { ...cheap, ev1: null, ev2: null, ev3: null, ev5: null, growth: null, eff3: null, eff5: null, partial: true };
+  return { ev1: evOf(i, 365).ratio, ev2: evOf(i, 730).ratio, ev3: evOf(i, 1095).ratio, ev5: evOf(i, 1825).ratio, growth: gcOf(i).value, eff3: rgCached(i, 1095)?.eff ?? null, eff5: rgCached(i, 1825)?.eff ?? null, ...cheap };
+}
+function stockTopCached(inst) {
+  npCached(inst, 365); // crea (o rinnova) la memoria dello strumento
+  const m = npMemo.get(state.results[inst.symbol]);
+  if (!m) return null;
+  const q = state.quotes[inst.symbol];
+  const c = m.v.get('stockTop');
+  if (c && c.q === q) return c.x;
+  const v = stockTopValues(inst);
+  const x = v ? { ...stockTop(v), v } : null;
+  m.v.set('stockTop', { q, x });
+  return x;
+}
+let stockTopFillMemo = null;
+function stockTopFillSet() {
+  const key = `${state.liveVersion}|${state.dataVersion}|${npCfgKey()}`;
+  if (stockTopFillMemo && stockTopFillMemo.key === key && stockTopFillMemo.quotes === state.quotes && stockTopFillMemo.results === state.results) return stockTopFillMemo.set;
+  const items = [];
+  for (const i of state.instruments) {
+    if (i.type !== 'stock') continue;
+    const x = stockTopCached(i);
+    if (x && !x.v.partial) items.push({ symbol: i.symbol, x });
+  }
+  stockTopFillMemo = { key, quotes: state.quotes, results: state.results, set: stockTopFill(items) };
+  return stockTopFillMemo.set;
+}
+function stockTopIncluded(i) {
+  const x = stockTopCached(i);
+  return !!x && !x.v.partial && (x.pass || (x.total - x.passed <= STOCK_TOP_MISS && stockTopFillSet().has(i.symbol)));
+}
+function stScoreHead() {
+  const th = document.createElement('th');
+  const on = state.view.sort.key === 'stScore';
+  th.className = 'num q-col' + (on ? ' sorted' : '');
+  th.dataset.sort = 'stScore';
+  th.title = 'Criteri della sezione superati, su 10: guadagno netto efficiente ÷ volatilità a 1, 2, 3 e 5 anni, crescita confermata, guadagno netto efficiente a 3 e 5 anni, volatilità dell’ultimo anno, degli ultimi 3 anni e quella usata nelle previsioni. Sotto, quelli che mancano. A parità decide il rapporto guadagno efficiente ÷ volatilità a 5 anni. Tocca per ordinare.';
+  th.innerHTML = `<span class="l">Criteri superati</span><span class="s">Criteri</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+  return th;
+}
+function stScoreCell(inst) {
+  const x = stockTopCached(inst);
+  if (!x || x.v.partial) return '<td class="num q-col muted" title="Non valutata: volatilità oltre la soglia o titolo a centesimi">–</td>';
+  const tip = x.checks.map((c) => `${c.ok ? '✓' : '✗'} ${c.label}${c.val ? ` (${c.val})` : ''}`).join(' · ');
+  const miss = x.checks.filter((c) => !c.ok).map((c) => (c.val ? `${c.tag} (${c.val})` : c.tag));
+  return `<td class="num q-col" title="${esc(tip)}"><b class="big ${x.pass ? 'pos' : ''}">${x.passed}/${x.total}</b><span class="eur">${miss.length ? 'manca: ' + esc(miss.slice(0, 2).join(', ')) : 'tutti superati'}</span></td>`;
+}
+// [chiave di ordinamento, campo dei valori, intestazione, intestazione breve, descrizione, è una volatilità?]
+const ST_COLS = [
+  ['ev365', 'ev1', 'Guadagno efficiente ÷ volatilità 1 anno', 'Effic./vol 1a', `Guadagno netto efficiente a 1 anno ÷ volatilità × 100: serve almeno ${STOCK_TOP.ev1}`],
+  ['ev730', 'ev2', 'Guadagno efficiente ÷ volatilità 2 anni', 'Effic./vol 2a', `Guadagno netto efficiente a 2 anni ÷ volatilità × 100: serve almeno ${STOCK_TOP.ev2}`],
+  ['ev1095', 'ev3', 'Guadagno efficiente ÷ volatilità 3 anni', 'Effic./vol 3a', `Guadagno netto efficiente a 3 anni ÷ volatilità × 100: serve almeno ${STOCK_TOP.ev3}`],
+  ['ev1825', 'ev5', 'Guadagno efficiente ÷ volatilità 5 anni', 'Effic./vol 5a', `Guadagno netto efficiente a 5 anni ÷ volatilità × 100: serve almeno ${STOCK_TOP.ev5}`],
+  ['gConf', 'growth', 'Crescita confermata', 'Cresc. confermata', `Tendenza passata unita alla previsione del prezzo a 6 mesi: serve almeno ${stArt(STOCK_TOP.growth)}`],
+  ['bal1095', 'eff3', 'Netto efficiente 3 anni', 'Effic. 3a', `Guadagno netto efficiente a 3 anni: guadagno sicuro che vale quanto l’insieme incerto degli esiti, già netto di imposta e costi. Serve almeno ${stArt(STOCK_TOP.eff3)}`],
+  ['bal1825', 'eff5', 'Netto efficiente 5 anni', 'Effic. 5a', `Guadagno netto efficiente a 5 anni: serve almeno ${stArt(STOCK_TOP.eff5)}`],
+  ['vol1y', 'vol1', 'Volatilità ultimo anno', 'Vol. 1a', `Volatilità annua realizzata nell’ultimo anno: al massimo ${stArt(STOCK_TOP.vol)}`, true],
+  ['vol3y', 'vol3', 'Volatilità ultimi 3 anni', 'Vol. 3a', `Volatilità annua realizzata negli ultimi 3 anni: al massimo ${stArt(STOCK_TOP.vol)}`, true],
+  ['volM', 'volM', 'Volatilità usata nelle previsioni', 'Vol. modello', `Volatilità annua usata dal modello per le previsioni a 5 anni: al massimo ${stArt(STOCK_TOP.vol)}`, true],
+];
+function stHeads() {
+  return ST_COLS.map(([k, , l, s, tip]) => {
+    const th = document.createElement('th');
+    const on = state.view.sort.key === k;
+    th.className = 'num q-col' + (on ? ' sorted' : '');
+    th.dataset.sort = k;
+    th.title = `${tip}. Stima del modello, non una raccomandazione. Tocca per ordinare.`;
+    th.innerHTML = `<span class="l">${l}</span><span class="s">${s}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    return th;
+  });
+}
+function stCells(inst) {
+  const x = stockTopCached(inst);
+  return ST_COLS.map(([, f, , , , isVol]) => {
+    const val = x?.v?.[f];
+    if (val == null || !Number.isFinite(val)) return '<td class="num q-col muted" title="Dato non disponibile per questo strumento">–</td>';
+    const ok = x.checks.find((c) => c.key === f)?.ok;
+    return `<td class="num q-col ${ok ? 'pos' : 'neg'}"><b class="big">${isVol ? pct(val, false, 0) : f.startsWith('ev') ? evNum(val) : pct(val, true, 1)}</b></td>`;
+  }).join('');
+}
+// Diagnostica: valori dei criteri per tutte le azioni valutate, per controllare le soglie della sezione
+window.trmcStockTop = () => state.instruments.filter((i) => i.type === 'stock').map((i) => { const x = stockTopCached(i); return x ? { symbol: i.symbol, name: i.name, pass: x.pass, passed: x.passed, shown: stockTopIncluded(i), ...x.v } : null; }).filter(Boolean);
+// parametri della proiezione per scenario: gli stessi per tutti gli orizzonti, quindi calcolati una volta per strumento
+function poPP(i, r, cagr) {
+  npCached(i, 365);
+  const m = npMemo.get(r);
+  if (!m) return projParams(i, r, false, cagr);
+  const k = 'poPP' + cagr;
+  if (!m.v.has(k)) m.v.set(k, projParams(i, r, false, cagr));
+  return m.v.get(k);
+}
+// Guadagno netto efficiente ÷ volatilità × 100 a 1, 2, 3 e 5 anni (indicatore chiesto dall'utente il 2/12/2026 al posto del
+// rendimento netto corretto per il rischio): guadagno netto efficiente del periodo, in frazione del capitale, diviso per la
+// volatilità annua usata dal modello per le previsioni, per 100. Esempio: 20% ÷ 25% × 100 = 80. Più alto è meglio.
+// [chiave, giorni, periodo, etichetta breve]
+const EV_COLS = [['ev365', 365, '1 anno', '1a'], ['ev730', 730, '2 anni', '2a'], ['ev1095', 1095, '3 anni', '3a'], ['ev1825', 1825, '5 anni', '5a']];
+function evOf(inst, days) {
+  const r = state.results[inst.symbol];
+  const v = r && !r.error ? r.forward?.vol : null;
+  const vol = Number.isFinite(v) && v > 0 ? v : null;
+  const e = rgCached(inst, days)?.eff;
+  const eff = Number.isFinite(e) ? e : null;
+  return { eff, vol, ratio: eff != null && vol ? (eff / vol) * 100 : null };
+}
+const evNum = (x) => `${x < 0 ? '−' : ''}${Math.round(Math.abs(x)).toLocaleString('it-IT')}`;
+const evTitle = ([, , period]) => `Guadagno netto efficiente a ${period} ÷ volatilità × 100. Guadagno netto efficiente: guadagno sicuro che vale quanto l’insieme incerto degli esiti del periodo, già netto di imposta e costi. Volatilità: quella annua usata dal modello per le previsioni. Esempio: guadagno efficiente 20% e volatilità 25% danno 80. Più alto è meglio: più guadagno efficiente per ogni punto di volatilità. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+function evCell(inst, col, extra = '') {
+  const x = evOf(inst, col[1]);
+  if (x.ratio == null) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca la previsione a ${col[2]} o la volatilità per questo strumento">–</td>`;
+  return `<td class="num pv-col${extra} ${cls(x.ratio)}" title="Guadagno netto efficiente ${pct(x.eff, true, 1)} ÷ volatilità ${pct(x.vol, false, 1)} × 100"><b class="big">${evNum(x.ratio)}</b><span class="eur">effic. ${pct(x.eff, true, 1)} · vol ${pct(x.vol, false, 0)}</span></td>`;
+}
+function evHeads() {
+  return EV_COLS.map((col) => {
+    const th = document.createElement('th');
+    const on = state.view.sort.key === col[0];
+    th.className = 'num pv-col' + (on ? ' sorted' : '');
+    th.dataset.sort = col[0];
+    th.title = evTitle(col);
+    th.innerHTML = `<span class="l">Guadagno efficiente ÷ volatilità ${col[2]}</span><span class="s">Effic./vol ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    return th;
+  });
+}
 const PV_COLS = [
   ['pv365x25', 365, 0.25, 'vol1y', '1 anno', '1a'],
   ['pv1095x25', 1095, 0.25, 'vol3y', '3 anni', '3a'],
@@ -1568,7 +1704,8 @@ function dayHead() {
   return th;
 }
 const dayCell = (r) => `<td class="num trend-col ${cls(r.hD)}"><b class="big">${pct(r.hD, true, 2)}</b><span class="eur">prezzo ${eur(r.price)}</span></td>`;
-const shortMode = () => state.view.funnel === 'etfTop' || !!dayMode() || !!vmMode() || state.view.funnel === 'short' || state.view.funnel === 'solid' || state.view.funnel === 'analyst' || state.view.funnel === 'watch' || state.view.funnel === 'quality';
+const evFront = () => state.view.funnel === 'short'; // in «Netto più probabile» il rapporto guadagno efficiente ÷ volatilità sta subito dopo il nome
+const shortMode = () => state.view.funnel === 'stockTop' || state.view.funnel === 'etfTop' || !!dayMode() || !!vmMode() || state.view.funnel === 'short' || state.view.funnel === 'solid' || state.view.funnel === 'analyst' || state.view.funnel === 'watch' || state.view.funnel === 'quality';
 // Sezione «Qualità»: stesse colonne di «Netto più probabile», con davanti punteggio, qualità della crescita, asimmetria del
 // rischio e rendimento atteso a 1, 3 e 5 anni; entra solo chi supera i tre controlli in tutti i periodi (quality.js).
 const qualityMode = () => state.view.funnel === 'quality';
@@ -2240,6 +2377,7 @@ function rowValuesCalc(i) {
     meanRev: momOf(sim),  // (avg6m − avg1y) / prezzo: momentum recente vs media annuale, limitato a ±100%
     ...Object.fromEntries(DDG_COLS.slice(0, 2).map((col) => [col[0], ddgOf(i, col).ratio])), // drawdown mediano ÷ guadagno mediano a 1 e 3 anni
     ...Object.fromEntries(BOL_COLS.slice(0, 3).map((col) => [col[0], bolOf(i, col).ratio])), // guadagno bilanciato ÷ perdita massima a 1, 2 e 3 anni
+    volM: r && !r.error ? r.forward?.vol ?? null : null, // volatilità annua usata dal modello per le previsioni
     ub: q?.perf?.ub ?? null, // quota dell'ultimo anno sotto la linea di base (prezzo di un anno fa)
     vol1y: sim?.vol1y ?? null, // volatilità annua realizzata nell'ultimo anno e negli ultimi 3 anni
     vol3y: sim?.vol3y ?? null,
@@ -2263,9 +2401,10 @@ function rowValuesCalc(i) {
   for (const [d] of NP_FILTER_PERIODS) Object.defineProperty(v, npFilterKey(d), { enumerable: false, configurable: true, get: () => npCached(i, d)?.medianEur ?? null });
   for (const [d] of P_GAIN_PERIODS) Object.defineProperty(v, pGainKey(d), { enumerable: false, configurable: true, get: () => npShown(i, d)?.p ?? null });
   // probabilità di un guadagno netto alto ÷ volatilità realizzata: calcolata solo se serve (ordinamento)
+  for (const [k, d] of [...EV_COLS.map((c) => [c[0], c[1]]), ['ev2555', 2555]]) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => evOf(i, d).ratio });
+  Object.defineProperty(v, 'stScore', { enumerable: false, configurable: true, get: () => (i.type === 'stock' ? stockTopCached(i)?.score ?? null : null) });
   Object.defineProperty(v, 'etScore', { enumerable: false, configurable: true, get: () => (i.type === 'etf' ? etfTopCached(i)?.score ?? null : null) });
   Object.defineProperty(v, 'projOpt2555', { enumerable: false, configurable: true, get: () => projOptAt(i, r, 7) });
-  Object.defineProperty(v, 'effMax', { enumerable: false, configurable: true, get: () => (sim?.ce ? ceAtGamma(sim.ce, RG_GAMMA_MAX) : sim?.ce3 ?? null) });
   for (const col of PO_COLS) Object.defineProperty(v, col[0], { enumerable: false, configurable: true, get: () => (col[1] === 5 ? v.projOpt : projOptAt(i, r, col[1])) });
   Object.defineProperty(v, 'gConf', { enumerable: false, configurable: true, get: () => gcOf(i).value });
   for (const col of PV_COLS) Object.defineProperty(v, col[0], { enumerable: false, configurable: true, get: () => pvOf(i, col).ratio });
@@ -2410,6 +2549,8 @@ function render() {
     let after = nameTh;
     if (dayMode()) { const th = dayHead(); after.after(th); after = th; }
     if (etfTopMode()) for (const th of [etScoreHead(), ...etHeads()]) { after.after(th); after = th; }
+    if (stockTopMode()) for (const th of [stScoreHead(), ...stHeads()]) { after.after(th); after = th; }
+    if (evFront()) for (const th of evHeads()) { after.after(th); after = th; }
     if (analystMode()) for (const th of anHeads()) { after.after(th); after = th; }
     if (qualityMode()) for (const th of qHeads()) { after.after(th); after = th; }
     if (vmMode()) for (const th of vmHeads()) { after.after(th); after = th; }
@@ -2457,6 +2598,7 @@ function render() {
     }
     // indicatore momentum: (avg 6m − avg 1y) / prezzo
     if (shortMode()) {
+      if (!evFront()) for (const th of evHeads()) { after.after(th); after = th; } // guadagno netto efficiente ÷ volatilità × 100 a 1, 2, 3 e 5 anni
       for (const th of poHeads()) { after.after(th); after = th; } // rendimento netto corretto per il rischio a 1, 2, 3 e 5 anni
       const thMr = document.createElement('th');
       const onMr = state.view.sort.key === 'meanRev';
@@ -2503,7 +2645,7 @@ function render() {
   if (vmWrap) vmWrap.hidden = !vmMode();
   const sn = $('#solid-note');
   if (sn) {
-    sn.hidden = !solidMode() && !analystMode() && !watchMode() && !qualityMode() && !vmMode() && !dayMode() && !etfTopMode();
+    sn.hidden = !solidMode() && !analystMode() && !watchMode() && !qualityMode() && !vmMode() && !dayMode() && !etfTopMode() && !stockTopMode();
     if (vmMode()) {
       const m = vmMode();
       const n = all.length.toLocaleString('it-IT');
@@ -2525,9 +2667,14 @@ function render() {
         ? `<b>⭐ Watch list: ${n} ${n === 1 ? 'strumento preferito' : 'strumenti preferiti'}</b>${all.length !== n ? ` (${all.length} in questa scheda)` : ''} · si aggiungono con il pulsante «Condividi» nella scheda dello strumento, si tolgono con «Togli» · sotto il nome: data e prezzo di quando l’hai aggiunto e variazione da allora · stesse colonne di «Netto più probabile» · la lista è salvata in questo browser: su un altro telefono o PC va ricreata · <span class="muted">stime del modello, non una raccomandazione</span>`
         : '<b>⭐ Watch list vuota</b> · apri la scheda di uno strumento (tocca la riga) e premi «Condividi» in alto: lo strumento entra qui e la scheda viene salvata come file.';
     }
+    if (stockTopMode()) {
+      const when = dataWhen() ? ` · dati aggiornati al ${dataWhen()}, la sezione si ricalcola a ogni aggiornamento` : '';
+      const full = rows.filter((x) => stockTopCached(x.inst)?.pass).length;
+      sn.innerHTML = `<b>Azioni selezionate: ${all.length.toLocaleString('it-IT')} azioni</b> scelte con dieci criteri, da superare tutti insieme${full < all.length ? ` (${full} li superano tutti)` : ''}: <b>guadagno netto efficiente ÷ volatilità × 100</b> tra i più alti, almeno ${STOCK_TOP.ev1} a 1 anno, ${STOCK_TOP.ev2} a 2 anni, ${STOCK_TOP.ev3} a 3 anni e ${STOCK_TOP.ev5} a 5 anni · <b>crescita confermata</b> di almeno ${stArt(STOCK_TOP.growth)} · <b>guadagno netto efficiente</b> di almeno ${stArt(STOCK_TOP.eff3)} a 3 anni e ${stArt(STOCK_TOP.eff5)} a 5 anni · <b>volatilità bassa o moderata</b>: al massimo ${stArt(STOCK_TOP.vol)} l’anno nell’ultimo anno, negli ultimi 3 anni e in quella usata per le previsioni a 5 anni · niente titoli a centesimi · se quelle che li superano tutti sono meno di ${STOCK_TOP_MIN}, l’elenco si completa con le azioni che ne mancano al massimo ${STOCK_TOP_MISS} (la colonna «Criteri» dice quali) · ordinate per criteri superati, a parità per il rapporto guadagno efficiente ÷ volatilità a 5 anni${when} · <b>stime del modello, non una raccomandazione di investimento</b>`;
+    }
     if (etfTopMode()) {
       const when = dataWhen() ? ` · dati aggiornati al ${dataWhen()}, la sezione si ricalcola a ogni aggiornamento` : '';
-      sn.innerHTML = `<b>ETF selezionati: ${all.length.toLocaleString('it-IT')} ETF</b> scelti con questi criteri, da superare tutti insieme: rendimento netto corretto per il rischio di almeno ${art(ETF_TOP.po3)} a 3 anni, ${art(ETF_TOP.po5)} a 5 anni e ${art(ETF_TOP.po7)} a 7 anni · guadagno netto efficiente a 5 anni nello scenario molto prudente di almeno ${art(ETF_TOP.eff)} · crescita confermata di almeno ${art(ETF_TOP.growth)} · potenziale secondo gli analisti di almeno ${art(ETF_TOP.analysts)} · nell’ultimo anno sotto la linea di base (il prezzo di un anno fa) al massimo per ${art(ETF_TOP.below)} delle sedute · senza prodotti a leva · se quelli che li superano tutti sono meno di ${ETF_TOP_MIN}, l’elenco si completa con gli ETF che ne mancano al massimo ${ETF_TOP_MISS} (la colonna «Criteri» dice quali) · ordinati per criteri superati, a parità per rendimento corretto per il rischio a 5 anni${when} · <b>stime del modello, non una raccomandazione di investimento</b>`;
+      sn.innerHTML = `<b>ETF selezionati: ${all.length.toLocaleString('it-IT')} ETF</b> scelti con questi criteri, da superare tutti insieme: guadagno netto efficiente ÷ volatilità × 100 di almeno ${ETF_TOP.ev3} a 3 anni, ${ETF_TOP.ev5} a 5 anni e ${ETF_TOP.ev7} a 7 anni · guadagno netto efficiente a 5 anni (prudenza adattata alla volatilità) di almeno ${art(ETF_TOP.eff)} · crescita confermata di almeno ${art(ETF_TOP.growth)} · nell’ultimo anno sotto la linea di base (il prezzo di un anno fa) al massimo per ${art(ETF_TOP.below)} delle sedute · senza prodotti a leva · se quelli che li superano tutti sono meno di ${ETF_TOP_MIN}, l’elenco si completa con gli ETF che ne mancano al massimo ${ETF_TOP_MISS} (la colonna «Criteri» dice quali) · ordinati per criteri superati, a parità per il rapporto guadagno efficiente ÷ volatilità a 5 anni${when} · <b>stime del modello, non una raccomandazione di investimento</b>`;
     }
     if (dayMode()) {
       const etf = dayMode() === 'etf';
@@ -2575,6 +2722,8 @@ function render() {
         })()}${esc(i.symbol)}${i.isin ? ' · ' + esc(i.isin) : ''}</span>${shortMode() ? mInd(r) : ''}</td>
         ${dayMode() ? dayCell(r) : ''}
         ${etfTopMode() ? etScoreCell(i) + etCells(i) : ''}
+        ${stockTopMode() ? stScoreCell(i) + stCells(i) : ''}
+        ${evFront() ? EV_COLS.map((col) => evCell(i, col)).join('') : ''}
         ${analystMode() ? anCells(r) : ''}
         ${qualityMode() ? qCells(r) : ''}
         ${vmMode() ? vmCells(r) + gcCell(i, r) + vmEffCells(r) : ''}
@@ -2590,6 +2739,7 @@ function render() {
         ${shortMode() && !qualityMode() ? qCells(r) : ''}
         ${shortMode() && !analystMode() ? anCells(r) : ''}
         ${solidMode() ? (r.tScore == null ? '<td class="num trend-col muted" title="Crescita a 30 giorni non ancora disponibile per questo strumento">–</td>' : `<td class="num trend-col ${cls(r.tScore)}" title="Ultimi 30 giorni, per seduta: pendenza della curva del rendimento ${pct(r.tSl, true, 2)} · media ponderata degli incrementi (più peso alle sedute recenti) ${pct(r.tWm, true, 2)}"><b class="big">${pct(r.tScore, true, 2)}</b><span class="eur">pend. ${pct(r.tSl, true, 2)} · media ${pct(r.tWm, true, 2)}</span></td>`) : ''}
+        ${shortMode() && !evFront() ? EV_COLS.map((col) => evCell(i, col)).join('') : ''}
         ${shortMode() ? PO_COLS.map((col) => poCell(r, col)).join('') : ''}
         ${shortMode() ? (r.meanRev == null ? '<td class="num trend-col muted" title="Dato non disponibile (storico < 1 anno)">–</td>' : `<td class="num trend-col ${cls(r.meanRev)}" title="Momentum: prezzo medio 6m ${pct(r.meanRev, true, 2)} rispetto alla media annua diviso il prezzo attuale"><b class="big">${pct(r.meanRev, true, 2)}</b></td>`) : ''}
         ${shortMode() && !vmMode() ? gcCell(i, r) : ''}
@@ -2653,6 +2803,7 @@ function render() {
         ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td><td class="pv-static"></td>' : BOL_COLS.slice(0, 3).map((col) => bolCell(i, col, ' pv-static')).join('')}
         ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td>' : DDG_COLS.slice(0, 2).map((col) => ddgCell(i, col, ' pv-static')).join('')}
         ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td><td class="pv-static"></td>' : PO_COLS.slice(0, 3).map((col) => poCell(r, col, ' pv-static')).join('')}
+        ${shortMode() ? EV_COLS.map(() => '<td class="pv-static"></td>').join('') : EV_COLS.map((col) => evCell(i, col, ' pv-static')).join('')}
       </tr>`;
     })
     .join('');
@@ -5177,6 +5328,7 @@ function bind() {
     fm.value = state.view.funnel || 'short';
     // all'avvio con la sezione «Netto più probabile» già scelta: ordinamento per il periodo salvato
     if (etfTopMode()) state.view.sort = { key: 'etScore', dir: -1 };
+    else if (stockTopMode()) state.view.sort = { key: 'stScore', dir: -1 };
     else if (dayMode()) state.view.sort = { key: 'hD', dir: -1 };
     else if (vmMode()) state.view.sort = { key: 'vmScore', dir: -1 };
     else if (analystMode()) state.view.sort = { key: 'anUp', dir: -1 };
@@ -5187,7 +5339,7 @@ function bind() {
       state.view.funnel = e.target.value;
       state.view.limit = PAGE;
       if (shortMode()) {
-        state.view.sort = etfTopMode() ? { key: 'etScore', dir: -1 } : dayMode() ? { key: 'hD', dir: -1 } : vmMode() ? { key: 'vmScore', dir: -1 } : analystMode() ? { key: 'anUp', dir: -1 } : solidMode() ? { key: 'tScore', dir: -1 } : qualityMode() ? { key: 'qScore', dir: -1 } : { key: 'np' + state.view.np, dir: -1 };
+        state.view.sort = stockTopMode() ? { key: 'stScore', dir: -1 } : etfTopMode() ? { key: 'etScore', dir: -1 } : dayMode() ? { key: 'hD', dir: -1 } : vmMode() ? { key: 'vmScore', dir: -1 } : analystMode() ? { key: 'anUp', dir: -1 } : solidMode() ? { key: 'tScore', dir: -1 } : qualityMode() ? { key: 'qScore', dir: -1 } : { key: 'np' + state.view.np, dir: -1 };
         if (window.matchMedia?.('(max-width: 700px)').matches) setMview('short');
       } else if (mgMode()) state.view.sort = { key: 'maxGrowth', dir: -1 };
       else if (npViewSort(state.view.sort.key) || state.view.sort.key === 'maxGrowth') state.view.sort = { key: 'projOpt', dir: -1 };
@@ -5248,7 +5400,7 @@ function bind() {
       if (s.key === key) s.dir = -s.dir;
       else {
         s.key = key;
-        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', 'meanRev', 'gConf', 'etScore', 'projOpt2555', 'effMax', ...PO_COLS.map((c) => c[0]), ...PV_COLS.map((c) => c[0]), 'bol365', 'bol730', 'bol1095', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
+        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', 'meanRev', 'gConf', 'stScore', 'etScore', 'ev2555', ...EV_COLS.map((c) => c[0]), 'projOpt2555', ...PO_COLS.map((c) => c[0]), ...PV_COLS.map((c) => c[0]), 'bol365', 'bol730', 'bol1095', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
       }
       render();
     }

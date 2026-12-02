@@ -44,36 +44,37 @@ test('linea di base: quota delle sedute dell’ultimo anno sotto il prezzo di un
 });
 
 // ETF che supera tutti i criteri
-const GOOD = { po3: 0.09, po5: 0.18, po7: 0.27, eff: 0.13, growth: 0.04, analysts: 0.25, anWarn: false, below: 0.02, leveraged: false };
+const GOOD = { ev3: 120, ev5: 220, ev7: 330, eff: 0.3, growth: 0.04, below: 0.02, leveraged: false };
 
 test('ETF selezionati: entra solo chi supera insieme tutti i criteri', () => {
   const full = etfTop(GOOD);
-  assert.deepEqual([full.pass, full.passed, full.total], [true, 7, 7]);
-  assert.deepEqual(etfTopChecks(GOOD).map((c) => c.key), ['po3', 'po5', 'po7', 'eff', 'growth', 'analysts', 'below']);
+  assert.deepEqual([full.pass, full.passed, full.total], [true, 6, 6]);
+  // il potenziale secondo gli analisti non è tra i criteri (tolto dall'utente)
+  assert.deepEqual(etfTopChecks(GOOD).map((c) => c.key), ['ev3', 'ev5', 'ev7', 'eff', 'growth', 'below']);
+  assert.equal(etfTop({ ...GOOD, analysts: -0.5, anWarn: true }).pass, true);
   const fail = (o, key) => {
     const x = etfTop({ ...GOOD, ...o });
     assert.equal(x.pass, false, key);
     assert.deepEqual(x.checks.filter((c) => !c.ok).map((c) => c.key), [key]);
   };
-  fail({ po3: ETF_TOP.po3 - 0.001 }, 'po3');
-  fail({ po5: ETF_TOP.po5 - 0.001 }, 'po5');
-  fail({ po7: null }, 'po7'); // dato mancante: criterio non superato
+  fail({ ev3: ETF_TOP.ev3 - 1 }, 'ev3');
+  fail({ ev5: ETF_TOP.ev5 - 1 }, 'ev5');
+  fail({ ev7: null }, 'ev7'); // dato mancante: criterio non superato
   fail({ eff: -0.02 }, 'eff');
   fail({ growth: 0 }, 'growth');
-  fail({ analysts: 0.3, anWarn: true }, 'analysts'); // potenziale non attendibile
   fail({ below: ETF_TOP.below + 0.01 }, 'below'); // troppo tempo sotto la linea di base
   fail({ below: null }, 'below');
   // esattamente alla soglia: passa
-  assert.equal(etfTop({ ...GOOD, po3: ETF_TOP.po3, po5: ETF_TOP.po5, po7: ETF_TOP.po7, eff: ETF_TOP.eff, growth: ETF_TOP.growth, analysts: ETF_TOP.analysts, below: ETF_TOP.below }).pass, true);
+  assert.equal(etfTop({ ...GOOD, ev3: ETF_TOP.ev3, ev5: ETF_TOP.ev5, ev7: ETF_TOP.ev7, eff: ETF_TOP.eff, growth: ETF_TOP.growth, below: ETF_TOP.below }).pass, true);
   // prodotti a leva: mai, anche con tutti i criteri superati
   assert.equal(etfTop({ ...GOOD, leveraged: true }).pass, false);
   assert.equal(etfTop(null), null);
 });
 
-test('ETF selezionati: prima chi supera più criteri, a parità il rendimento corretto per il rischio a 5 anni', () => {
+test('ETF selezionati: prima chi supera più criteri, a parità il rapporto efficiente ÷ volatilità a 5 anni', () => {
   const a = etfTop(GOOD);
-  const b = etfTop({ ...GOOD, po5: 0.3 });
-  const c = etfTop({ ...GOOD, growth: 0, po5: 0.9 }); // un criterio in meno: dietro anche con il 5 anni più alto
+  const b = etfTop({ ...GOOD, ev5: 300 });
+  const c = etfTop({ ...GOOD, growth: 0, ev5: 900 }); // un criterio in meno: dietro anche con il 5 anni più alto
   assert.ok(b.score > a.score && a.score > c.score);
 });
 
@@ -82,9 +83,9 @@ test('ETF selezionati: con meno di 5 che superano tutto, l’elenco si completa 
   const it = (symbol, o = {}) => ({ symbol, x: etfTop({ ...GOOD, ...o }) });
   const full = [it('A'), it('B'), it('C')];
   const near1 = it('N1', { growth: 0 }); // manca 1 criterio
-  const near1b = it('N1b', { growth: 0, po5: 0.4 }); // manca 1 criterio, 5 anni più alto
-  const near2 = it('N2', { growth: 0, analysts: 0.05 }); // mancano 2 criteri
-  const far = it('F', { growth: 0, analysts: 0.05, below: 0.4 }); // mancano 3 criteri: mai
+  const near1b = it('N1b', { growth: 0, ev5: 400 }); // manca 1 criterio, 5 anni più alto
+  const near2 = it('N2', { growth: 0, eff: 0.01 }); // mancano 2 criteri
+  const far = it('F', { growth: 0, eff: 0.01, below: 0.4 }); // mancano 3 criteri: mai
   const lev = it('L', { growth: 0, leveraged: true }); // a leva: mai
   assert.deepEqual([...etfTopFill([...full, near2, near1, far, lev, near1b])].sort(), ['N1', 'N1b']);
   assert.deepEqual([...etfTopFill([it('A'), near2, far])], ['N2']); // 1 solo pieno: entra anche chi ne manca due

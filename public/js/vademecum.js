@@ -43,6 +43,11 @@ export const VM_GROW = { m: 0.1, m3: 0.25, y: 0 };
 export function strongGrowth(v) {
   return !!v && gt(v.hW, 0) && gt(v.hW2, 0) && ge(v.hM, VM_GROW.m) && ge(v.hM3, VM_GROW.m3) && gt(v.hY, VM_GROW.y) && gt(v.trend, 0);
 }
+export const VM_FILL = 5; // «Azioni da comprare» non resta con meno di 5 azioni, se ce ne sono in crescita moderata
+/** Crescita moderata: prezzo in rialzo a 1 settimana, 1 mese, 3 mesi e 1 anno, senza le soglie della crescita forte. */
+export function moderateGrowth(v) {
+  return !!v && gt(v.hW, 0) && gt(v.hM, 0) && gt(v.hM3, 0) && gt(v.hY, 0);
+}
 
 /** Controlli per l'acquisto: [{ key, label, ok, val }]. Un dato mancante non supera il controllo. */
 export function buyChecks(v) {
@@ -84,10 +89,30 @@ export function vmBuy(v) {
   if (!v || (v.type !== 'stock' && v.type !== 'etf')) return null;
   const checks = buyChecks(v).map((c) => ({ ...c, tag: BUY_TAGS[c.key] }));
   const passed = checks.filter((c) => c.ok).length;
-  const grow = v.type !== 'stock' || strongGrowth(v); // azioni: solo quelle fortemente in crescita adesso
-  const base = grow && !v.leveraged && !v.penny && gt(v.pm6Now, 0) && ge(v.pGain, VM.pGain) && gt(v.y1, 0) && gt(v.y3, 0) && gt(v.y5, 0);
+  const grow = v.type !== 'stock' || strongGrowth(v); // azioni: prima quelle fortemente in crescita adesso
+  const rest = !v.leveraged && !v.penny && gt(v.pm6Now, 0) && ge(v.pGain, VM.pGain) && gt(v.y1, 0) && gt(v.y3, 0) && gt(v.y5, 0);
+  const base = grow && rest;
+  // fill: azione in crescita moderata che supera gli altri controlli di base; entra solo per completare l'elenco (vmFill)
+  const fill = v.type === 'stock' && !base && rest && moderateGrowth(v);
   const tie = fin(v.eff) ? Math.max(0, Math.min(0.999, v.eff)) : 0;
-  return { side: 'buy', include: base, passed, total: checks.length, pct: passed / checks.length, score: (passed / checks.length) * 100 + tie, checks };
+  return { side: 'buy', include: base, fill, passed, total: checks.length, pct: passed / checks.length, score: (passed / checks.length) * 100 + tie, checks };
+}
+
+/**
+ * Completamento di «Azioni da comprare» (regola chiesta dall'utente il 2/12/2026): se le azioni in crescita forte sono meno di
+ * `n`, i posti liberi vanno alle migliori per aderenza (a parità, guadagno netto efficiente) tra quelle in crescita moderata.
+ * items: [{ symbol, buy }] con buy = esito di vmBuy. Restituisce l'insieme dei simboli aggiunti.
+ */
+export function vmFill(items, n = VM_FILL) {
+  let strong = 0;
+  const cand = [];
+  for (const x of items || []) {
+    if (x?.buy?.include) strong++;
+    else if (x?.buy?.fill) cand.push(x);
+  }
+  if (strong >= n) return new Set();
+  cand.sort((a, b) => b.buy.score - a.buy.score || (a.symbol < b.symbol ? -1 : 1));
+  return new Set(cand.slice(0, n - strong).map((x) => x.symbol));
 }
 
 /** Segnali di vendita: [{ key, label, on, weight, val }]. Il segnale dell’app (netto ≤ 0 con probabilità < 50%) pesa 3, gli altri 1. */

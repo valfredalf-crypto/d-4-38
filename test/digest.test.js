@@ -52,3 +52,8 @@ test('riepilogo: una notifica per sezione, chiave per fascia di 15 minuti', () =
   assert.notEqual(digestAlerts(sec, now + DIGEST_MS)[0].key, a.key);
   assert.deepEqual(digestAlerts(null), []);
 });
+
+test('acquisto: chi completa l’elenco (crescita moderata) viene dopo chi supera i controlli di ingresso', () => {
+  const list = [{ ...it('M', 0.9), pct: 1, later: true }, { ...it('A', 0.1), pct: 0.62 }, { ...it('B', 0.2), pct: 0.62 }];
+  assert.deepEqual(rankTop(list, 'buy').map((x) => x.symbol), ['B', 'A', 'M']);
+});

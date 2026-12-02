@@ -169,3 +169,26 @@ test('vademecum, azioni da comprare: solo quelle fortemente in crescita adesso',
   // gli ETF non hanno questo requisito
   assert.equal(vmBuy({ ...STOCK, type: 'etf', hM: null, hM3: null, hY: null, trend: null }).include, true);
 });
+
+test('azioni da comprare: con meno di 5 in crescita forte l’elenco si completa con le migliori in crescita moderata', async () => {
+  const { vmFill, moderateGrowth, VM_FILL } = await import('../public/js/vademecum.js');
+  assert.equal(VM_FILL, 5);
+  // crescita moderata: in rialzo a 1 settimana, 1 mese, 3 mesi e 1 anno, sotto le soglie della crescita forte
+  const MOD = { ...STOCK, hM: 0.04, hM3: 0.09 };
+  assert.equal(moderateGrowth(MOD), true);
+  const mod = vmBuy(MOD);
+  assert.deepEqual([mod.include, mod.fill, mod.pct], [false, true, 1]);
+  assert.equal(vmBuy(STOCK).fill, false); // crescita forte: entra da sola
+  assert.equal(vmBuy({ ...MOD, hM3: -0.01 }).fill, false); // in calo a 3 mesi: non completa l'elenco
+  assert.equal(vmBuy({ ...MOD, pGain: 0.5 }).fill, false); // gli altri controlli di base valgono comunque
+  assert.equal(vmBuy({ ...ETF, hW: 0.01, hM: 0.01, hM3: 0.01, hY: 0.01 }).fill, false); // solo azioni
+  const strong = (s) => ({ symbol: s, buy: vmBuy(STOCK) });
+  const moderate = (s, analysts = 12) => ({ symbol: s, buy: vmBuy({ ...MOD, analysts }) });
+  // 3 in crescita forte: 2 posti liberi, alle migliori per aderenza (M2 ha un controllo in meno)
+  const set = vmFill([strong('A'), strong('B'), strong('C'), moderate('M1'), moderate('M2', 1), moderate('M3'), { symbol: 'X', buy: vmBuy({ ...MOD, y1: -0.1 }) }]);
+  assert.deepEqual([...set].sort(), ['M1', 'M3']);
+  // 5 o più in crescita forte: nessuna aggiunta
+  assert.equal(vmFill([strong('A'), strong('B'), strong('C'), strong('D'), strong('E'), moderate('M1')]).size, 0);
+  assert.equal(vmFill([moderate('M1')]).size, 1);
+  assert.equal(vmFill(null).size, 0);
+});

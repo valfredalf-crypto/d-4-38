@@ -34,9 +34,10 @@ export function rankTop(items, side = 'buy', n = DIGEST_N) {
   const ok = (items || []).filter((x) => x && x.symbol && x.include && fin(x.gain));
   const sc = (x) => (fin(x.score) ? x.score : 0);
   const hi = (x) => (fin(x.pct) && x.pct >= DIGEST_MIN_PCT ? 1 : 0); // prima chi ha aderenza elevata, poi il guadagno
+  const lead = (x) => (x.later ? 0 : 1); // later: aggiunto per completare l'elenco (azioni in crescita moderata), dopo gli altri
   return (side === 'sell'
     ? ok.sort((a, b) => sc(b) - sc(a) || a.gain - b.gain || cmp(a, b))
-    : ok.filter((x) => x.gain > 0).sort((a, b) => hi(b) - hi(a) || b.gain - a.gain || sc(b) - sc(a) || cmp(a, b))
+    : ok.filter((x) => x.gain > 0).sort((a, b) => lead(b) - lead(a) || hi(b) - hi(a) || b.gain - a.gain || sc(b) - sc(a) || cmp(a, b))
   ).slice(0, n);
 }
 

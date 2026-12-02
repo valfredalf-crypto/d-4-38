@@ -17,7 +17,7 @@ import { DEFAULT_OUTLOOK } from './outlook.js';
 import { qualityScore } from './quality.js';
 import { WATCH_KEY, FAV_FOLDER, parseWatch, addWatch, removeWatch, cardFileName, cardDocument } from './watch.js';
 import { buildPdf } from './pdf.js';
-import { VM_SECTIONS, vmBuy, vmSell, vmShort } from './vademecum.js';
+import { VM_SECTIONS, vmBuy, vmSell, vmShort, vmFill } from './vademecum.js';
 import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
 import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
@@ -557,7 +557,7 @@ function filtered() {
   return state.instruments.filter((i) => {
     if (watch && !watchSet.has(i.symbol)) return false;
     // breve orizzonte: azioni ed ETF a leva; le altre sezioni del vademecum: azioni oppure ETF, senza leva
-    if (vm && ((vm.side === 'short' ? !(i.type === 'stock' || (i.type === 'etf' && i.leveraged)) : i.type !== vm.type || i.leveraged) || (!needle && !vmCached(i)?.[vm.side]?.include))) return false;
+    if (vm && ((vm.side === 'short' ? !(i.type === 'stock' || (i.type === 'etf' && i.leveraged)) : i.type !== vm.type || i.leveraged) || (!needle && !vmIncluded(i, vm.side)))) return false;
     // filtro per punteggio di aderenza (non si applica alla ricerca per nome o ISIN)
     if (vm && !needle && vmMin() > 0 && !((vmCached(i)?.[vm.side]?.pct ?? 0) >= vmMin() - 1e-9)) return false;
     if (quality && !needle && !qCached(i)?.pass) return false;
@@ -1147,6 +1147,27 @@ function vmCached(inst) {
   m.v.set('vm', { q, x });
   return x;
 }
+// «Azioni da comprare» non resta quasi vuota: se le azioni in crescita forte sono meno di 5, i posti liberi vanno alle migliori
+// per aderenza tra quelle in crescita moderata (vmFill). L'insieme si ricalcola quando cambiano dati o impostazioni.
+let vmFillMemo = null;
+function vmFillSet() {
+  const key = `${state.liveVersion}|${state.dataVersion}|${npCfgKey()}`;
+  if (vmFillMemo && vmFillMemo.key === key && vmFillMemo.quotes === state.quotes && vmFillMemo.results === state.results) return vmFillMemo.set;
+  const items = [];
+  for (const i of state.instruments) {
+    if (i.type !== 'stock' || i.leveraged) continue;
+    const buy = vmCached(i)?.buy;
+    if (buy && (buy.include || buy.fill)) items.push({ symbol: i.symbol, buy });
+  }
+  vmFillMemo = { key, quotes: state.quotes, results: state.results, set: vmFill(items) };
+  return vmFillMemo.set;
+}
+// Lo strumento è nella sezione? Supera i controlli di ingresso, oppure (azioni da comprare) completa l'elenco
+const vmAdded = (i, x) => !!x && x.side === 'buy' && !x.include && !!x.fill && i.type === 'stock' && vmFillSet().has(i.symbol);
+function vmIncluded(i, side) {
+  const x = vmCached(i)?.[side];
+  return !!x && (!!x.include || vmAdded(i, x));
+}
 function vmHeads() {
   const m = vmMode();
   const on = state.view.sort.key === 'vmScore';
@@ -1187,7 +1208,8 @@ function vmCells(r) {
   const tip = x.checks.map((c) => `${c.ok ? '✓' : '✗'} ${c.label}`).join(' · ');
   const list = x.checks.filter((c) => (buy ? !c.ok : c.ok)).map((c) => c.val ? `${c.tag} (${c.val})` : c.tag);
   const sub = buy ? (list.length ? `manca: ${list.slice(0, 3).join(', ')}${list.length > 3 ? '…' : ''}` : 'tutti superati') : list.slice(0, 3).join(', ') + (list.length > 3 ? '…' : '');
-  return `<td class="num q-col" title="${esc(tip)}"><b class="big ${buy ? 'pos' : 'neg'}">${Math.round(x.pct * 100)}%</b><span class="eur">${x.passed}/${x.total}${sub ? ' · ' + esc(sub) : ''}</span></td>`;
+  const added = vmAdded(r.inst, x) ? '<b>crescita moderata</b> · ' : ''; // completa l'elenco: non supera le soglie della crescita forte
+  return `<td class="num q-col" title="${esc(tip)}"><b class="big ${buy ? 'pos' : 'neg'}">${Math.round(x.pct * 100)}%</b><span class="eur">${added}${x.passed}/${x.total}${sub ? ' · ' + esc(sub) : ''}</span></td>`;
 }
 const shortMode = () => !!vmMode() || state.view.funnel === 'short' || state.view.funnel === 'solid' || state.view.funnel === 'analyst' || state.view.funnel === 'watch' || state.view.funnel === 'quality';
 // Sezione «Qualità»: stesse colonne di «Netto più probabile», con davanti punteggio, qualità della crescita, asimmetria del
@@ -1939,7 +1961,8 @@ function rowValuesCalc(i) {
   }
   // sezioni del vademecum: aderenza (acquisto) o segnali (vendita) secondo la sezione aperta
   Object.defineProperty(v, 'vm', { enumerable: false, configurable: true, get: () => { const m = vmMode(); return m ? vmCached(i)?.[m.side] ?? null : null; } });
-  Object.defineProperty(v, 'vmScore', { enumerable: false, configurable: true, get: () => v.vm?.score ?? null });
+  // nelle sezioni «da comprare» chi supera i controlli di ingresso sta davanti a chi completa l'elenco (crescita moderata)
+  Object.defineProperty(v, 'vmScore', { enumerable: false, configurable: true, get: () => { const x = v.vm; return x ? x.score + (x.side === 'buy' && x.include ? 1000 : 0) : null; } });
   return v;
 }
 
@@ -2110,7 +2133,7 @@ function render() {
       sn.innerHTML = m.side === 'short'
         ? `<b>${m.label}: ${n} strumenti</b> con il rialzo atteso più alto nel breve periodo: netto più probabile a 90 giorni di almeno il 5%, positivo a 30 giorni, probabilità di guadagno a 90 giorni di almeno il 55% · ordinati per <b>aderenza</b> ai controlli del vademecum letti sul breve (7, 30 e 90 giorni, direzione a 6 mesi, tenuta a 1 anno, perdita nel caso sfavorevole, qualità), a parità per netto a 90 giorni · <b>⚠ rischio alto</b>: le previsioni sotto l’anno sono le meno verificate; gli ETF a leva amplificano guadagni e perdite e perdono valore se tenuti a lungo${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
         : m.side === 'buy'
-        ? `<b>${m.label}: ${n} ${m.type === 'stock' ? 'azioni' : 'ETF'}</b> che superano i controlli di base del vademecum: ${m.type === 'stock' ? '<b>prezzo fortemente in crescita adesso</b> (in rialzo a 1 settimana e 14 giorni, almeno +10% a 1 mese e +25% a 3 mesi, in rialzo a 1 anno, tendenza a 30 giorni positiva), ' : ''}prezzo più probabile a 6 mesi sopra il prezzo attuale, probabilità di guadagno a 1 anno di almeno il 55%, netto più probabile positivo a 1, 3 e 5 anni · ordinati per <b>aderenza</b>: percentuale di tutti i controlli superati (rischio e qualità compresi), a parità per guadagno netto efficiente · sotto la percentuale i controlli che mancano${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
+        ? `<b>${m.label}: ${n} ${m.type === 'stock' ? 'azioni' : 'ETF'}</b> che superano i controlli di base del vademecum: ${m.type === 'stock' ? '<b>prezzo fortemente in crescita adesso</b> (in rialzo a 1 settimana e 14 giorni, almeno +10% a 1 mese e +25% a 3 mesi, in rialzo a 1 anno, tendenza a 30 giorni positiva), ' : ''}prezzo più probabile a 6 mesi sopra il prezzo attuale, probabilità di guadagno a 1 anno di almeno il 55%, netto più probabile positivo a 1, 3 e 5 anni${m.type === 'stock' ? ' · se le azioni in crescita forte sono meno di 5, l’elenco si completa con le migliori per aderenza tra quelle in <b>crescita moderata</b> (in rialzo a 1 settimana, 1 mese, 3 mesi e 1 anno, stessi altri controlli), mostrate dopo' : ''} · ordinati per <b>aderenza</b>: percentuale di tutti i controlli superati (rischio e qualità compresi), a parità per guadagno netto efficiente · sotto la percentuale i controlli che mancano${when} · <b>stime del modello, non una raccomandazione di investimento</b>`
         : `<b>${m.label}: ${n} ${m.type === 'stock' ? 'azioni' : 'ETF'}</b> con il segnale di vendita dell’app (netto più probabile zero o negativo con probabilità di guadagno sotto il 50%) oppure con il prezzo più probabile a 6 mesi oltre il 5% sotto il prezzo attuale · ordinati per <b>peso dei segnali accesi</b>, a parità per previsione a 6 mesi peggiore · riguarda tutti gli strumenti in elenco, non solo quelli che possiedi${when} · <b>stime del modello, non una raccomandazione di investimento</b>`;
     }
     if (qualityMode()) {
@@ -4301,7 +4324,7 @@ async function vmScanTops() {
         const short = m.side === 'short';
         if (short ? !(i.type === 'stock' || i.leveraged) : i.type !== m.type || i.leveraged) continue;
         const x = c[m.side];
-        if (!x?.include || x.pct < VM_MIN_PCT) continue;
+        if (!x || !(x.include || vmAdded(i, x)) || x.pct < VM_MIN_PCT) continue;
         const g = npCached(i, short ? 90 : 1825);
         const near = npCached(i, short ? 30 : 365);
         lists[key].push({ symbol: i.symbol, isin: i.isin || '', name: i.name, pct: x.pct, passed: x.passed, total: x.total, gain: g?.median ?? null, p: g?.p ?? null, more: Number.isFinite(near?.median) ? `${short ? 'a 30 giorni' : 'a 1 anno'} ${pct(near.median, true, 1)}` : '' });
@@ -4325,7 +4348,7 @@ function vmTrackedNow(prev) {
     const sell = c.sell;
     const f6 = npCached(i, PM6_DAYS)?.pxF;
     const pm6 = f6 != null && state.quotes[symbol]?.priceEur > 0 ? f6 - 1 : null;
-    out[symbol] = { name: i.name, isin: i.isin || '', sellApp: !!sell?.checks.find((k) => k.key === 'app')?.ok, sellDir: pm6 != null && pm6 < -0.05, stillBuy: c[side] ? !!c[side].include : null, signals: (sell?.checks || []).filter((k) => k.ok).map((k) => k.tag), pm6 };
+    out[symbol] = { name: i.name, isin: i.isin || '', sellApp: !!sell?.checks.find((k) => k.key === 'app')?.ok, sellDir: pm6 != null && pm6 < -0.05, stillBuy: c[side] ? vmIncluded(i, side) : null, signals: (sell?.checks || []).filter((k) => k.ok).map((k) => k.tag), pm6 };
   }
   return out;
 }
@@ -4406,7 +4429,8 @@ async function digestScan() {
       if (!i.leveraged) {
         const pf = state.quotes[i.symbol]?.perf;
         const grow = i.type === 'stock' && pf && Number.isFinite(pf.m) && Number.isFinite(pf.m3) ? `prezzo: 1 mese ${pct(pf.m, true, 1)}, 3 mesi ${pct(pf.m3, true, 1)}${Number.isFinite(pf.y) ? `, 1 anno ${pct(pf.y, true, 1)}` : ''}` : '';
-        lists[i.type === 'stock' ? 'vmBuyStock' : 'vmBuyEtf'].push({ ...row(lt, c.buy), more: grow });
+        const added = vmAdded(i, c.buy); // completa l'elenco delle azioni da comprare: dopo quelle in crescita forte
+        lists[i.type === 'stock' ? 'vmBuyStock' : 'vmBuyEtf'].push({ ...row(lt, c.buy), include: !!c.buy?.include || added, later: added, more: added ? `crescita moderata${grow ? ` · ${grow}` : ''}` : grow });
         lists[i.type === 'stock' ? 'vmSellStock' : 'vmSellEtf'].push(row(lt, c.sell));
       }
       if (i.type === 'stock' || i.leveraged) {

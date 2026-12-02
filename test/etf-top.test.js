@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ETF_TOP, ETF_TOP_MIN, ETF_TOP_MISS, etfTop, etfTopChecks, etfTopFill } from '../public/js/etf-top.js';
+import { ETF_TOP, ETF_TOP_MIN, ETF_TOP_MISS, etfTop, etfTopChecks, etfTopFill, growthWeighted } from '../public/js/etf-top.js';
 import { belowBaseline, baselineFields } from '../public/js/range.js';
 import { performanceFrom } from '../lib/market.js';
 
@@ -44,37 +44,37 @@ test('linea di base: quota delle sedute dell’ultimo anno sotto il prezzo di un
 });
 
 // ETF che supera tutti i criteri
-const GOOD = { ev3: 120, ev5: 220, ev7: 330, eff: 0.3, growth: 0.04, below: 0.02, leveraged: false };
+const GOOD = { rw3: ETF_TOP.rw3 + 0.02, rw5: ETF_TOP.rw5 + 0.03, rw7: ETF_TOP.rw7 + 0.04, eff: 0.3, growth: 0.04, below: 0.02, leveraged: false };
 
 test('ETF selezionati: entra solo chi supera insieme tutti i criteri', () => {
   const full = etfTop(GOOD);
   assert.deepEqual([full.pass, full.passed, full.total], [true, 6, 6]);
   // il potenziale secondo gli analisti non è tra i criteri (tolto dall'utente)
-  assert.deepEqual(etfTopChecks(GOOD).map((c) => c.key), ['ev3', 'ev5', 'ev7', 'eff', 'growth', 'below']);
+  assert.deepEqual(etfTopChecks(GOOD).map((c) => c.key), ['rw3', 'rw5', 'rw7', 'eff', 'growth', 'below']);
   assert.equal(etfTop({ ...GOOD, analysts: -0.5, anWarn: true }).pass, true);
   const fail = (o, key) => {
     const x = etfTop({ ...GOOD, ...o });
     assert.equal(x.pass, false, key);
     assert.deepEqual(x.checks.filter((c) => !c.ok).map((c) => c.key), [key]);
   };
-  fail({ ev3: ETF_TOP.ev3 - 1 }, 'ev3');
-  fail({ ev5: ETF_TOP.ev5 - 1 }, 'ev5');
-  fail({ ev7: null }, 'ev7'); // dato mancante: criterio non superato
+  fail({ rw3: ETF_TOP.rw3 - 0.001 }, 'rw3');
+  fail({ rw5: ETF_TOP.rw5 - 0.001 }, 'rw5');
+  fail({ rw7: null }, 'rw7'); // dato mancante: criterio non superato
   fail({ eff: -0.02 }, 'eff');
   fail({ growth: 0 }, 'growth');
   fail({ below: ETF_TOP.below + 0.01 }, 'below'); // troppo tempo sotto la linea di base
   fail({ below: null }, 'below');
   // esattamente alla soglia: passa
-  assert.equal(etfTop({ ...GOOD, ev3: ETF_TOP.ev3, ev5: ETF_TOP.ev5, ev7: ETF_TOP.ev7, eff: ETF_TOP.eff, growth: ETF_TOP.growth, below: ETF_TOP.below }).pass, true);
+  assert.equal(etfTop({ ...GOOD, rw3: ETF_TOP.rw3, rw5: ETF_TOP.rw5, rw7: ETF_TOP.rw7, eff: ETF_TOP.eff, growth: ETF_TOP.growth, below: ETF_TOP.below }).pass, true);
   // prodotti a leva: mai, anche con tutti i criteri superati
   assert.equal(etfTop({ ...GOOD, leveraged: true }).pass, false);
   assert.equal(etfTop(null), null);
 });
 
-test('ETF selezionati: prima chi supera più criteri, a parità il rapporto efficiente ÷ volatilità a 5 anni', () => {
+test('ETF selezionati: prima chi supera più criteri, a parità il rendimento per il rischio ponderato per la crescita a 5 anni', () => {
   const a = etfTop(GOOD);
-  const b = etfTop({ ...GOOD, ev5: 300 });
-  const c = etfTop({ ...GOOD, growth: 0, ev5: 900 }); // un criterio in meno: dietro anche con il 5 anni più alto
+  const b = etfTop({ ...GOOD, rw5: GOOD.rw5 + 0.1 });
+  const c = etfTop({ ...GOOD, growth: 0, rw5: 3 }); // un criterio in meno: dietro anche con il 5 anni più alto
   assert.ok(b.score > a.score && a.score > c.score);
 });
 
@@ -83,7 +83,7 @@ test('ETF selezionati: con meno di 5 che superano tutto, l’elenco si completa 
   const it = (symbol, o = {}) => ({ symbol, x: etfTop({ ...GOOD, ...o }) });
   const full = [it('A'), it('B'), it('C')];
   const near1 = it('N1', { growth: 0 }); // manca 1 criterio
-  const near1b = it('N1b', { growth: 0, ev5: 400 }); // manca 1 criterio, 5 anni più alto
+  const near1b = it('N1b', { growth: 0, rw5: GOOD.rw5 + 0.2 }); // manca 1 criterio, 5 anni più alto
   const near2 = it('N2', { growth: 0, eff: 0.01 }); // mancano 2 criteri
   const far = it('F', { growth: 0, eff: 0.01, below: 0.4 }); // mancano 3 criteri: mai
   const lev = it('L', { growth: 0, leveraged: true }); // a leva: mai
@@ -91,4 +91,21 @@ test('ETF selezionati: con meno di 5 che superano tutto, l’elenco si completa 
   assert.deepEqual([...etfTopFill([it('A'), near2, far])], ['N2']); // 1 solo pieno: entra anche chi ne manca due
   assert.equal(etfTopFill([...full, it('D'), it('E'), near1]).size, 0); // già 5 che superano tutto: nessuna aggiunta
   assert.equal(etfTopFill(null).size, 0);
+});
+
+test('rendimento per il rischio ponderato per la crescita attesa: la crescita lo aumenta o lo riduce in proporzione', () => {
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-12, `${a} ≠ ${b}`);
+  near(growthWeighted(0.35, 0.06), 0.371); // +35% × (1 + 6%)
+  near(growthWeighted(0.35, -0.06), 0.329);
+  near(growthWeighted(0.35, 0), 0.35);
+  // rendimento negativo: una crescita positiva lo migliora, una negativa lo peggiora (mai il contrario)
+  near(growthWeighted(-0.1, 0.2), -0.08);
+  near(growthWeighted(-0.1, -0.2), -0.12);
+  // sempre crescente nella crescita e nel rendimento
+  assert.ok(growthWeighted(0.2, 0.05) > growthWeighted(0.2, 0.01) && growthWeighted(0.25, 0.05) > growthWeighted(0.2, 0.05));
+  // crescita limitata a ±100%: il segno del rendimento non si ribalta
+  near(growthWeighted(0.2, -3), 0);
+  near(growthWeighted(0.2, 5), 0.4);
+  // un dato mancante non vale zero: nessun valore
+  for (const [a, b] of [[null, 0.05], [0.2, null], [undefined, 0.05], [0.2, NaN], [Infinity, 0.05]]) assert.equal(growthWeighted(a, b), null);
 });

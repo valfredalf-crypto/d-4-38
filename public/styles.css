@@ -269,9 +269,9 @@ table.mini .num { white-space: nowrap; }
   /* Telefono, vista "Previsioni": Guadagno finale (3), finale ottimizzato (4), CAGR netto atteso (5), 019/perdita (6), crescita (7) */
   #table th:nth-child(n+8), #table td:nth-child(n+8) { display: none; }
   .mobile-view { display: flex; }
-  /* Vista "Previsioni": anche il rendimento netto corretto per il rischio a 1, 2 e 3 anni (43–45) e il guadagno efficiente ÷ volatilità (46–49) */
-  body:not(.mview-perf):not(.mview-risk):not(.mview-prob):not(.mview-short):not(.np-mode) #table th:nth-child(n+43):nth-child(-n+49),
-  body:not(.mview-perf):not(.mview-risk):not(.mview-prob):not(.mview-short):not(.np-mode) #table td:nth-child(n+43):nth-child(-n+49) { display: table-cell; }
+  /* Vista "Previsioni": anche il rendimento netto corretto per il rischio a 1, 2 e 3 anni (43–45) il guadagno efficiente ÷ volatilità (46–49) e il CAGR netto atteso a 1, 3 e 7 anni (50–52) */
+  body:not(.mview-perf):not(.mview-risk):not(.mview-prob):not(.mview-short):not(.np-mode) #table th:nth-child(n+43):nth-child(-n+52),
+  body:not(.mview-perf):not(.mview-risk):not(.mview-prob):not(.mview-short):not(.np-mode) #table td:nth-child(n+43):nth-child(-n+52) { display: table-cell; }
   /* Vista "Andamento": variazioni oggi / 1 mese / 3 mesi / 1 anno (15–18) */
   body.mview-perf #table th:nth-child(n+15):nth-child(-n+18), body.mview-perf #table td:nth-child(n+15):nth-child(-n+18),
   body.mview-perf #table th:nth-child(n+36):nth-child(-n+37), body.mview-perf #table td:nth-child(n+36):nth-child(-n+37) { display: table-cell; } /* 36–37: Momentum e Crescita confermata */

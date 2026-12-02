@@ -24,7 +24,7 @@ import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
 import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
-import { project, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
+import { project, mddAdjusted, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
 // Rendimenti passati netti con le stesse regole del guadagno netto (costi ordine, spread, tasse).
 function netPerf(gross, inst) {
@@ -1411,6 +1411,41 @@ function evHeads() {
     return th;
   });
 }
+// CAGR netto atteso a 1, 3, 5 e 7 anni (indicatore chiesto dall'utente il 2/12/2026): la stessa formula della colonna
+// «CAGR netto atteso 5a» della classifica principale letta a ogni orizzonte. Guadagno netto della proiezione al periodo
+// (capitale × (1 + CAGR atteso − TER)^anni − capitale, meno l'imposta sulla plusvalenza) × (1 − MDD storico).
+// Il MDD storico è lo stesso a ogni orizzonte: è la perdita massima dal picco nello storico dello strumento.
+// [chiave, anni, periodo, etichetta breve]
+const CG_COLS = [['cg365', 1, '1 anno', '1a'], ['cg1095', 3, '3 anni', '3a'], ['cg1825', 5, '5 anni', '5a'], ['cg2555', 7, '7 anni', '7a']];
+const CG_STATIC = CG_COLS.filter((c) => c[1] !== 5); // nella classifica classica il 5 anni c'è già
+function cgOf(i, r, y) {
+  if (!r || r.error) return null;
+  const pp = poPP(i, r, scenarioCagr(r));
+  if (!pp) return null;
+  const net = project(pp, state.settings.mc.amount || 10000, y).netPct;
+  const value = mddAdjusted(net, r.sim?.histMdd);
+  if (value == null) return null;
+  const m = r.sim?.histMdd;
+  return { net, mdd: m != null && Number.isFinite(m) ? Math.min(1, Math.max(0, m)) : null, value };
+}
+const cgTitle = ([, , period]) => `CAGR netto atteso a ${period}, in euro sul capitale impostato e in percentuale: guadagno netto previsto a ${period} × (1 − MDD storico). Guadagno netto = capitale × (1 + CAGR atteso − TER)^anni − capitale, meno l’imposta sulla plusvalenza. MDD storico = perdita massima dal picco nello storico di 10 anni: è lo stesso a ogni orizzonte. Esempio: netto +38% con MDD 14% dà +32,7%. Stessa formula della colonna «CAGR netto atteso 5a». Più alto è meglio. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+function cgCell(inst, col, extra = '') {
+  const x = cgOf(inst, state.results[inst.symbol], col[1]);
+  if (!x) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca la previsione per questo strumento">–</td>`;
+  const tip = x.mdd != null ? `Guadagno netto a ${col[2]} ${pct(x.net, true, 1)} × (1 − MDD storico ${pct(x.mdd, false, 0)})` : `Guadagno netto a ${col[2]} ${pct(x.net, true, 1)}; MDD storico non disponibile: nessuna riduzione`;
+  return `<td class="num pv-col${extra} ${cls(x.value)}" title="${tip}"><b class="big">${x.value > 0 ? '+' : ''}${Math.round(x.value * (state.settings.mc.amount || 10000)).toLocaleString('it-IT')} €</b><span class="eur">${pct(x.value, true, 1)}${x.mdd != null ? ` · MDD ${pct(x.mdd, false, 0)}` : ''}</span></td>`;
+}
+function cgHeads() {
+  return CG_COLS.map((col) => {
+    const th = document.createElement('th');
+    const on = state.view.sort.key === col[0];
+    th.className = 'num pv-col' + (on ? ' sorted' : '');
+    th.dataset.sort = col[0];
+    th.title = cgTitle(col);
+    th.innerHTML = `<span class="l">CAGR netto atteso ${col[2]}</span><span class="s">CAGR netto ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    return th;
+  });
+}
 const PV_COLS = [
   ['pv365x25', 365, 0.25, 'vol1y', '1 anno', '1a'],
   ['pv1095x25', 1095, 0.25, 'vol3y', '3 anni', '3a'],
@@ -2233,7 +2268,7 @@ function rowValuesCalc(i) {
     proj: (() => {
       const g = r && !r.error ? projOf(i, r, scenarioCagr(r))?.netPct ?? null : null;
       if (g == null) return null;
-      return sim?.histMdd != null ? g * (1 - Math.min(1, sim.histMdd)) : g;
+      return mddAdjusted(g, sim?.histMdd);
     })(),
     cagr: (() => { const sc = r && !r.error ? scenarioCagr(r) : null; if (sc != null) return sc; return r && !r.error ? r.forward?.expected ?? null : null; })(),
     // Guadagno finale ottimizzato: media dei 3 scenari (pessimistico 2%, moderato 7%, ottimistico 10%)
@@ -2414,6 +2449,7 @@ function rowValuesCalc(i) {
   Object.defineProperty(v, 'stScore', { enumerable: false, configurable: true, get: () => (i.type === 'stock' ? stockTopCached(i)?.score ?? null : null) });
   Object.defineProperty(v, 'etScore', { enumerable: false, configurable: true, get: () => (i.type === 'etf' ? etfTopCached(i)?.score ?? null : null) });
   Object.defineProperty(v, 'projOpt2555', { enumerable: false, configurable: true, get: () => projOptAt(i, r, 7) });
+  for (const [k, y] of CG_COLS) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => cgOf(i, r, y)?.value ?? null });
   for (const [k, y] of [['rw1095', 3], ['rw1825', 5], ['rw2555', 7]]) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => growthWeighted(projOptAt(i, r, y), gcOf(i).value) });
   for (const col of PO_COLS) Object.defineProperty(v, col[0], { enumerable: false, configurable: true, get: () => (col[1] === 5 ? v.projOpt : projOptAt(i, r, col[1])) });
   Object.defineProperty(v, 'gConf', { enumerable: false, configurable: true, get: () => gcOf(i).value });
@@ -2560,10 +2596,11 @@ function render() {
     if (dayMode()) { const th = dayHead(); after.after(th); after = th; }
     if (etfTopMode()) for (const th of [...etHeads(0, ET_FIRST), etScoreHead(), ...etHeads(ET_FIRST)]) { after.after(th); after = th; }
     if (stockTopMode()) for (const th of [stScoreHead(), ...stHeads()]) { after.after(th); after = th; }
-    if (evFront()) for (const th of evHeads()) { after.after(th); after = th; }
+    if (evFront()) for (const th of [...cgHeads(), ...evHeads()]) { after.after(th); after = th; } // CAGR netto atteso per primo, poi efficiente ÷ volatilità
     if (analystMode()) for (const th of anHeads()) { after.after(th); after = th; }
     if (qualityMode()) for (const th of qHeads()) { after.after(th); after = th; }
     if (vmMode()) for (const th of vmHeads()) { after.after(th); after = th; }
+    if (!evFront()) for (const th of cgHeads()) { after.after(th); after = th; } // CAGR netto atteso a 1, 3, 5 e 7 anni
     for (const [d, l] of NP_PERIODS) {
       const th = document.createElement('th');
       th.className = 'num np-col' + (state.view.sort.key === 'np' + d ? ' sorted' : '');
@@ -2733,10 +2770,11 @@ function render() {
         ${dayMode() ? dayCell(r) : ''}
         ${etfTopMode() ? etCells(i, 0, ET_FIRST) + etScoreCell(i) + etCells(i, ET_FIRST) : ''}
         ${stockTopMode() ? stScoreCell(i) + stCells(i) : ''}
-        ${evFront() ? EV_COLS.map((col) => evCell(i, col)).join('') : ''}
+        ${evFront() ? CG_COLS.map((col) => cgCell(i, col)).join('') + EV_COLS.map((col) => evCell(i, col)).join('') : ''}
         ${analystMode() ? anCells(r) : ''}
         ${qualityMode() ? qCells(r) : ''}
         ${vmMode() ? vmCells(r) + gcCell(i, r) + vmEffCells(r) : ''}
+        ${shortMode() && !evFront() ? CG_COLS.map((col) => cgCell(i, col)).join('') : ''}
         ${shortMode() ? NP_PERIODS.map(([d, l]) => { const x = r.npShow?.(d); if (!x) return '<td class="num muted">–</td>'; const tip = `${x.penny ? 'Titolo a centesimi (prezzo sotto 0,50 €): previsione poco affidabile, fuori dalla classifica. ' : ''}${l}: più probabile ${Math.round(x.medianEur)} € · atteso (media) ${Math.round(x.meanEur)} € · probabilità di guadagno ${x.p != null ? Math.round(x.p * 100) + '%' : 'n.d.'} · previsione ${pct(x.rate, true, 1)}/anno${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''}`; return `<td class="num ${cls(x.median)}" title="${tip}"><b class="big">${x.medianEur > 0 ? '+' : ''}${Math.round(x.medianEur).toLocaleString('it-IT')} €</b><span class="eur">${pct(x.median, true, 1)}${x.p != null ? ` · P ${pct(x.p, false, 0)}` : ''}</span></td>`; }).join('') : ''}
         ${shortMode() ? pxCells(r) : ''}
         ${shortMode() ? rangeCells(r) : ''}
@@ -2814,6 +2852,7 @@ function render() {
         ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td>' : DDG_COLS.slice(0, 2).map((col) => ddgCell(i, col, ' pv-static')).join('')}
         ${shortMode() ? '<td class="pv-static"></td><td class="pv-static"></td><td class="pv-static"></td>' : PO_COLS.slice(0, 3).map((col) => poCell(r, col, ' pv-static')).join('')}
         ${shortMode() ? EV_COLS.map(() => '<td class="pv-static"></td>').join('') : EV_COLS.map((col) => evCell(i, col, ' pv-static')).join('')}
+        ${shortMode() ? CG_STATIC.map(() => '<td class="pv-static"></td>').join('') : CG_STATIC.map((col) => cgCell(i, col, ' pv-static')).join('')}
       </tr>`;
     })
     .join('');
@@ -5410,7 +5449,7 @@ function bind() {
       if (s.key === key) s.dir = -s.dir;
       else {
         s.key = key;
-        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', 'meanRev', 'gConf', 'stScore', 'etScore', 'rw1095', 'rw1825', 'rw2555', 'ev2555', ...EV_COLS.map((c) => c[0]), 'projOpt2555', ...PO_COLS.map((c) => c[0]), ...PV_COLS.map((c) => c[0]), 'bol365', 'bol730', 'bol1095', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
+        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', 'meanRev', 'gConf', 'stScore', 'etScore', ...CG_COLS.map((c) => c[0]), 'rw1095', 'rw1825', 'rw2555', 'ev2555', ...EV_COLS.map((c) => c[0]), 'projOpt2555', ...PO_COLS.map((c) => c[0]), ...PV_COLS.map((c) => c[0]), 'bol365', 'bol730', 'bol1095', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
       }
       render();
     }

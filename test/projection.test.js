@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { GEMINI_PORTFOLIO, projectPortfolio, weightedParams, portfolioRisk, stressTest, classifyPortfolio, portfolioStress, stockScenarios, totalPortfolioStress, project } from '../public/js/projection.js';
+import { mddAdjusted, GEMINI_PORTFOLIO, projectPortfolio, weightedParams, portfolioRisk, stressTest, classifyPortfolio, portfolioStress, stockScenarios, totalPortfolioStress, project } from '../public/js/projection.js';
 
 // Il documento arrotonda le potenze a mano (17.261,28 contro 17.259,63 esatti): tolleranza di pochi euro.
 test('proiezione deterministica: riproduce i numeri del documento PRJ-FIN-2026-018', () => {
@@ -116,4 +116,22 @@ test('justETF: estrae patrimonio e TER dalla pagina profilo', async () => {
   assert.equal(r.aum.value, 105187e6);
   assert.equal(r.aum.currency, 'EUR');
   assert.ok(Math.abs(r.ter - 0.002) < 1e-12);
+});
+
+test('CAGR netto atteso a ogni orizzonte: guadagno netto del periodo × (1 − MDD storico)', () => {
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} ≠ ${b}`);
+  near(mddAdjusted(1.3248, 0.96), 1.3248 * 0.04); // esempio della colonna: 13.248 € × 4% = 530 €
+  near(mddAdjusted(0.38, 0.14), 0.3268);
+  near(mddAdjusted(0.38, 0), 0.38);
+  near(mddAdjusted(0.38, 1.2), 0); // MDD oltre il 100% vale 100%
+  near(mddAdjusted(-0.1, 0.5), -0.05);
+  near(mddAdjusted(0.38, null), 0.38); // senza MDD resta il netto
+  near(mddAdjusted(0.38, undefined), 0.38);
+  for (const x of [null, undefined, NaN, Infinity]) assert.equal(mddAdjusted(x, 0.2), null); // senza previsione: nessun valore
+  // orizzonti: stessi parametri, anni diversi; il MDD è lo stesso a ogni orizzonte
+  const pp = { net: 0.07, tax: 0.26 };
+  const at = (y) => mddAdjusted(project(pp, 10000, y).netPct, 0.25);
+  near(at(1), 0.07 * 0.74 * 0.75);
+  near(at(5), (1.07 ** 5 - 1) * 0.74 * 0.75);
+  assert.ok(at(1) < at(3) && at(3) < at(5) && at(5) < at(7));
 });

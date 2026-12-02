@@ -28,6 +28,16 @@ export function weightedParams(rows) {
   return { cagr, ter, tax, net: cagr - ter, weightSum: wSum };
 }
 
+/**
+ * «CAGR netto atteso»: guadagno netto della proiezione ridotto in proporzione alla perdita massima storica dal picco
+ * (MDD, frazione tra 0 e 1): netto × (1 − MDD). Esempio: +132,5% con MDD 96% dà +5,3%. Senza MDD resta il netto.
+ * Un MDD oltre il 100% vale 100%; null se il netto manca.
+ */
+export function mddAdjusted(netPct, histMdd) {
+  if (typeof netPct !== 'number' || !Number.isFinite(netPct)) return null;
+  return histMdd != null && Number.isFinite(histMdd) ? netPct * (1 - Math.min(1, Math.max(0, histMdd))) : netPct;
+}
+
 /** Proiezione a `years` anni di `capital` con i parametri ponderati. */
 export function project(params, capital, years) {
   // Strumenti a distribuzione (params.div = rendimento da dividendo annuo): il dividendo esce dal fondo

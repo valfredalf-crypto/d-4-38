@@ -11,6 +11,7 @@
 //   vol1, vol3   volatilità annua realizzata nell'ultimo anno e negli ultimi 3 anni
 //   mdd          perdita massima dal picco nello storico
 //   b1, b3, b5   guadagno bilanciato della simulazione a 1, 3 e 5 anni: guadagno atteso credibile − 2,25 × perdita attesa
+//   m1, m3, m5   guadagno più probabile (mediana degli scenari) a 1, 3 e 5 anni
 //   leveraged    prodotto a leva o short; penny: azione sotto 0,50 €
 
 /**
@@ -38,7 +39,7 @@ export function validChecks(v, t = VALID) {
   const span = fin(v.vol1) && fin(v.vol3) && v.vol1 > 0 ? v.vol3 / v.vol1 : null;
   const mv = fin(v.mdd) && fin(v.vol) && v.vol > 0 ? v.mdd / v.vol : null;
   return [
-    { key: 'sim', tag: 'simulazione', label: 'Simulazione completa a 1, 3 e 5 anni', ok: fin(v.b1) && fin(v.b3) && fin(v.b5), val: null },
+    { key: 'sim', tag: 'simulazione', label: 'Simulazione completa a 1, 3 e 5 anni', ok: [v.b1, v.b3, v.b5, v.m1, v.m3, v.m5].every(fin), val: null },
     { key: 'years', tag: 'storico corto', label: `Almeno ${t.years} anni di storico reale`, ok: fin(v.years) && v.years >= t.years, val: fin(v.years) ? `${v.years} anni` : null },
     { key: 'trend', tag: 'tendenza', label: `Tendenza passata (Momentum 6m/1y) di almeno il ${Math.round(t.trend * 100)}%`, ok: fin(v.trend) && v.trend >= t.trend, val: pct1(v.trend) },
     { key: 'volRatio', tag: 'volatilità non coerente', label: `Volatilità del modello tra il ${Math.round(t.volRatio[0] * 100)}% e il ${Math.round(t.volRatio[1] * 100)}% di quella realizzata`, ok: between(ratio, t.volRatio), val: pc0(ratio) },
@@ -49,12 +50,19 @@ export function validChecks(v, t = VALID) {
 
 /**
  * Esito: pass = tutti i controlli superati e strumento ammesso (né a leva né a centesimi).
- * score = somma del guadagno bilanciato a 1, 3 e 5 anni (null se la simulazione non è completa): è l'ordine della classifica.
+ * score = ordine della classifica: somma a 1, 3 e 5 anni del guadagno bilanciato (by 'balanced') oppure del guadagno più
+ * probabile, cioè la mediana degli scenari (by 'median'); null se i dati non sono completi.
+ * Quale usare lo dice il confronto sul passato (lib/horizons-backtest.js, 3/12/2026, e taratura a 5 anni): per le azioni i
+ * due indicatori ordinano allo stesso modo (correlazione con il reale 0,14–0,20) e il bilanciato in più pesa il rischio; per
+ * gli ETF il più probabile ordina meglio (0,43 a 1 anno, 0,59 a 3, 0,49 a 5) del bilanciato (−0,28, 0,38, 0,43), che a
+ * 1 anno ha ordinato al contrario. Vedi SCORE_BY.
  */
-export function validated(v, t = VALID) {
+export const SCORE_BY = { stock: 'balanced', etf: 'median' };
+export function validated(v, t = VALID, by = 'balanced') {
   if (!v) return null;
   const checks = validChecks(v, t);
   const excluded = !!v.leveraged || !!v.penny;
-  const score = fin(v.b1) && fin(v.b3) && fin(v.b5) ? v.b1 + v.b3 + v.b5 : null;
+  const xs = by === 'median' ? [v.m1, v.m3, v.m5] : [v.b1, v.b3, v.b5];
+  const score = xs.every(fin) ? xs[0] + xs[1] + xs[2] : null;
   return { pass: !excluded && checks.every((c) => c.ok), score, excluded, checks, failed: checks.filter((c) => !c.ok) };
 }

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { VALID, validChecks, validated } from '../public/js/validated.js';
+import { VALID, SCORE_BY, validChecks, validated } from '../public/js/validated.js';
 
 // Microsoft, dai dati pubblicati il 3/12/2026 dopo la correzione
-const GOOD = { years: 5, trend: 0.065, vol: 0.274, vol1: 0.347, vol3: 0.27, mdd: 0.31, b1: -0.025, b3: 0.111, b5: 0.27, leveraged: false, penny: false };
+const GOOD = { years: 5, trend: 0.065, vol: 0.274, vol1: 0.347, vol3: 0.27, mdd: 0.31, b1: -0.025, b3: 0.111, b5: 0.27, m1: 0.05, m3: 0.164, m5: 0.271, leveraged: false, penny: false };
 
 test('verificati: entra solo chi supera tutti i controlli sui dati', () => {
   const x = validated(GOOD);
@@ -33,7 +33,7 @@ test('verificati: entra solo chi supera tutti i controlli sui dati', () => {
 });
 
 test('verificati: un dato mancante non supera il controllo; leva e titoli a centesimi mai', () => {
-  for (const k of ['trend', 'vol', 'mdd', 'b1', 'b3', 'b5']) assert.equal(validated({ ...GOOD, [k]: null }).pass, false, k);
+  for (const k of ['trend', 'vol', 'mdd', 'b1', 'b3', 'b5', 'm1', 'm3', 'm5']) assert.equal(validated({ ...GOOD, [k]: null }).pass, false, k);
   assert.equal(validated({ ...GOOD, vol1: null, vol3: null }).pass, false);
   assert.equal(validated({ ...GOOD, vol3: undefined }).pass, false); // senza i 3 anni non si può giudicare lo storico
   assert.equal(validated({ ...GOOD, b3: NaN }).score, null);
@@ -43,11 +43,28 @@ test('verificati: un dato mancante non supera il controllo; leva e titoli a cent
 });
 
 test('verificati: ordine per somma del guadagno bilanciato a 1, 3 e 5 anni', () => {
-  const etf = validated({ ...GOOD, b1: 0.023, b3: 0.179, b5: 0.36, vol: 0.158, vol1: 0.15, vol3: 0.15, mdd: 0.33, trend: 0.051 });
+  const etf = validated({ ...GOOD, b1: 0.023, b3: 0.179, b5: 0.36, m1: 0.07, m3: 0.204, m5: 0.354, vol: 0.158, vol1: 0.15, vol3: 0.15, mdd: 0.33, trend: 0.051 });
   const stock = validated(GOOD);
   assert.ok(etf.pass && etf.score > stock.score);
   // i motivi di esclusione sono scritti, con il valore misurato
   const bad = validated({ ...GOOD, years: 3, trend: 0.01 });
   assert.deepEqual(bad.failed.map((c) => c.tag), ['storico corto', 'tendenza']);
   assert.equal(bad.failed[1].val, '+1,0%');
+});
+
+test('verificati: le azioni si ordinano per guadagno prudente, gli ETF per guadagno più probabile', () => {
+  assert.deepEqual(SCORE_BY, { stock: 'balanced', etf: 'median' });
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-12, `${a} ≠ ${b}`);
+  near(validated(GOOD).score, -0.025 + 0.111 + 0.27);
+  near(validated(GOOD, VALID, 'balanced').score, 0.356);
+  near(validated(GOOD, VALID, 'median').score, 0.05 + 0.164 + 0.271);
+  // un ETF obbligazionario (poco rischio, poco guadagno) e uno azionario: il prudente premia il primo, il più probabile il secondo
+  const bond = { ...GOOD, b1: 0.028, b3: 0.07, b5: 0.11, m1: 0.035, m3: 0.08, m5: 0.12, vol: 0.05, vol1: 0.05, vol3: 0.05, mdd: 0.1 };
+  const equity = { ...GOOD, b1: 0.013, b3: 0.17, b5: 0.365, m1: 0.068, m3: 0.208, m5: 0.364, vol: 0.186, vol1: 0.18, vol3: 0.17, mdd: 0.34 };
+  assert.ok(validated(bond, VALID, 'balanced').score < validated(equity, VALID, 'balanced').score); // sulla somma dei tre orizzonti vince comunque l’azionario
+  assert.ok(bond.b1 > equity.b1 && bond.m1 < equity.m1); // ma a 1 anno i due indicatori ordinano al contrario
+  assert.ok(validated(equity, VALID, 'median').score > validated(bond, VALID, 'median').score);
+  // l'esito dei controlli non dipende dall'indicatore scelto per l'ordine
+  assert.equal(validated(GOOD, VALID, 'median').pass, validated(GOOD, VALID, 'balanced').pass);
+  assert.equal(validated({ ...GOOD, m3: null }, VALID, 'median').score, null);
 });

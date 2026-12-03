@@ -8,7 +8,8 @@ import { computeSnapshot } from '../lib/snapshot.js';
 import { seedFromFeed } from '../lib/ls-feed.js';
 import { fileKey, DEFAULT_SETTINGS, BENCHMARK_SYMBOL, CRYPTO_BENCHMARK_SYMBOL } from '../public/js/analyze.js';
 import { runBacktest, backtestPayload } from '../public/js/backtest.js';
-import { predictCheck, withCheck } from '../lib/verify.js';
+import { predictCheck, horizonCheck, withCheck } from '../lib/verify.js';
+import { horizonsBacktest } from '../lib/horizons-backtest.js';
 import { CALIBRATION } from '../public/js/calibration.js';
 
 const OUT = path.resolve(process.env.OUT_DIR || '_site');
@@ -103,12 +104,22 @@ try {
 write('data/backtest.json', backtestPayload(bt, { generatedAt, calibration, calibrationInUse: CALIBRATION }));
 console.log(`Backtest: ${bt.modes.forward.summary?.n ?? 0} strumenti con almeno 7 anni di storico.`);
 // Predittività sul passato tra i controlli pubblicati (un avviso non blocca la pubblicazione)
-const verifyFull = withCheck(verify, predictCheck(bt.modes.forward.summary));
+// Previsioni a 1 e 3 anni: uno strumento ogni quattro, a ogni pubblicazione (lib/horizons-backtest.js)
+let horizons = null;
+try {
+  if (benchmark) horizons = horizonsBacktest(histories, benchmark, { sims: 200, step: 4 });
+} catch (e) {
+  console.error(`Confronto a 1 e 3 anni non riuscito: ${e.message}`);
+}
+if (horizons) {
+  write('data/backtest-horizons.json', horizons);
+  console.log(`Confronto a 1 e 3 anni: ${horizons.forecasts} previsioni su ${horizons.sampled} strumenti.`);
+}
+const verifyFull = withCheck(withCheck(verify, predictCheck(bt.modes.forward.summary)), horizonCheck(horizons?.report));
 if (verifyFull !== verify) {
   write('data/verify.json', verifyFull);
   write('data/meta.json', { ...universe().meta, repo: process.env.GITHUB_REPOSITORY || process.env.SITE_REPO || null, liveBranch: process.env.LIVE_BRANCH || 'live-data', market, static: true, build: BUILD, mock: process.env.MOCK === '1', generatedAt, verify: verifyFull });
-  const pcheck = verifyFull.checks.find((c) => c.id === 'predict');
-  console.log(`Predittività: [${pcheck.level}] ${pcheck.text}`);
+  for (const pcheck of verifyFull.checks.filter((c) => c.id.startsWith('predict'))) console.log(`${pcheck.label}: [${pcheck.level}] ${pcheck.text}`);
 }
 
 console.log(`Sito generato in ${OUT}: ${ok}/${instruments.length} strumenti con dati, ${Object.keys(quotes).length} quotazioni.`);

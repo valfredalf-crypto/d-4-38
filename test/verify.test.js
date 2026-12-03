@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fingerprint, outputHash, resultInvalid, intervalCoverage, rotatingSample, summarize, stability, volCoherence, predictCheck, withCheck, STABILITY_TOL, VOL_RATIO } from '../lib/verify.js';
+import { fingerprint, outputHash, resultInvalid, intervalCoverage, rotatingSample, summarize, stability, volCoherence, predictCheck, withCheck, STABILITY_TOL, VOL_RATIO, horizonCheck } from '../lib/verify.js';
 
 const good = { forward: { expected: 0.08, vol: 0.2 }, sim: { probLoss: 0.2, netGain: 0.3 }, mom: { w1: 0.01, w4: -0.02 } };
 const base = { reproChecked: 60, reproMismatch: [], total: 1000, invalid: [], stale: 10, excluded: 3, priceMismatch: 0, lsCompared: 20, lsDeviating: [], coverage: { n: 900, share: 0.9 }, samples: [] };
@@ -146,4 +146,45 @@ test('predittività sul passato: i numeri del backtest così come sono, avviso s
   assert.deepEqual([v.status, w.status, w.checks.length], ['ok', 'warn', v.checks.length + 1]);
   assert.equal(withCheck(w, { id: 'predict', label: 'x', level: 'ok', text: 'z' }).checks.length, w.checks.length);
   assert.equal(withCheck(v, null), v);
+});
+
+import { horizonStats, horizonsBacktest, HORIZON_ORIGINS } from '../lib/horizons-backtest.js';
+
+test('predittività a 1 e 3 anni: i numeri del confronto, con l’avviso quando il prudente ordina al contrario', () => {
+  const g = (rankMedian, rankBalanced, top, bottom, n = 3000) => ({ n, rankMedian, rankBalanced, topMedian: { real: top, loss: 0.2 }, bottomMedian: { real: bottom, loss: 0.5 } });
+  // i valori misurati il 3/12/2026
+  const report = { stock_1y: g(0.15, 0.14, 0.069, -0.116, 19180), stock_3y: g(0.19, 0.19, 0.213, -0.208, 10146), etf_1y: g(0.43, -0.28, 0.12, 0.03, 3626), etf_3y: g(0.59, 0.38, 0.4, 0.18, 1719) };
+  const c = horizonCheck(report);
+  assert.deepEqual([c.id, c.level], ['predict13', 'ok']);
+  assert.match(c.text, /azioni a 1 anno \(19180 previsioni\): «più probabile» 0,15, guadagno prudente 0,14/);
+  assert.match(c.text, /ETF a 1 anno \(3626 previsioni\): «più probabile» 0,43, guadagno prudente −0,28/);
+  assert.match(c.text, /per ETF a 1 anno il guadagno prudente ha ordinato al contrario/);
+  assert.match(c.text, /Senza le stime degli analisti/);
+  // nessun legame tra previsto e reale: avviso
+  assert.equal(horizonCheck({ ...report, stock_1y: g(0.04, 0.03, 0.01, 0) }).level, 'warn');
+  // senza inversioni non compare l’avvertenza
+  assert.doesNotMatch(horizonCheck({ ...report, etf_1y: g(0.43, 0.2, 0.12, 0.03) }).text, /al contrario/);
+  assert.equal(horizonCheck(null), null);
+  assert.equal(horizonCheck({ stock_1y: g(0.2, 0.2, 0.1, 0) }), null); // un solo gruppo: troppo poco
+});
+
+test('confronto a 1 e 3 anni: statistiche di un gruppo e giro completo su storici sintetici', () => {
+  // 200 previsioni in cui il previsto ordina bene il reale
+  const rows = Array.from({ length: 200 }, (_, k) => ({ real: k / 200 - 0.3 + ((k * 7919) % 13) / 200, pm: k / 400 - 0.1, pq: k / 400 - 0.3, pl: 0.6 - k / 400, pb: k / 500 - 0.1 }));
+  const s = horizonStats(rows);
+  assert.equal(s.n, 200);
+  assert.ok(s.rankMedian > 0.9 && s.rankBalanced > 0.9);
+  assert.ok(s.topMedian.real > s.bottomMedian.real);
+  assert.ok(s.belowP25 >= 0 && s.belowP25 <= 1 && s.belowMedian >= s.belowP25);
+  assert.equal(horizonStats(rows.slice(0, 50)), null); // gruppo troppo piccolo
+  assert.ok(HORIZON_ORIGINS.every(([ago, ys]) => ago >= 52 && ys.every((y) => y === 1 || y === 3)));
+  // giro completo: 8 anni di prezzi settimanali per pochi strumenti (troppo pochi per le statistiche, ma la catena deve reggere)
+  const WEEK = 604800;
+  const mk = (seed, drift) => { let a = seed * 2654435761; const rnd = () => { a = (a ^ (a << 13)) >>> 0; a = (a ^ (a >>> 17)) >>> 0; a = (a ^ (a << 5)) >>> 0; return a / 4294967296 - 0.5; }; const ts = []; const c = [100]; for (let i = 0; i < 420; i++) { ts.push(1.5e9 + i * WEEK); if (i) c.push(c[i - 1] * Math.exp(drift + 0.05 * rnd())); } return { timestamps: ts, closesEur: c }; };
+  const items = [1, 2, 3, 4].map((k) => ({ instrument: { symbol: 'S' + k, name: 'S' + k, type: k % 2 ? 'stock' : 'etf' }, history: mk(k, 0.001 * k) }));
+  const out = horizonsBacktest(items, mk(99, 0.0015), { sims: 40 });
+  assert.equal(out.sampled, 4);
+  assert.ok(out.forecasts > 0);
+  assert.deepEqual(out.report, {}); // meno di 100 previsioni per gruppo: nessuna statistica, nessun numero inventato
+  assert.equal(horizonsBacktest([{ instrument: { symbol: 'L', type: 'etf', leveraged: true }, history: mk(5, 0.001) }], mk(99, 0.0015), { sims: 40 }).sampled, 0); // a leva: esclusi
 });

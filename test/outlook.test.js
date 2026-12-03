@@ -306,3 +306,26 @@ test('freno da volatilità: senza consenso esplicito il modello in uso resta con
   assert.equal(BASE_OUTLOOK.volDrag, 1);
   assert.equal(DEFAULT_OUTLOOK.volDrag, 1);
 });
+
+import { impliedPlausible } from '../public/js/outlook.js';
+
+test('volatilità implicita delle opzioni: non cambia la volatilità del modello, qualunque valore arrivi', () => {
+  // 6 anni di prezzi settimanali con oscillazioni regolari
+  const prices = [100];
+  for (let k = 1; k < 320; k++) prices.push(prices[k - 1] * (1 + 0.002 + 0.03 * Math.sin(k * 1.7)));
+  const timestamps = prices.map((_, k) => 1.5e9 + k * 604800);
+  const go = (fundamentals) => forwardParams({ type: 'stock', prices, timestamps, years: 5, lookbackYears: 10, fundamentals }, B);
+  const none = go(null);
+  assert.ok(none.vol > 0.05);
+  // valore fasullo (4%), valore plausibile, valore assurdo: la volatilità resta quella dello storico
+  for (const iv of [0.04, none.vol, 3]) assert.equal(go({ impliedVol: iv }).vol, none.vol);
+  // resta come informazione solo se plausibile
+  assert.equal(go({ impliedVol: 0.04 }).sigmaImpl, null);
+  assert.equal(go({ impliedVol: none.vol * 1.1 }).sigmaImpl, none.vol * 1.1);
+  assert.equal(impliedPlausible(0.04, 0.25), false);
+  assert.equal(impliedPlausible(0.25, 0.25), true);
+  assert.equal(impliedPlausible(0.125, 0.25), true); // metà: limite accettato
+  assert.equal(impliedPlausible(0.7, 0.25), false);
+  for (const x of [null, undefined, NaN, 0, -0.2]) assert.equal(impliedPlausible(x, 0.25), false);
+  assert.equal(impliedPlausible(0.25, 0), false);
+});

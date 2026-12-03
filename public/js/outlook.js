@@ -94,6 +94,14 @@ export function estimateBeta(ts, prices, bTs, bPrices, years = 5) {
   return { raw, adjusted: 0.67 * raw + 0.33 };
 }
 
+/**
+ * La volatilità implicita letta dalle opzioni è plausibile? Solo se sta tra metà e due volte e mezza quella dello storico:
+ * fuori da lì è quasi sempre un dato sbagliato della fonte (opzioni senza prezzo a mercato chiuso), non un'informazione.
+ */
+export function impliedPlausible(implied, histVol) {
+  return Number.isFinite(implied) && Number.isFinite(histVol) && implied > 0 && histVol > 0 && implied / histVol >= 0.5 && implied / histVol <= 2.5;
+}
+
 export function ewmaVol(rets, lambda) {
   if (!rets.length) return NaN;
   const mean = rets.reduce((s, x) => s + x, 0) / rets.length;
@@ -141,11 +149,15 @@ export function forwardParams(p, settings = {}) {
   // --- Volatilità prospettica
   const sigmaEwma = ewmaVol(rets, s.ewmaLambda);
   const f = p.fundamentals || {};
-  const sigmaImpl = f.impliedVol > 0 ? f.impliedVol : null;
-  // Lungo periodo + regime recente (+ implicita dalle opzioni, quando c'è, con peso 0,3).
+  // Lungo periodo + regime recente: solo dallo storico dei prezzi, come nel modello tarato e verificato sul passato.
   const wE = Math.min(Math.max(s.ewmaWeight, 0), 1);
   const blend = (1 - wE) * sigmaLong + wE * sigmaEwma;
-  const vol = s.volScale * (sigmaImpl ? 0.7 * blend + 0.3 * sigmaImpl : blend);
+  // La volatilità implicita delle opzioni NON entra nel calcolo (dal 3/12/2026). Fino ad allora pesava il 30%, ma a mercato
+  // USA chiuso la fonte restituisce valori fasulli (circa 4% invece di 25%): la volatilità dei titoli americani usciva più
+  // bassa di circa il 30%, cambiando da un aggiornamento all'altro, e i guadagni «prudenti» ne uscivano gonfiati. Resta
+  // solo come informazione nella scheda, e solo se plausibile rispetto allo storico.
+  const sigmaImpl = impliedPlausible(f.impliedVol, blend) ? f.impliedVol : null;
+  const vol = s.volScale * blend;
 
   // --- Rendimento atteso di equilibrio
   const rf = s.riskFree / 100;

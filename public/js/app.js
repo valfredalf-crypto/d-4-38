@@ -456,7 +456,10 @@ function updateStaticBanner(meta) {
     b.append(' ', rm);
   }
   // Verifica automatica eseguita a ogni aggiornamento (riproducibilità, dati, modello): esito e dettagli
-  const v = [state.verify, state.meta?.verify].filter(Boolean).sort((a, b2) => (a.at < b2.at ? 1 : -1))[0];
+  const vBase = [state.verify, state.meta?.verify].filter(Boolean).sort((a, b2) => (a.at < b2.at ? 1 : -1))[0];
+  // la predittività sul passato si calcola solo alla pubblicazione del sito: si aggiunge ai controlli dell'ultimo aggiornamento
+  const vExtra = vBase ? (state.meta?.verify?.checks || []).filter((c) => c.id === 'predict' && !vBase.checks.some((x) => x.id === c.id)) : [];
+  const v = vExtra.length ? { ...vBase, checks: [...vBase.checks, ...vExtra], status: vBase.status === 'ok' && vExtra.some((c) => c.level !== 'ok') ? 'warn' : vBase.status } : vBase;
   if (v) {
     const warn = v.checks.filter((c) => c.level !== 'ok');
     const s = document.createElement('button');

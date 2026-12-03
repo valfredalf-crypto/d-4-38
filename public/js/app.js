@@ -1783,6 +1783,8 @@ const dayCell = (r) => `<td class="num trend-col ${cls(r.hD)}"><b class="big">${
 // Sezioni «Azioni verificate» ed «ETF verificati» (regole in validated.js, 3/12/2026): solo strumenti che superano i controlli
 // sui dati, ordinati per guadagno bilanciato della simulazione a 1, 3 e 5 anni (il modello misurato dal backtest).
 const VALID_SECTIONS = { validStock: 'stock', validEtf: 'etf' };
+// Avviso per le sezioni che non si possono misurare sul passato
+const UNVERIFIED_NOTE = ' · le previsioni fino a 3 anni di questa sezione usano anche i prezzi obiettivo degli analisti, che non hanno un archivio storico e quindi non si possono confrontare con il passato: per una classifica misurata sul passato ci sono «Azioni verificate» ed «ETF verificati»';
 const validMode = () => VALID_SECTIONS[state.view.funnel] || null;
 const validMemo = new WeakMap();
 // scenari a 1 e 3 anni: nomi brevi nei dati pubblicati, estesi nei calcoli fatti nel browser
@@ -2790,7 +2792,7 @@ function render() {
   if (vmWrap) vmWrap.hidden = !vmMode();
   const sn = $('#solid-note');
   if (sn) {
-    sn.hidden = !solidMode() && !analystMode() && !watchMode() && !qualityMode() && !vmMode() && !dayMode() && !etfTopMode() && !stockTopMode() && !validMode();
+    sn.hidden = !solidMode() && !analystMode() && !watchMode() && !qualityMode() && !vmMode() && !dayMode() && !etfTopMode() && !stockTopMode() && !validMode() && state.view.funnel !== 'short';
     if (vmMode()) {
       const m = vmMode();
       const n = all.length.toLocaleString('it-IT');
@@ -2816,12 +2818,13 @@ function render() {
       const when = dataWhen() ? ` · dati aggiornati al ${dataWhen()}, la sezione si ricalcola a ogni aggiornamento` : '';
       const full = rows.filter((x) => stockTopCached(x.inst)?.pass).length;
       const held = rows.filter((x) => stockTopCached(x.inst)?.held).length;
-      sn.innerHTML = `<b>Azioni selezionate: ${all.length.toLocaleString('it-IT')} azioni</b> scelte con dieci criteri, da superare tutti insieme${full < all.length ? ` (${full} li superano tutti)` : ''}: <b>guadagno netto efficiente ÷ volatilità × 100</b> tra i più alti, almeno ${STOCK_TOP.ev1} a 1 anno, ${STOCK_TOP.ev2} a 2 anni, ${STOCK_TOP.ev3} a 3 anni e ${STOCK_TOP.ev5} a 5 anni · <b>crescita confermata</b> di almeno ${stArt(STOCK_TOP.growth)} per entrare; chi è già in elenco esce solo sotto ${stArt(STOCK_TOP.growthKeep)}, così l’elenco non cambia a ogni aggiornamento (${held} in elenco con questa regola; la memoria dell’elenco è su questo dispositivo) · <b>guadagno netto efficiente</b> di almeno ${stArt(STOCK_TOP.eff3)} a 3 anni e ${stArt(STOCK_TOP.eff5)} a 5 anni · <b>volatilità bassa o moderata</b>: al massimo ${stArt(STOCK_TOP.vol)} l’anno nell’ultimo anno, negli ultimi 3 anni e in quella usata per le previsioni a 5 anni · niente titoli a centesimi · se quelle che li superano tutti sono meno di ${STOCK_TOP_MIN}, l’elenco si completa con le azioni che ne mancano al massimo ${STOCK_TOP_MISS} (la colonna «Criteri» dice quali) · ordinate per criteri superati, a parità per il rapporto guadagno efficiente ÷ volatilità a 5 anni${when} · <b>stime del modello, non una raccomandazione di investimento</b>`;
+      sn.innerHTML = `<b>Azioni selezionate: ${all.length.toLocaleString('it-IT')} azioni</b> scelte con dieci criteri, da superare tutti insieme${full < all.length ? ` (${full} li superano tutti)` : ''}: <b>guadagno netto efficiente ÷ volatilità × 100</b> tra i più alti, almeno ${STOCK_TOP.ev1} a 1 anno, ${STOCK_TOP.ev2} a 2 anni, ${STOCK_TOP.ev3} a 3 anni e ${STOCK_TOP.ev5} a 5 anni · <b>crescita confermata</b> di almeno ${stArt(STOCK_TOP.growth)} per entrare; chi è già in elenco esce solo sotto ${stArt(STOCK_TOP.growthKeep)}, così l’elenco non cambia a ogni aggiornamento (${held} in elenco con questa regola; la memoria dell’elenco è su questo dispositivo) · <b>guadagno netto efficiente</b> di almeno ${stArt(STOCK_TOP.eff3)} a 3 anni e ${stArt(STOCK_TOP.eff5)} a 5 anni · <b>volatilità bassa o moderata</b>: al massimo ${stArt(STOCK_TOP.vol)} l’anno nell’ultimo anno, negli ultimi 3 anni e in quella usata per le previsioni a 5 anni · niente titoli a centesimi · se quelle che li superano tutti sono meno di ${STOCK_TOP_MIN}, l’elenco si completa con le azioni che ne mancano al massimo ${STOCK_TOP_MISS} (la colonna «Criteri» dice quali) · ordinate per criteri superati, a parità per il rapporto guadagno efficiente ÷ volatilità a 5 anni${when}${UNVERIFIED_NOTE} · <b>stime del modello, non una raccomandazione di investimento</b>`;
     }
     if (etfTopMode()) {
       const when = dataWhen() ? ` · dati aggiornati al ${dataWhen()}, la sezione si ricalcola a ogni aggiornamento` : '';
-      sn.innerHTML = `<b>ETF selezionati: ${all.length.toLocaleString('it-IT')} ETF</b> scelti con questi criteri, da superare tutti insieme: rendimento netto corretto per il rischio ponderato per la crescita attesa (rendimento per il rischio × (1 + crescita confermata)) di almeno ${art(ETF_TOP.rw3)} a 3 anni, ${art(ETF_TOP.rw5)} a 5 anni e ${art(ETF_TOP.rw7)} a 7 anni · guadagno netto efficiente a 5 anni (prudenza adattata alla volatilità) di almeno ${art(ETF_TOP.eff)} · crescita confermata di almeno ${art(ETF_TOP.growth)} · nell’ultimo anno sotto la linea di base (il prezzo di un anno fa) al massimo per ${art(ETF_TOP.below)} delle sedute · senza prodotti a leva · se quelli che li superano tutti sono meno di ${ETF_TOP_MIN}, l’elenco si completa con gli ETF che ne mancano al massimo ${ETF_TOP_MISS} (la colonna «Criteri» dice quali) · ordinati per criteri superati, a parità per il rendimento per il rischio ponderato per la crescita a 5 anni${when} · <b>stime del modello, non una raccomandazione di investimento</b>`;
+      sn.innerHTML = `<b>ETF selezionati: ${all.length.toLocaleString('it-IT')} ETF</b> scelti con questi criteri, da superare tutti insieme: rendimento netto corretto per il rischio ponderato per la crescita attesa (rendimento per il rischio × (1 + crescita confermata)) di almeno ${art(ETF_TOP.rw3)} a 3 anni, ${art(ETF_TOP.rw5)} a 5 anni e ${art(ETF_TOP.rw7)} a 7 anni · guadagno netto efficiente a 5 anni (prudenza adattata alla volatilità) di almeno ${art(ETF_TOP.eff)} · crescita confermata di almeno ${art(ETF_TOP.growth)} · nell’ultimo anno sotto la linea di base (il prezzo di un anno fa) al massimo per ${art(ETF_TOP.below)} delle sedute · senza prodotti a leva · se quelli che li superano tutti sono meno di ${ETF_TOP_MIN}, l’elenco si completa con gli ETF che ne mancano al massimo ${ETF_TOP_MISS} (la colonna «Criteri» dice quali) · ordinati per criteri superati, a parità per il rendimento per il rischio ponderato per la crescita a 5 anni${when}${UNVERIFIED_NOTE} · <b>stime del modello, non una raccomandazione di investimento</b>`;
     }
+    if (state.view.funnel === 'short') sn.innerHTML = `<b>Netto più probabile</b>: guadagno netto più probabile per periodo, da 1 giorno a 5 anni${UNVERIFIED_NOTE}`;
     if (validMode()) {
       const etf = validMode() === 'etf';
       const when = dataWhen() ? ` · dati aggiornati al ${dataWhen()}, la sezione si ricalcola a ogni aggiornamento` : '';
@@ -3029,7 +3032,7 @@ async function openDetail(symbol) {
     renderDetail(inst, r, state.data.get(inst.symbol));
   } catch (e) {
     const est = state.results[inst.symbol]?.estimate;
-    $('#d-body').innerHTML = `<p class="neg">${est ? 'Nessun dato di prezzo disponibile per questo strumento' : 'Impossibile recuperare i dati: ' + esc(e.message)}</p>${estimateHtml(est, inst)}${removeButton(inst)}`;
+    $('#d-body').innerHTML = `<p class="neg">${est ? 'Nessun dato di prezzo disponibile per questo strumento' : /HTTP 404/.test(e.message) ? 'Per questo strumento lo storico dei prezzi non è disponibile in questo aggiornamento (la fonte dei prezzi non ha risposto): niente grafico né previsione finché non torna. Gli altri strumenti non sono toccati.' : 'Impossibile recuperare i dati: ' + esc(e.message)}</p>${estimateHtml(est, inst)}${removeButton(inst)}`;
     bindRemove(inst);
   }
 }

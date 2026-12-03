@@ -110,3 +110,55 @@ test('verifica: l’esito della riparazione compare tra i controlli', () => {
   assert.match(c.text, /60 strumenti hanno salti non verificabili/);
   assert.equal(summarize(base).checks.some((x) => x.id === 'hist'), false);
 });
+
+// ---- prezzi giornalieri: le correzioni confermate sul settimanale si ripetono sulla serie giornaliera
+import { repairDaily } from '../lib/repair.js';
+
+const MON = 1599436800; // lunedì 7/9/2020 00:00 UTC
+const DAY = 86400;
+// 110 settimane di prezzi giornalieri (lun–ven alle 17:00 UTC) e la serie settimanale corrispondente (chiusura del venerdì)
+function dailySeries(weeks = 110, seed = 3) {
+  let a = seed * 2654435761;
+  const rnd = () => { a = (a ^ (a << 13)) >>> 0; a = (a ^ (a >>> 17)) >>> 0; a = (a ^ (a << 5)) >>> 0; return a / 4294967296 - 0.5; };
+  const dts = [];
+  const dc = [];
+  let p = 50;
+  for (let w = 0; w < weeks; w++) for (let d = 0; d < 5; d++) { p *= Math.exp(0.0003 + 0.02 * rnd()); dts.push(MON + w * 7 * DAY + d * DAY + 17 * 3600); dc.push(p); }
+  return { dts, dc };
+}
+const weekly = (dts, dc) => { const ts = []; const c = []; for (let k = 4; k < dc.length; k += 5) { ts.push(MON + Math.floor(k / 5) * 7 * DAY); c.push(dc[k]); } return { ts, c }; };
+
+test('giornalieri: frazionamento non corretto, già smentito sul settimanale → stessi prezzi della serie vera', () => {
+  const { dts, dc } = dailySeries();
+  const cutDay = 60 * 5 + 2; // mercoledì della settimana 60
+  const raw = dc.map((x, k) => (k < cutDay ? x * 3 : x));
+  const wTrue = weekly(dts, dc);
+  const wRaw = weekly(dts, raw);
+  const fix = repairHistory({ timestamps: wRaw.ts, closesEur: wRaw.c }, { timestamps: wTrue.ts, closes: wTrue.c.map((x) => x * 1.1) });
+  assert.equal(fix.fixed.length, 1);
+  assert.ok(Math.abs(fix.fixed[0].excess - Math.log(1 / 3)) < 0.02);
+  const out = repairDaily({ timestamps: dts, closesEur: raw }, fix.fixed);
+  for (const k of [0, 100, cutDay - 1, cutDay, dc.length - 1]) assert.ok(Math.abs(out.closesEur[k] / dc[k] - 1) < 0.02, String(k));
+  assert.equal(raw[0], dc[0] * 3); // l'originale non cambia
+});
+
+test('giornalieri: prezzo dimezzato per alcuni giorni → torna al livello vero; senza salto nella serie non si tocca nulla', () => {
+  const { dts, dc } = dailySeries();
+  const bad = dc.slice();
+  for (let k = 80 * 5 + 2; k <= 80 * 5 + 4; k++) bad[k] = dc[k] / 2; // da mercoledì a venerdì della settimana 80
+  const wTrue = weekly(dts, dc);
+  const wBad = weekly(dts, bad);
+  const fix = repairHistory({ timestamps: wBad.ts, closesEur: wBad.c }, { timestamps: wTrue.ts, closes: wTrue.c });
+  assert.deepEqual(fix.fixed.map((f) => f.kind), ['revert']);
+  const out = repairDaily({ timestamps: dts, closesEur: bad }, fix.fixed);
+  for (let k = 80 * 5 - 5; k < 80 * 5 + 10; k++) assert.ok(Math.abs(out.closesEur[k] / dc[k] - 1) < 0.01, String(k));
+  // serie giornaliera già giusta (la fonte l'ha corretta, o il salto è più vecchio di 2 anni): resta la stessa
+  const same = { timestamps: dts, closesEur: dc };
+  assert.equal(repairDaily(same, fix.fixed), same);
+  assert.equal(repairDaily(same, []), same);
+  assert.equal(repairDaily(same, null), same);
+  // un crollo vero nella stessa settimana (−20%) non viene scambiato per il salto da correggere
+  const real = dc.map((x, k) => (k >= 80 * 5 + 2 ? x * 0.8 : x));
+  const r2 = { timestamps: dts, closesEur: real };
+  assert.equal(repairDaily(r2, [{ kind: 'step', t: MON + 80 * 7 * DAY, log: Math.log(1 / 3), excess: Math.log(1 / 3) }]), r2);
+});

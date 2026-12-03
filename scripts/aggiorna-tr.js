@@ -24,8 +24,13 @@ try {
   /* primo avvio */
 }
 const perRun = Math.floor((11 * 60e3) / pace);
+// A borsa chiusa (fuori da lun–ven 06:00–22:00 UTC) i prezzi non cambiano: il giro serve soprattutto agli storici
+const clock = new Date();
+const clockMin = clock.getUTCHours() * 60 + clock.getUTCMinutes();
+const marketOpen = clock.getUTCDay() >= 1 && clock.getUTCDay() <= 5 && clockMin >= 6 * 60 && clockMin < 22 * 60;
+const SHARE = marketOpen ? { quote: 0.7, hist: 0.21, search: 0.09 } : { quote: 0.3, hist: 0.65, search: 0.05 };
 // Vanno impostate prima di caricare lib/ls.js, che le legge all'avvio; quelle già presenti nell'ambiente hanno la precedenza
-const DEFAULTS = { LS_CONCURRENCY: '1', LS_MIN_INTERVAL_MS: String(pace), LS_BUDGET_QUOTE: String(Math.round(perRun * 0.75)), LS_BUDGET_HIST: String(Math.round(perRun * 0.16)), LS_BUDGET_SEARCH: String(Math.round(perRun * 0.09)), LS_COLD_TTL_MIN: '55', LS_MAP: 'data/cache/ls-map.json' };
+const DEFAULTS = { LS_CONCURRENCY: '1', LS_MIN_INTERVAL_MS: String(pace), LS_BUDGET_QUOTE: String(Math.round(perRun * SHARE.quote)), LS_BUDGET_HIST: String(Math.round(perRun * SHARE.hist)), LS_BUDGET_SEARCH: String(Math.round(perRun * SHARE.search)), LS_COLD_TTL_MIN: '55', LS_MAP: 'data/cache/ls-map.json' };
 for (const [k, v] of Object.entries(DEFAULTS)) process.env[k] ??= v;
 const FORCE = process.argv.includes('--sempre');
 const DRY = process.env.DRY_RUN === '1'; // prepara i file senza pubblicarli
@@ -109,6 +114,18 @@ try {
     if (ls.lsDown() || ls.lsBudgetLeft('hist') <= 0) break;
     await ls.lsHist(sym).catch(() => null);
   }
+  // 2b) storici dei titoli importati (simbolo LS), a rotazione: ai server LS Exchange non li fornisce più, e senza storico lo
+  // strumento resta senza previsione. Prima quelli mai raccolti o raccolti da più tempo; uno storico settimanale resta valido
+  // per giorni, quindi quelli raccolti negli ultimi 3 giorni non si richiedono di nuovo (metà del tetto resta al punto 3).
+  const TAIL_HIST_DAYS = 3;
+  let tailHist = 0;
+  const histFloor = Math.floor(ls.lsBudgetLeft('hist') / 2);
+  for (const sym of oldestFirst(tail, 'ls_hist2')) {
+    if (ls.lsDown() || ls.lsBudgetLeft('hist') <= histFloor) break;
+    const at = peek(`ls_hist2_${idOf(sym)}`)?.at || 0;
+    if (Date.now() - at < TAIL_HIST_DAYS * 86400e3) break; // l'elenco è ordinato: da qui in poi sono tutti recenti
+    if (await ls.lsHist(sym).catch(() => null)) tailHist++;
+  }
   // 3) altri strumenti della lista che possono passare ai prezzi di LS (pochi per giro)
   let added = 0;
   for (const it of all.filter((i) => i.isin && !i.priceSymbol && !ls.isLsSymbol(i.symbol))) {
@@ -130,15 +147,16 @@ try {
     if (e && Date.now() - e.at < QUOTE_MAX_AGE) quotes[idOf(sym)] = e;
   }
   const mainIds = new Set(main.map(idOf));
+  const feedIds = new Set([...mainIds, ...tail.map(idOf)]); // storici pubblicati: lista principale e titoli importati
   let hist = 0;
-  for (const id of mainIds) {
+  for (const id of feedIds) {
     const e = peek(`ls_hist2_${id}`);
     if (!e) continue;
     hist++;
     const f = path.join(FEED, 'hist', `${id}.json`);
     if (!fs.existsSync(f) || fs.statSync(f).mtimeMs < e.at) fs.writeFileSync(f, JSON.stringify(e));
   }
-  for (const f of fs.readdirSync(path.join(FEED, 'hist'))) if (!mainIds.has(f.replace(/\.json$/, ''))) fs.rmSync(path.join(FEED, 'hist', f));
+  for (const f of fs.readdirSync(path.join(FEED, 'hist'))) if (!feedIds.has(f.replace(/\.json$/, ''))) fs.rmSync(path.join(FEED, 'hist', f));
   const blocked = ls.lsDown();
   const freshQuotes = Object.values(quotes).filter((e) => Date.now() - e.at < 20 * 60e3).length;
   fs.writeFileSync(path.join(FEED, 'quotes.json'), JSON.stringify(quotes));
@@ -160,7 +178,7 @@ try {
     }
   }
   const r = ls.lsRequests;
-  log(`${DRY ? 'prova, niente pubblicato' : 'pubblicato'}: ${freshQuotes} quotazioni di LS Exchange degli ultimi 20 minuti (${Object.keys(quotes).length} entro 3 ore), ${hist} storici, ${mainIds.size} strumenti della lista principale con prezzi da LS${added ? ` (+${added})` : ''}; richieste: ${r.quote} quotazioni, ${r.hist} storici, ${r.search} ricerche`);
+  log(`${DRY ? 'prova, niente pubblicato' : 'pubblicato'}: ${freshQuotes} quotazioni di LS Exchange degli ultimi 20 minuti (${Object.keys(quotes).length} entro 3 ore), ${hist} storici${tailHist ? ` (${tailHist} nuovi dei titoli importati)` : ''}, ${mainIds.size} strumenti della lista principale con prezzi da LS${added ? ` (+${added})` : ''}; richieste: ${r.quote} quotazioni, ${r.hist} storici, ${r.search} ricerche`);
   const next = blocked ? Math.min(MAX_PACE, pace * 2) : r.quote + r.hist + r.search >= 50 ? Math.max(MIN_PACE, Math.round(pace * 0.9)) : pace;
   fs.writeFileSync(PACE, JSON.stringify({ intervalMs: next, at: new Date().toISOString() }));
   if (blocked) {

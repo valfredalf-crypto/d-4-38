@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mddAdjusted, GEMINI_PORTFOLIO, projectPortfolio, weightedParams, portfolioRisk, stressTest, classifyPortfolio, portfolioStress, stockScenarios, totalPortfolioStress, project } from '../public/js/projection.js';
+import { boostedByExpected, RISK_RATIO_MIN, mddAdjusted, GEMINI_PORTFOLIO, projectPortfolio, weightedParams, portfolioRisk, stressTest, classifyPortfolio, portfolioStress, stockScenarios, totalPortfolioStress, project } from '../public/js/projection.js';
 
 // Il documento arrotonda le potenze a mano (17.261,28 contro 17.259,63 esatti): tolleranza di pochi euro.
 test('proiezione deterministica: riproduce i numeri del documento PRJ-FIN-2026-018', () => {
@@ -134,4 +134,26 @@ test('CAGR netto atteso a ogni orizzonte: guadagno netto del periodo × (1 − M
   near(at(1), 0.07 * 0.74 * 0.75);
   near(at(5), (1.07 ** 5 - 1) * 0.74 * 0.75);
   assert.ok(at(1) < at(3) && at(3) < at(5) && at(5) < at(7));
+});
+
+test('(corretto per il rischio + rendimento atteso %) ÷ corretto × 100: l’esempio dell’utente e i casi senza valore', () => {
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} ≠ ${b}`);
+  // 1.200 € su 10.000 € di capitale = 12%; rendimento atteso 50% → 1.800 €; 1.800 ÷ 1.200 × 100 = 150
+  const x = boostedByExpected(0.12, 0.5);
+  near(x.boosted * 10000, 1800);
+  near(x.ratio, 150);
+  // il rapporto è sempre 100 + rendimento atteso in punti: non dipende dal corretto per il rischio
+  near(boostedByExpected(0.03, 0.5).ratio, 150);
+  near(boostedByExpected(0.4, 0.5).ratio, 150);
+  near(boostedByExpected(0.22, 0.35).ratio, 135);
+  near(boostedByExpected(0.22, 0).ratio, 100);
+  // l’importo invece dipende da tutti e due
+  near(boostedByExpected(0.22, 0.35).boosted, 0.297);
+  assert.ok(boostedByExpected(0.3, 0.35).boosted > boostedByExpected(0.22, 0.35).boosted);
+  // corretto per il rischio nullo, negativo o sotto la soglia: nessun valore
+  assert.equal(RISK_RATIO_MIN, 0.01);
+  for (const adj of [0, -0.05, 0.009]) assert.equal(boostedByExpected(adj, 0.2), null, String(adj));
+  assert.ok(boostedByExpected(0.01, 0.2)); // esattamente alla soglia: calcolato
+  // dati mancanti: nessun valore
+  for (const [a, b] of [[null, 0.2], [0.2, null], [undefined, 0.2], [NaN, 0.2], [0.2, Infinity]]) assert.equal(boostedByExpected(a, b), null);
 });

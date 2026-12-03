@@ -38,6 +38,23 @@ export function mddAdjusted(netPct, histMdd) {
   return histMdd != null && Number.isFinite(histMdd) ? netPct * (1 - Math.min(1, Math.max(0, histMdd))) : netPct;
 }
 
+/**
+ * Indicatore chiesto dall'utente il 4/12/2026, con il suo esempio: rendimento netto corretto per il rischio 1.200 €,
+ * rendimento atteso 50% → 1.200 + 50% = 1.800 €; 1.800 ÷ 1.200 × 100 = 150.
+ *   boosted = corretto per il rischio aumentato della percentuale di rendimento atteso (stessa unità del corretto: euro)
+ *   ratio   = boosted ÷ corretto × 100
+ * Nel rapporto il corretto per il rischio si semplifica: ratio vale sempre 100 + il rendimento atteso in punti percentuali
+ * (150 con +50%), quindi ordina gli strumenti come il rendimento atteso; l'importo `boosted` invece dipende da tutti e due.
+ * Con il rendimento corretto per il rischio sotto `min` (1% del capitale: nullo o negativo) «aumentarlo» di una percentuale
+ * non ha significato (un valore negativo diventerebbe più negativo, con lo stesso rapporto): nessun valore.
+ */
+export const RISK_RATIO_MIN = 0.01;
+export function boostedByExpected(adjusted, expected, min = RISK_RATIO_MIN) {
+  if (typeof adjusted !== 'number' || typeof expected !== 'number' || !Number.isFinite(adjusted) || !Number.isFinite(expected) || !(adjusted >= min)) return null;
+  const boosted = adjusted * (1 + expected);
+  return { boosted, ratio: (boosted / adjusted) * 100 };
+}
+
 /** Proiezione a `years` anni di `capital` con i parametri ponderati. */
 export function project(params, capital, years) {
   // Strumenti a distribuzione (params.div = rendimento da dividendo annuo): il dividendo esce dal fondo

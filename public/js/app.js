@@ -25,6 +25,7 @@ import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
 import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
+import { parseShotText, shotIndex, matchShotName, sureMatch, applyShot } from './portfolio-shot.js';
 import { project, mddAdjusted, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
 // Rendimenti passati netti con le stesse regole del guadagno netto (costi ordine, spread, tasse).
@@ -4186,6 +4187,139 @@ function decodePortfolio(str) {
   }
 }
 
+// ---- Portafoglio da screenshot di Trade Republic (funzioni pure in portfolio-shot.js). Il riconoscimento dei caratteri gira nel
+// browser: la libreria si scarica solo quando serve, lo screenshot resta sul dispositivo. Nulla viene applicato senza conferma.
+const OCR_SRC = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+let ocrLoading = null;
+function loadOcr() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  ocrLoading ||= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = OCR_SRC;
+    s.crossOrigin = 'anonymous';
+    s.onload = () => (window.Tesseract ? resolve(window.Tesseract) : reject(new Error('lettore non disponibile')));
+    s.onerror = () => {
+      ocrLoading = null;
+      reject(new Error('non riesco a scaricare il lettore di immagini: controlla la connessione'));
+    };
+    document.head.appendChild(s);
+  });
+  return ocrLoading;
+}
+// Lo screenshot ingrandito, in scala di grigi e con testo scuro su fondo chiaro (l'app ha il tema scuro) si legge meglio
+async function shotCanvas(file) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(2, Math.max(1, 2200 / bmp.width));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * scale);
+  c.height = Math.round(bmp.height * scale);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  const img = ctx.getImageData(0, 0, c.width, c.height);
+  const d = img.data;
+  let sum = 0;
+  for (let k = 0; k < d.length; k += 4) {
+    const g = 0.299 * d[k] + 0.587 * d[k + 1] + 0.114 * d[k + 2];
+    d[k] = d[k + 1] = d[k + 2] = g;
+    sum += g;
+  }
+  if (sum / (d.length / 4) < 128) for (let k = 0; k < d.length; k += 4) d[k] = d[k + 1] = d[k + 2] = 255 - d[k];
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+let shotRows = [];
+async function importShots(files) {
+  const dlg = $('#pf-shot-dlg');
+  const body = $('#pf-shot-body');
+  const step = (text, frac) => {
+    body.innerHTML = `<p>${esc(text)}</p><div class="shot-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(frac * 100)}"><i style="width:${Math.round(frac * 100)}%"></i></div><p class="muted">La prima volta serve qualche secondo in più per scaricare il lettore.</p>`;
+  };
+  step('Preparazione…', 0.02);
+  if (!dlg.open) dlg.showModal();
+  try {
+    const T = await loadOcr();
+    let done = 0;
+    const worker = await T.createWorker('eng', 1, { logger: (m) => { if (m.status === 'recognizing text') step(`Lettura dello screenshot ${done + 1} di ${files.length}…`, (done + m.progress) / files.length); } });
+    let text = '';
+    try {
+      for (const f of files) {
+        step(`Lettura dello screenshot ${done + 1} di ${files.length}…`, done / files.length);
+        const { data } = await worker.recognize(await shotCanvas(f));
+        text += `${data.text || ''}\n`;
+        done++;
+      }
+    } finally {
+      await worker.terminate();
+    }
+    const idx = shotIndex(state.instruments);
+    shotRows = parseShotText(text).map((r) => {
+      const cands = matchShotName(r.name, idx);
+      const sure = sureMatch(cands);
+      return { ...r, cands, sure, on: sure, pick: cands.length ? 0 : -1, code: '' };
+    });
+    renderShotReview();
+  } catch (err) {
+    body.innerHTML = `<p class="neg"><b>Lettura non riuscita.</b> ${esc(err?.message || String(err))}</p><p class="muted">Puoi riprovare o inserire le posizioni a mano nel portafoglio.</p><div class="shot-actions"><button type="button" class="ghost" data-shot="again">Riprova con un altro screenshot</button></div>`;
+  }
+}
+const shotInst = (r) => (r.code.trim() ? findByCode(r.code) : r.pick >= 0 ? r.cands[r.pick]?.inst : null) || null;
+function renderShotReview() {
+  const body = $('#pf-shot-body');
+  if (!shotRows.length) {
+    body.innerHTML = '<p><b>Nessuna posizione riconosciuta.</b></p><p class="muted">Serve uno screenshot dell’elenco delle posizioni, con il nome di ogni strumento e il suo valore in euro ben leggibili.</p><div class="shot-actions"><button type="button" class="ghost" data-shot="again">Scegli un altro screenshot</button></div>';
+    return;
+  }
+  const picked = shotRows.filter((r) => r.on && shotInst(r));
+  const total = picked.reduce((a, r) => a + r.amount, 0);
+  body.innerHTML = `<p><b>${shotRows.length} ${shotRows.length === 1 ? 'posizione letta' : 'posizioni lette'}.</b> Controlla nomi e importi prima di applicare: le righe con il bordo arancione hanno un abbinamento incerto e partono disattivate.</p>
+    ${shotRows.map((r, k) => {
+      const inst = shotInst(r);
+      return `<div class="shot-row${r.sure || r.code.trim() ? '' : ' warn'}">
+        <label class="check"><input type="checkbox" data-shot-on="${k}"${r.on ? ' checked' : ''}> <span>Letto: <b>${esc(r.name)}</b></span></label>
+        <label>Strumento
+          <select data-shot-pick="${k}">${r.cands.map((c, j) => `<option value="${j}"${j === r.pick ? ' selected' : ''}>${esc(c.inst.name)} · ${esc(c.inst.isin || c.inst.symbol)} · ${c.inst.type === 'etf' ? 'ETF' : c.inst.type === 'crypto' ? 'crypto' : 'azione'} (${Math.round(c.score * 100)}%)</option>`).join('')}<option value="-1"${r.pick < 0 ? ' selected' : ''}>— nessuno di questi —</option></select>
+        </label>
+        <label>Oppure ISIN o ticker<input type="text" data-shot-code="${k}" value="${esc(r.code)}" placeholder="es. IE00B4L5Y983" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>
+        ${r.code.trim() ? `<span class="${inst ? 'muted' : 'neg'} small-note">${inst ? esc(inst.name) : 'Codice non trovato nell’elenco degli strumenti'}</span>` : ''}
+        <label>Valore<span class="shot-amount"><input type="number" inputmode="decimal" step="0.01" min="0" data-shot-amount="${k}" value="${r.amount}"> €</span></label>
+      </div>`;
+    }).join('')}
+    <p><b>Selezionate: ${picked.length} su ${shotRows.length}</b> · totale ${eur0(total)}</p>
+    <div class="shot-actions">
+      <button type="button" class="primary" data-shot="replace"${picked.length ? '' : ' disabled'}>Sostituisci il portafoglio</button>
+      <button type="button" class="ghost" data-shot="merge"${picked.length ? '' : ' disabled'}>Aggiungi e aggiorna</button>
+      <button type="button" class="ghost" data-shot="again">Altro screenshot</button>
+    </div>
+    <p class="muted small-note">«Sostituisci» sostituisce ETF, azioni e obbligazioni del portafoglio con queste posizioni. «Aggiungi e aggiorna» cambia solo gli importi di quelle già presenti e aggiunge le nuove.</p>`;
+}
+function initShotReview() {
+  const body = $('#pf-shot-body');
+  body.addEventListener('change', (e) => {
+    const t = e.target;
+    const k = Number(t.dataset.shotOn ?? t.dataset.shotPick ?? t.dataset.shotCode ?? t.dataset.shotAmount);
+    const r = shotRows[k];
+    if (!r) return;
+    if (t.dataset.shotOn != null) r.on = t.checked;
+    if (t.dataset.shotPick != null) { r.pick = Number(t.value); r.on = r.pick >= 0; }
+    if (t.dataset.shotCode != null) { r.code = t.value; r.on = !!shotInst(r); }
+    if (t.dataset.shotAmount != null) r.amount = Math.max(0, parseFloat(String(t.value).replace(',', '.')) || 0);
+    renderShotReview();
+  });
+  body.addEventListener('click', (e) => {
+    const act = e.target.closest('[data-shot]')?.dataset.shot;
+    if (!act) return;
+    if (act === 'again') return $('#pf-shot-file').click();
+    const positions = shotRows.filter((r) => r.on && shotInst(r) && r.amount > 0).map((r) => ({ inst: shotInst(r), amount: r.amount }));
+    if (!positions.length) return;
+    const res = applyShot(state.portfolio || loadPortfolio(), positions, act);
+    state.portfolio = res.portfolio;
+    savePortfolio(res.portfolio);
+    $('#pf-shot-dlg').close();
+    renderPortfolio();
+  });
+}
+
 function loadPortfolio() {
   try {
     const p = JSON.parse(localStorage.getItem('trmc.portfolio') || 'null');
@@ -4470,6 +4604,7 @@ function renderPortfolio() {
       <button id="pf-model" class="ghost small" title="Sostituisce CAGR e aliquota di ogni riga con le stime del modello per quello strumento">Usa stime del modello</button>
       <button id="pf-share" class="ghost small" title="Copia un link con il tuo portafoglio, da aprire su un altro dispositivo o incollare nell'app">Condividi</button>
       <button id="pf-import" class="ghost small" title="Incolla un link o codice portafoglio copiato da un altro dispositivo">Importa</button>
+      <button id="pf-shot" class="ghost small" title="Carica uno o più screenshot del portafoglio di Trade Republic: le posizioni vengono lette sul dispositivo e, dopo la tua conferma, aggiornano questa sezione">📷 Da screenshot</button>
     </div>
     <div class="table-wrap"><table class="mini"><thead><tr><th>Strumento</th><th class="num">Importo €</th><th class="num">TER</th><th class="num">CAGR lordo</th><th class="num">Aliquota</th><th class="num" title="Drawdown massimo storico (modulo 4)">MDD storico</th><th class="num">Quota</th><th class="num" title="Guadagno netto atteso della quota (algoritmo 019: CAGR − TER, montante composto, imposta) per ogni orizzonte, e CAGR netto atteso = netto × (1 − MDD)">Guadagno netto atteso</th><th class="num" title="Netto Reale 5A del modello (simulazione), per confronto">NR5 modello</th><th></th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
     ${out ? `
@@ -4769,6 +4904,7 @@ function renderPortfolio() {
     }
     if (!done) window.prompt('Copia questo link del portafoglio:', link);
   });
+  $('#pf-shot')?.addEventListener('click', () => $('#pf-shot-file').click());
   $('#pf-import')?.addEventListener('click', () => {
     const txt = window.prompt('Incolla il link o il codice del portafoglio copiato dall\'altro dispositivo:');
     if (!txt) return;
@@ -5723,6 +5859,12 @@ function bind() {
   $('#btn-export').addEventListener('click', exportCsv);
   $('#btn-backtest').addEventListener('click', openBacktest);
   $('#btn-portfolio').addEventListener('click', openPortfolio);
+  initShotReview();
+  $('#pf-shot-file').addEventListener('change', (e) => {
+    const files = [...e.target.files];
+    e.target.value = ''; // lo stesso file si può scegliere di nuovo
+    if (files.length) importShots(files);
+  });
   $('#btn-notifs').addEventListener('click', openNotifications);
   $('#solid-alerts')?.addEventListener('click', (e) => { if (e.target.closest('[data-act="solid-open"]')) openNotifications(); });
   $('#nf-body').addEventListener('click', async (e) => {

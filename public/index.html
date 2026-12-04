@@ -235,6 +235,19 @@
     <div id="pf-body" class="bt"></div>
   </dialog>
 
+  <!-- Portafoglio da screenshot di Trade Republic: lettura nel browser, poi conferma dell'utente -->
+  <dialog id="pf-shot-dlg" class="sheet">
+    <form method="dialog" class="sheet-head">
+      <div>
+        <h2>Portafoglio da screenshot</h2>
+        <div class="muted">Lo screenshot viene letto su questo dispositivo: non viene inviato a nessuno e non c'è alcun accesso al conto</div>
+      </div>
+      <button class="ghost" aria-label="Chiudi">✕</button>
+    </form>
+    <input id="pf-shot-file" type="file" accept="image/*" multiple hidden>
+    <div id="pf-shot-body" class="bt shot-body" aria-live="polite"></div>
+  </dialog>
+
   <!-- Parametri -->
   <dialog id="settings" class="sheet">
     <form method="dialog" class="sheet-head">

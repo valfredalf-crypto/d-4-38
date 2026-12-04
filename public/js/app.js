@@ -25,7 +25,7 @@ import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
 import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
-import { signalView, liveSignals, liveTrend, veryStrong, stretch as priceStretch, SIG } from './signals.js';
+import { signalView, liveSignals, liveTrend, veryStrong, stretch as priceStretch, SIG, SIG_TYPE } from './signals.js';
 import { parseShotText, shotIndex, matchShotName, sureMatch, applyShot } from './portfolio-shot.js';
 import { project, mddAdjusted, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
@@ -1656,7 +1656,7 @@ function renderLiveSignals() {
   const row = (v, side) => {
     const st = priceStretch(v);
     const detail = side === 'buy'
-      ? `${p1(v.hM)} a 1 mese · ${p1(v.hM3)} a 3 mesi${veryStrong(v) ? ' · rialzo molto forte' : ''} · netto 5 anni ${p1(v.net)} · atteso ${p1(v.expected)}/anno · P guadagno ${Math.round((1 - v.probLoss) * 100)}%${st != null ? ` · prezzo ${pct(st, true, 0)} sulla media a 90 gg` : ''}`
+      ? `oggi ${v.day == null ? 'n.d.' : p1(v.day)} · ${p1(v.hW)} a 1 settimana · ${p1(v.hM)} a 1 mese · ${p1(v.hM3)} a 3 mesi${veryStrong(v) ? ' · rialzo molto forte' : ''} · netto 5 anni ${p1(v.net)} · atteso ${p1(v.expected)}/anno · P guadagno ${Math.round((1 - v.probLoss) * 100)}%${st != null ? ` · prezzo ${pct(st, true, 0)} sulla media a 90 gg` : ''}`
       : `${p1(v.hW)} a 1 settimana · ${p1(v.hW2)} a 14 giorni · ${p1(v.hM)} a 1 mese · netto 5 anni ${p1(v.net)}`;
     return `<button type="button" class="ls-row ${side}" data-ls="${esc(v.symbol)}"><b>${esc(v.name)}</b> <span class="muted">${esc(v.isin || v.symbol)}</span><small>${detail}</small></button>`;
   };
@@ -1667,7 +1667,7 @@ function renderLiveSignals() {
       ${block('🔴 Azioni da vendere', s.sell.stock, 'sell', 'Nessuna azione in calo stabile e significativo.')}
       ${block('🔴 ETF da vendere', s.sell.etf, 'sell', 'Nessun ETF in calo stabile e significativo.')}
     </div>
-    <p class="muted small-note">Su tutto l’elenco, non solo su questa sezione, a ogni aggiornamento dei prezzi. Comprare: in rialzo a 1 settimana, 14 giorni e 1 anno, con almeno ${pct(0.05, false, 0)} a 1 mese e ${pct(0.12, false, 0)} a 3 mesi (ETF ${pct(0.04, false, 0)} e ${pct(0.08, false, 0)}), rendimento atteso alto, probabilità di guadagno di almeno il 55% e prezzo non oltre il ${pct(SIG.stretch, false, 0)} sopra la media a 90 giorni; in ordine di guadagno netto più probabile a 5 anni. Vendere: in calo a 1 settimana e 14 giorni con almeno ${pct(0.08, false, 0)} di perdita a 1 mese (ETF ${pct(0.04, false, 0)}); prima quelli con il guadagno netto previsto più basso. Stime del modello, non una garanzia né una consulenza: l’app non compra e non vende nulla.</p>`;
+    <p class="muted small-note">Su tutto l’elenco, non solo su questa sezione, a ogni aggiornamento dei prezzi. Comprare: non in calo oggi, in rialzo a 14 giorni e 1 anno, con almeno ${pct(SIG_TYPE.stock.w, false, 0)} a 1 settimana, ${pct(SIG_TYPE.stock.m, false, 0)} a 1 mese e ${pct(SIG_TYPE.stock.m3, false, 0)} a 3 mesi (ETF ${pct(SIG_TYPE.etf.w, false, 1)}, ${pct(SIG_TYPE.etf.m, false, 0)} e ${pct(SIG_TYPE.etf.m3, false, 0)}), rendimento atteso alto, probabilità di guadagno di almeno il 55% e prezzo non oltre il ${pct(SIG.stretch, false, 0)} sopra la media a 90 giorni; in ordine di guadagno netto più probabile a 5 anni. Vendere: in calo a 1 settimana e 14 giorni con almeno ${pct(0.08, false, 0)} di perdita a 1 mese (ETF ${pct(0.04, false, 0)}); prima quelli con il guadagno netto previsto più basso. Stime del modello, non una garanzia né una consulenza: l’app non compra e non vende nulla.</p>`;
 }
 const gfTitle = ([, , period]) => `Guadagno netto reale a ${period}, in euro sul capitale impostato e in percentuale: guadagno netto dello scenario centrale meno le perdite attese, corretto con il segnale del trend live. Il segnale si ricalcola a ogni aggiornamento dei prezzi: positivo (rialzo forte, stabile e atteso, prezzo conveniente) aggiunge un quarto del rialzo degli ultimi 3 mesi; negativo (calo stabile e significativo) toglie un quarto del calo; prezzo sconveniente (oltre il 20% sopra la media a 90 giorni) toglie un quarto dell’eccesso. La correzione non supera mai mezza volatilità annua. Viene dai ${simCount()} scenari simulati, che partono dal rendimento atteso aggiornato con l’andamento dei mercati e oscillano con la volatilità dello strumento; i guadagni sono netti di costi e imposta sulla plusvalenza. Perdite attese = media delle perdite sugli scenari (probabilità di perdere × quanto si perde). Esempio: scenario centrale +2.998 €, perdite attese 635 € → +2.363 €. Sotto il valore: i due importi e la probabilità di guadagno. Per ETF e azioni. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 function gfCell(inst, col) {

@@ -12,8 +12,8 @@ import { trendScore } from './trend.js';
 
 // Soglie per tipo: gli ETF si muovono meno delle azioni, quindi «rialzo forte» e «calo significativo» hanno misure diverse
 export const SIG_TYPE = {
-  stock: { m: 0.05, m3: 0.12, expected: 0.07, sellM: -0.08 },
-  etf: { m: 0.04, m3: 0.08, expected: 0.05, sellM: -0.04 },
+  stock: { w: 0.02, m: 0.1, m3: 0.25, expected: 0.07, sellM: -0.08 },
+  etf: { w: 0.015, m: 0.08, m3: 0.15, expected: 0.05, sellM: -0.04 },
 };
 export const SIG = {
   persist: 0.25, // quota del movimento recente che ci si aspetta prosegua (effetto momentum, debole ma presente su 1-12 mesi)
@@ -41,7 +41,7 @@ export function signalView(inst, q, r) {
   const num = (x) => (fin(x) ? x : null);
   return {
     symbol: inst.symbol, isin: inst.isin || null, name: inst.name, type: inst.type, leveraged: !!inst.leveraged,
-    price: num(q?.priceEur), avg90: num(p.a90), hW: num(p.w), hW2: num(p.w2), hM: num(p.m), hM3: num(p.m3), hY: num(p.y), trend: trendScore(p),
+    price: num(q?.priceEur), day: num(q?.changePct), avg90: num(p.a90), hW: num(p.w), hW2: num(p.w2), hM: num(p.m), hM3: num(p.m3), hY: num(p.y), trend: trendScore(p),
     expected: num(f.expected), net: num(s.netMedian), balanced: num(s.balanced), probLoss: num(s.probLoss), vol: num(f.vol), vol1: num(s.vol1y),
   };
 }
@@ -61,10 +61,10 @@ export function reliable(v, t = SIG) {
 /** Prezzo rispetto alla media degli ultimi 90 giorni (0,10 = 10% sopra); null se manca la media. */
 export const stretch = (v) => (v && v.price > 0 && v.avg90 > 0 ? v.price / v.avg90 - 1 : null);
 
-/** Rialzo forte e stabile: su a 1 settimana, 14 giorni e 1 anno, tendenza a 30 giorni positiva, almeno le soglie del tipo a 1 e 3 mesi. */
+/** Rialzo forte adesso e stabile: non in calo oggi, su a 14 giorni e 1 anno, tendenza a 30 giorni positiva, almeno le soglie del tipo a 1 settimana, 1 e 3 mesi. */
 export function rising(v) {
   const k = SIG_TYPE[v?.type];
-  return !!k && v.hW > 0 && v.hW2 > 0 && v.hY > 0 && v.trend > 0 && v.hM >= k.m && v.hM3 >= k.m3;
+  return !!k && !(v.day < 0) && v.hW >= k.w && v.hW2 > 0 && v.hY > 0 && v.trend > 0 && v.hM >= k.m && v.hM3 >= k.m3;
 }
 /** Rialzo molto forte: la «crescita forte» del vademecum (almeno +10% a 1 mese e +25% a 3 mesi). */
 export const veryStrong = (v) => strongGrowth(v);
@@ -250,7 +250,7 @@ export function buyMessage(v, amount = 10000) {
   return {
     kind: 'buy', symbol: v.symbol, isin: v.isin, tag: `buy-${v.symbol}`,
     title: `🟢 Da comprare (${v.type === 'etf' ? 'ETF' : 'azione'}): ${v.name}`,
-    body: `${v.isin || v.symbol} · ${BUY_RULES}: rialzo ${pc(v.hM)} a 1 mese, ${pc(v.hM3)} a 3 mesi. Netto più probabile a 5 anni ${pc(v.net)} (${v.net >= 0 ? '+' : '−'}${eur(Math.abs(v.net) * amount)} su ${eur(amount)}), atteso ${pc(v.expected)}/anno. Probabilità di guadagno ${fin(v.probLoss) ? Math.round((1 - v.probLoss) * 100) : '–'}%, prezzo ${pc(stretch(v), 0)} sulla media a 90 giorni. Posizione ${v.rank} tra ${v.type === 'etf' ? 'gli ETF' : 'le azioni'} per guadagno netto. Stima del modello, non una garanzia.`,
+    body: `${v.isin || v.symbol} · ${BUY_RULES}: oggi ${pc(v.day)}, ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese, ${pc(v.hM3)} a 3 mesi. Netto più probabile a 5 anni ${pc(v.net)} (${v.net >= 0 ? '+' : '−'}${eur(Math.abs(v.net) * amount)} su ${eur(amount)}), atteso ${pc(v.expected)}/anno. Probabilità di guadagno ${fin(v.probLoss) ? Math.round((1 - v.probLoss) * 100) : '–'}%, prezzo ${pc(stretch(v), 0)} sulla media a 90 giorni. Posizione ${v.rank} tra ${v.type === 'etf' ? 'gli ETF' : 'le azioni'} per guadagno netto. Stima del modello, non una garanzia.`,
   };
 }
 
@@ -281,7 +281,7 @@ export function buyMessages(buys, amount = 10000, single = 3) {
     out.push({
       kind: 'buy', symbol: null, isin: null, tag: `buy-${type}`,
       title: `🟢 Da comprare: ${list.length} ${label}`,
-      body: `${BUY_RULES}. ${list.map((v) => `${v.rank}. ${v.name} (${v.isin || v.symbol}): ${pc(v.hM3, 0)} a 3 mesi, netto 5 anni ${pc(v.net, 0)}`).join(' · ')}. In ordine di guadagno netto. Stime del modello, non una garanzia.`,
+      body: `${BUY_RULES}. ${list.map((v) => `${v.rank}. ${v.name} (${v.isin || v.symbol}): oggi ${pc(v.day)}, ${pc(v.hM, 0)} a 1 mese, ${pc(v.hM3, 0)} a 3 mesi, netto 5 anni ${pc(v.net, 0)}`).join(' · ')}. In ordine di guadagno netto. Stime del modello, non una garanzia.`,
     });
   }
   return out;
@@ -312,7 +312,7 @@ export function liveBoard(views, n = SIG.top, t = SIG) {
     const seen = new Set();
     pricey[type] = dear.filter((v) => v.type === type && !seen.has(company(v)) && seen.add(company(v))).slice(0, n);
   }
-  const slim = (v) => ({ symbol: v.symbol, isin: v.isin, name: v.name, price: v.price, hW: v.hW, hW2: v.hW2, hM: v.hM, hM3: v.hM3, net: v.net, expected: v.expected, probLoss: v.probLoss, stretch: stretch(v) });
+  const slim = (v) => ({ symbol: v.symbol, isin: v.isin, name: v.name, price: v.price, day: v.day, hW: v.hW, hW2: v.hW2, hM: v.hM, hM3: v.hM3, net: v.net, expected: v.expected, probLoss: v.probLoss, stretch: stretch(v) });
   const map = (g) => ({ stock: g.stock.map(slim), etf: g.etf.map(slim) });
   return { buy: map(s.buy), sell: map(s.sell), pricey: map(pricey) };
 }

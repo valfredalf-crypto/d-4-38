@@ -76,7 +76,7 @@
     <p id="empty" class="muted">Ancora nessun segnale ricevuto su questo telefono.</p>
   </section>
 
-  <p class="muted">Un segnale parte quando la condizione è confermata su due aggiornamenti di fila. Comprare: rialzo forte e stabile, rendimento atteso alto, prezzo non troppo sopra la media a 90 giorni; tra questi, i primi per guadagno netto più probabile. Vendere: calo stabile e significativo, atteso anche dal modello (i primi 5 per tipo), e sempre per gli strumenti già segnalati o sotto osservazione. Prezzo sconveniente: oltre il 20% sopra la media a 90 giorni (i primi 5 per tipo).</p>
+  <p class="muted">Un segnale parte quando la condizione è confermata su due aggiornamenti di fila. Comprare: forte rialzo adesso e stabile (azioni almeno +2% a 1 settimana, +10% a 1 mese e +25% a 3 mesi; ETF +1,5%, +8% e +15%; non in calo oggi), rendimento atteso alto, prezzo non troppo sopra la media a 90 giorni; tra questi, i primi per guadagno netto più probabile. Vendere: calo stabile e significativo, atteso anche dal modello (i primi 5 per tipo), e sempre per gli strumenti già segnalati o sotto osservazione. Prezzo sconveniente: oltre il 20% sopra la media a 90 giorni (i primi 5 per tipo).</p>
   <p class="muted">Sono stime di un modello statistico, non una garanzia e non una consulenza finanziaria. L'app non compra e non vende nulla.</p>
   <p><a href="../">Apri TR Monte Carlo</a></p>
 </main>
@@ -99,7 +99,7 @@
 
   const pc = (x, d = 1) => (Number.isFinite(x) ? `${x >= 0 ? '+' : '−'}${Math.abs(x * 100).toFixed(d).replace('.', ',')}%` : 'n.d.');
   const KINDS = [
-    ['buy', 'buy', '🟢', 'da comprare', (v) => `${pc(v.hM)} a 1 mese · ${pc(v.hM3)} a 3 mesi · netto 5 anni ${pc(v.net)} · atteso ${pc(v.expected)}/anno · prezzo ${pc(v.stretch, 0)} sulla media a 90 giorni`],
+    ['buy', 'buy', '🟢', 'da comprare', (v) => `oggi ${pc(v.day)} · ${pc(v.hW)} a 1 settimana · ${pc(v.hM)} a 1 mese · ${pc(v.hM3)} a 3 mesi · netto 5 anni ${pc(v.net)} · atteso ${pc(v.expected)}/anno · prezzo ${pc(v.stretch, 0)} sulla media a 90 giorni`],
     ['sell', 'sell', '🔴', 'da vendere', (v) => `${pc(v.hW)} a 1 settimana · ${pc(v.hW2)} a 14 giorni · ${pc(v.hM)} a 1 mese · netto 5 anni ${pc(v.net)}`],
     ['pricey', 'pricey', '🟠', 'a prezzo sconveniente', (v) => `${pc(v.stretch, 0)} sulla media a 90 giorni · ${pc(v.hW)} a 1 settimana · netto 5 anni ${pc(v.net)}`],
   ];

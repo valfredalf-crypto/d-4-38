@@ -1,4 +1,4 @@
-// Aggiornamento dal PC (attività pianificata di Windows, ogni 15 minuti): raccoglie prezzi correnti e storici da LS Exchange, la
+// Aggiornamento dal PC (attività pianificata di Windows, ogni 5 minuti dal 5/12/2026, prima ogni 15): raccoglie prezzi correnti e storici da LS Exchange, la
 // borsa su cui esegue Trade Republic, e li pubblica sul ramo `ls-feed`; il calcolo delle previsioni sui server li legge a ogni
 // giro (lib/ls-feed.js). Dal PC perché ai server di GitHub LS Exchange risponde spesso 403.
 // Solo dati pubblici del sito ls-x.de: nessun accesso al conto Trade Republic.
@@ -13,7 +13,8 @@ import { execFileSync } from 'node:child_process';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(ROOT);
 // Ritmo che si adatta: la soglia della protezione del sito non è nota. Dopo un 403 la pausa tra le richieste raddoppia (fino a
-// 12 s); dopo un giro senza blocchi si accorcia del 10% (mai sotto 1,5 s). Il tetto di richieste tiene il giro entro 11 minuti.
+// 12 s); dopo un giro senza blocchi si accorcia del 10% (mai sotto 1,5 s). Il tetto di richieste tiene il giro entro 3 minuti e mezzo
+// (un giro ogni 5 minuti: le richieste al sito in un quarto d'ora restano le stesse di prima, solo distribuite su tre giri).
 const PACE = path.resolve('data/cache/ls-ritmo.json');
 const MIN_PACE = 1500;
 const MAX_PACE = 12000;
@@ -23,12 +24,13 @@ try {
 } catch {
   /* primo avvio */
 }
-const perRun = Math.floor((11 * 60e3) / pace);
+const perRun = Math.floor((3.5 * 60e3) / pace);
+const HOT_EVERY = 15 * 60e3; // gli strumenti con un segnale si rileggono quando la quotazione ha più di 15 minuti
 // A borsa chiusa (fuori da lun–ven 06:00–22:00 UTC) i prezzi non cambiano: il giro serve soprattutto agli storici
 const clock = new Date();
 const clockMin = clock.getUTCHours() * 60 + clock.getUTCMinutes();
 const marketOpen = clock.getUTCDay() >= 1 && clock.getUTCDay() <= 5 && clockMin >= 6 * 60 && clockMin < 22 * 60;
-const SHARE = marketOpen ? { quote: 0.7, hist: 0.21, search: 0.09 } : { quote: 0.3, hist: 0.65, search: 0.05 };
+const SHARE = marketOpen ? { quote: 0.8, hist: 0.14, search: 0.06 } : { quote: 0.3, hist: 0.65, search: 0.05 };
 // Vanno impostate prima di caricare lib/ls.js, che le legge all'avvio; quelle già presenti nell'ambiente hanno la precedenza
 const DEFAULTS = { LS_CONCURRENCY: '1', LS_MIN_INTERVAL_MS: String(pace), LS_BUDGET_QUOTE: String(Math.round(perRun * SHARE.quote)), LS_BUDGET_HIST: String(Math.round(perRun * SHARE.hist)), LS_BUDGET_SEARCH: String(Math.round(perRun * SHARE.search)), LS_COLD_TTL_MIN: '55', LS_MAP: 'data/cache/ls-map.json' };
 for (const [k, v] of Object.entries(DEFAULTS)) process.env[k] ??= v;
@@ -60,7 +62,7 @@ const readJson = (f, d) => {
 const now = new Date();
 const minutes = now.getUTCHours() * 60 + now.getUTCMinutes();
 const open = now.getUTCDay() >= 1 && now.getUTCDay() <= 5 && minutes >= 6 * 60 && minutes < 22 * 60;
-if (!open && now.getUTCMinutes() >= 15 && !FORCE) process.exit(0);
+if (!open && now.getUTCMinutes() >= 5 && !FORCE) process.exit(0);
 // LS Exchange ha risposto 403 da poco: non si insiste
 const pauseUntil = Number(readJson(BLOCK, 0)) || 0;
 if (Date.now() < pauseUntil && !FORCE) process.exit(0);
@@ -107,7 +109,11 @@ try {
   ls.setHotQuotes(new Set([...main, ...hot]));
 
   // 1) quotazioni: prima la lista principale, poi gli importati
-  for (const sym of new Set([...hot, ...oldestFirst(main, 'ls_quote'), ...oldestFirst(tail, 'ls_quote')])) {
+  // con un segnale: prima quelli mai letti o letti da più tempo, e solo se la quotazione è più vecchia di HOT_EVERY, così
+  // restano verificati (limite 30 minuti) senza togliere tutte le richieste al resto dell'elenco
+  const age = (sym) => Date.now() - (peek(`ls_quote_${idOf(sym)}`)?.at || 0);
+  const hotDue = oldestFirst(hot.filter((sym) => age(sym) > HOT_EVERY), 'ls_quote');
+  for (const sym of new Set([...hotDue, ...oldestFirst(main, 'ls_quote'), ...oldestFirst(tail, 'ls_quote')])) {
     if (ls.lsDown() || ls.lsBudgetLeft('quote') <= 0) break;
     await ls.lsQuote(sym).catch(() => null);
   }

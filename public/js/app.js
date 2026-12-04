@@ -922,7 +922,7 @@ const HIST_COLS = [
 const HIST_KEYS = HIST_COLS.map(([k]) => k);
 const simYears = () => state.settings.mc.years || 5;
 const simCount = () => eur0(state.settings.mc.sims || 2000).slice(0, -2);
-const npViewSort = (key) => /^lv(Score|Day|Price)$/.test(key) || key === 'vmScore' || key === 'vdScore' || /^vd[BM]\d+$/.test(key) || /^np\d+$/.test(key) || HIST_KEYS.includes(key) || key === 'tScore' || key === SIM_KEY || key === SIM_P_KEY || /^pG\d+$/.test(key) || P90_KEYS.includes(key) || AN_KEYS.includes(key) || PX_KEYS.includes(key) || RANGE_KEYS.includes(key) || key === 'expected' || key === 'mgScore' || RISK_KEYS.includes(key) || QUALITY_KEYS.includes(key) || PD_KEYS.includes(key) || SIM_ADJ_KEYS.includes(key) || BAL_PERIODS.some(([d]) => balKey(d) === key) || SIM_MID.some(([d]) => simMidKey(d) === key);
+const npViewSort = (key) => /^lv(Score|Day|Price|Check)$/.test(key) || key === 'vmScore' || key === 'vdScore' || /^vd[BM]\d+$/.test(key) || /^np\d+$/.test(key) || HIST_KEYS.includes(key) || key === 'tScore' || key === SIM_KEY || key === SIM_P_KEY || /^pG\d+$/.test(key) || P90_KEYS.includes(key) || AN_KEYS.includes(key) || PX_KEYS.includes(key) || RANGE_KEYS.includes(key) || key === 'expected' || key === 'mgScore' || RISK_KEYS.includes(key) || QUALITY_KEYS.includes(key) || PD_KEYS.includes(key) || SIM_ADJ_KEYS.includes(key) || BAL_PERIODS.some(([d]) => balKey(d) === key) || SIM_MID.some(([d]) => simMidKey(d) === key);
 const npSortKey = () => (/^np\d+$/.test(state.view.sort.key) ? state.view.sort.key : 'np' + state.view.np);
 // Titoli a centesimi (prezzo sotto 0,50 €): spread e liquidità rendono inaffidabile ogni previsione, quindi nessun netto più probabile
 const PENNY_MIN_EUR = 0.5;
@@ -1987,7 +1987,7 @@ const dayMode = () => DAY_SECTIONS[state.view.funnel] || null;
 const LIVE_SECTIONS = { liveStock: 'stock', liveEtf: 'etf' };
 const liveMode = () => LIVE_SECTIONS[state.view.funnel] || null;
 const LV_PERIODS = [30, 90, 365, 1095];
-const LV_KEYS = ['lvScore', 'lvDay', 'lvPrice'];
+const LV_KEYS = ['lvScore', 'lvDay', 'lvPrice', 'lvCheck'];
 // Colonne dei periodi: nelle sezioni live prima i quattro del punteggio (1 mese, 3 mesi, 1 anno, 3 anni), poi gli altri
 const npCols = () => (liveMode() ? [...NP_PERIODS.filter(([d]) => LV_PERIODS.includes(d)), ...NP_PERIODS.filter(([d]) => !LV_PERIODS.includes(d))] : NP_PERIODS);
 let lvMemo = { key: null, map: new Map() };
@@ -2002,8 +2002,15 @@ function lvData() {
     const items = new Map();
     for (const k of ['surge', 'steady']) {
       for (const v of b.lists[k]?.[type] || []) {
-        if (inst.has(v.symbol)) items.set(v.symbol, { ...v, why: [...new Set([...(items.get(v.symbol)?.why || []), ...v.why])] });
+        if (inst.has(v.symbol)) items.set(v.symbol, { ...v, status: k === 'surge' || items.has(v.symbol) ? '🚀 da comprare: forte rialzo oggi' : '📈 da comprare: rialzo stabile e continuo', why: [...new Set([...(items.get(v.symbol)?.why || []), ...v.why])] });
       }
+    }
+    // tutti gli strumenti interessati dalle notifiche live degli ultimi giorni restano in sezione, con lo stato di adesso
+    // (anche se non sono più da comprare) e data e ora dell'ultima verifica del prezzo
+    for (const v of b.lists.notified?.[type] || []) {
+      if (!inst.has(v.symbol)) continue;
+      const have = items.get(v.symbol);
+      items.set(v.symbol, have ? { ...have, notifiedAt: v.notifiedAt, notified: v.notified } : v);
     }
     const rows = [...items.values()].map((v) => ({ v, pts: 0, x: [v.day, Number.isFinite(v.stretch) ? -v.stretch : null, ...LV_PERIODS.map((d) => npCached(inst.get(v.symbol), d)?.median ?? null)] }));
     // punteggio: media delle posizioni nei sei criteri (100 = primo in tutti; un dato mancante vale zero)
@@ -2021,6 +2028,7 @@ function lvHeads() {
     ['lvScore', 'Punteggio crescita live', 'Punteggio', 'Punteggio da 0 a 100: media delle posizioni dello strumento, tra quelli della sezione, in sei criteri: rialzo di oggi, convenienza del prezzo (distanza dalla media a 90 giorni: più basso è meglio), netto più probabile a 30 giorni, 90 giorni, 1 anno e 3 anni. 100 = primo in tutti. Tocca per ordinare; tocca le altre intestazioni per ordinare per un solo criterio.'],
     ['lvDay', 'Rialzo di oggi (LS Exchange)', 'Oggi LS', 'Variazione di oggi sul prezzo di LS Exchange, la borsa di Trade Republic, verificato dal PC negli ultimi 30 minuti. Tocca per ordinare dal rialzo più alto.'],
     ['lvPrice', 'Prezzo rispetto alla media a 90 giorni', 'Prezzo/media', 'Convenienza del prezzo: distanza del prezzo attuale dalla media degli ultimi 90 giorni (limite per comprare: +20%). Tocca per ordinare dal prezzo più conveniente.'],
+    ['lvCheck', 'Stato di adesso e ultima verifica del prezzo', 'Stato/verifica', 'Stato di adesso dello strumento (da comprare, da vendere, prezzo sconveniente, nessun segnale, in attesa di verifica), data e ora dell’ultima lettura del prezzo su LS Exchange e data e ora della notifica. Restano in sezione tutti gli strumenti interessati dalle notifiche live degli ultimi 3 giorni. Tocca per ordinare dalla verifica più recente.'],
   ];
   return defs.map(([key, long, short, tip]) => {
     const th = document.createElement('th');
@@ -2034,12 +2042,13 @@ function lvHeads() {
 }
 function lvCells(r) {
   const x = r.lv;
-  if (!x) return '<td class="num trend-col muted">–</td>'.repeat(3);
-  const kind = x.why.some((w) => w.startsWith('🚀')) ? '🚀 forte rialzo oggi' : '📈 rialzo stabile';
+  if (!x) return '<td class="num trend-col muted">–</td>'.repeat(4);
   const at = x.data?.at(-1);
-  return `<td class="num trend-col" title="${esc(x.why.join(' · '))}"><b class="big">${Math.round(x.score)}</b><span class="eur">su 100 · ${kind}</span></td>`
-    + `<td class="num trend-col ${cls(x.day)}"><b class="big">${pct(x.day, true, 2)}</b><span class="eur">${at && at !== 'n.d.' ? `verificato ${esc(at)}` : 'prezzo di LS Exchange'}</span></td>`
-    + `<td class="num trend-col"><b class="big">${pct(x.stretch, true, 0)}</b><span class="eur">sulla media a 90 gg</span></td>`;
+  const stamp = (ms) => new Date(ms).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  return `<td class="num trend-col" title="${esc(x.why.join(' · '))}"><b class="big">${Math.round(x.score)}</b><span class="eur">su 100</span></td>`
+    + `<td class="num trend-col ${cls(x.day)}"><b class="big">${pct(x.day, true, 2)}</b><span class="eur">prezzo di LS Exchange</span></td>`
+    + `<td class="num trend-col"><b class="big">${pct(x.stretch, true, 0)}</b><span class="eur">sulla media a 90 gg</span></td>`
+    + `<td class="trend-col" title="${esc(x.why.join(' · '))}"><b>${esc(x.status || '')}</b><span class="eur">${at && at !== 'n.d.' ? `prezzo verificato ${esc(at)}` : 'prezzo non ancora verificato'}${x.notifiedAt ? ` · notificato il ${stamp(x.notifiedAt)}` : ''}</span></td>`;
 }
 const todayOf = (i) => histValues(i, state.quotes[i.symbol]).hD;
 function dayHead() {
@@ -2874,6 +2883,7 @@ function rowValuesCalc(i) {
   Object.defineProperty(v, 'lvScore', { enumerable: false, configurable: true, get: () => v.lv?.score ?? null });
   Object.defineProperty(v, 'lvDay', { enumerable: false, configurable: true, get: () => v.lv?.day ?? null });
   Object.defineProperty(v, 'lvPrice', { enumerable: false, configurable: true, get: () => (Number.isFinite(v.lv?.stretch) ? -v.lv.stretch : null) });
+  Object.defineProperty(v, 'lvCheck', { enumerable: false, configurable: true, get: () => v.lv?.checked ?? null });
   // sezioni del vademecum: aderenza (acquisto) o segnali (vendita) secondo la sezione aperta
   Object.defineProperty(v, 'vm', { enumerable: false, configurable: true, get: () => { const m = vmMode(); return m ? vmCached(i)?.[m.side] ?? null : null; } });
   // nelle sezioni «da comprare» chi supera i controlli di ingresso sta davanti a chi completa l'elenco (crescita moderata)
@@ -3100,7 +3110,7 @@ function render() {
     if (liveMode()) {
       const etf = liveMode() === 'etf';
       const at = state.sigBoard?.checkedAt;
-      sn.innerHTML = `<b>${etf ? 'ETF' : 'Azioni'} in crescita live: ${all.length.toLocaleString('it-IT')} ${etf ? 'ETF' : 'azioni'}</b> · sono gli strumenti da comprare dei segnali live, gli stessi di «Suggerimenti live»: in forte rialzo oggi o in rialzo stabile e continuo, con prezzo di LS Exchange verificato negli ultimi 30 minuti e prezzo conveniente${at ? ` · ultimo controllo alle ${hm(at)}` : ' · segnali live non ancora caricati'} · <b>ordine per punteggio</b>: media delle posizioni in sei criteri, cioè rialzo di oggi, convenienza del prezzo (distanza dalla media a 90 giorni) e netto più probabile a 30 giorni, 90 giorni, 1 anno e 3 anni · tocca un’intestazione per ordinare per un solo criterio (rialzo di oggi, prezzo, 30 gg, 90 gg, 1 anno, 3 anni) · la sezione si aggiorna con i segnali live · stime del modello, non una garanzia`;
+      sn.innerHTML = `<b>${etf ? 'ETF' : 'Azioni'} in crescita live: ${all.length.toLocaleString('it-IT')} ${etf ? 'ETF' : 'azioni'}</b> · sono gli strumenti da comprare dei segnali live (in forte rialzo oggi o in rialzo stabile e continuo, con prezzo di LS Exchange verificato e prezzo conveniente) e tutti quelli interessati dalle notifiche live degli ultimi 3 giorni, che restano qui con lo stato di adesso e con data e ora dell’ultima verifica del prezzo${at ? ` · ultimo controllo alle ${hm(at)}` : ' · segnali live non ancora caricati'} · <b>ordine per punteggio</b>: media delle posizioni in sei criteri, cioè rialzo di oggi, convenienza del prezzo (distanza dalla media a 90 giorni) e netto più probabile a 30 giorni, 90 giorni, 1 anno e 3 anni · tocca un’intestazione per ordinare per un solo criterio (rialzo di oggi, prezzo, 30 gg, 90 gg, 1 anno, 3 anni) · i segnali si rileggono ogni minuto, dati e previsioni ogni 5 minuti · stime del modello, non una garanzia`;
     }
     if (dayMode()) {
       const etf = dayMode() === 'etf';
@@ -6068,6 +6078,13 @@ function bind() {
   });
   $('#import-file').addEventListener('change', (e) => e.target.files[0] && doImport(e.target.files[0]));
   setInterval(liveTick, 300e3);
+  // sezioni «in crescita live» aperte: i segnali si rileggono ogni minuto (dati e previsioni ogni 5 minuti, con liveTick)
+  setInterval(async () => {
+    if (!liveMode() || document.hidden || state.ticking || state.running) return;
+    const before = state.sigBoard?.checkedAt;
+    await loadSigBoard().catch(() => {});
+    if (state.sigBoard?.checkedAt !== before) render();
+  }, 60e3);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) liveTick(); }); // tornando sull'app i dati si rileggono subito
   setInterval(backgroundAlerts, 120e3);
   setInterval(() => checkDigest({ force: true }), DIGEST_MS); // primi 5 di ogni sezione ogni 15 minuti

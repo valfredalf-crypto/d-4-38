@@ -341,13 +341,13 @@ export const card = (v, key, c = LIVE) => [v.isin || v.symbol, ...whyOf(v, key, 
 export function liveMessages(news, sells = [], now = Date.now(), c = LIVE) {
   const out = [];
   for (const v of sells) {
-    out.push({ kind: 'sell', symbol: v.symbol, isin: v.isin, tag: `sell-${v.symbol}`, title: `🔴 Da vendere: ${v.name}`, body: `${v.isin || v.symbol}\n🔴 In calo: oggi ${pc(v.day)}, ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese; ${pc(v.change)} dal segnale di acquisto\n${rows(v)}\n${END}` });
+    out.push({ kind: 'sell', cat: 'fall', symbol: v.symbol, isin: v.isin, tag: `sell-${v.symbol}`, title: `🔴 Da vendere: ${v.name}`, body: `${v.isin || v.symbol}\n🔴 In calo: oggi ${pc(v.day)}, ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese; ${pc(v.change)} dal segnale di acquisto\n${rows(v)}\n${END}` });
   }
   for (const [key, g] of Object.entries(GROUPS)) {
     for (const [type, label] of [['etf', 'ETF'], ['stock', 'azioni']]) {
       const found = (news[key] || []).filter((v) => v.type === type);
       const solo = key === 'pricey' ? [] : found.slice(0, c.single);
-      for (const v of solo) out.push({ kind: g.side, symbol: v.symbol, isin: v.isin, tag: `${key}-${v.symbol}`, title: `${g.icon} ${g.side === 'buy' ? 'Da comprare' : 'Da vendere'} (${type === 'etf' ? 'ETF' : 'azione'}): ${v.name}`, body: card(v, key, c) });
+      for (const v of solo) out.push({ kind: g.side, cat: key, symbol: v.symbol, isin: v.isin, tag: `${key}-${v.symbol}`, title: `${g.icon} ${g.side === 'buy' ? 'Da comprare' : 'Da vendere'} (${type === 'etf' ? 'ETF' : 'azione'}): ${v.name}`, body: card(v, key, c) });
       const all = found.slice(solo.length);
       if (!all.length) continue;
       const per = c.named[type];
@@ -356,7 +356,7 @@ export function liveMessages(news, sells = [], now = Date.now(), c = LIVE) {
         const list = all.slice(p * per, (p + 1) * per);
         const more = p === parts - 1 ? all.length - parts * per : 0;
         out.push({
-          kind: g.side, symbol: null, isin: null, tag: `${key}-${type}-${now}-${p}`,
+          kind: g.side, cat: key, symbol: null, isin: null, tag: `${key}-${type}-${now}-${p}`,
           title: `${g.icon} ${g.title}: ${solo.length ? 'altri ' : ''}${all.length} ${label}${parts > 1 ? ` (${p + 1}/${parts})` : ''}`,
           body: `${list.map((v, i) => `${solo.length + p * per + i + 1}. ${v.name} (${v.isin || v.symbol}): ${BRIEF[key](v, c)}`).join(' · ')}${more > 0 ? ` · e altri ${more} in «Suggerimenti live»` : ''}. In ordine di importo su ${c.amount.toLocaleString('it-IT', { useGrouping: 'always' })} €. Segnali dai prezzi live, non una garanzia.`,
         });

@@ -2,7 +2,7 @@
 // conserva in un piccolo archivio locale che la pagina legge per l'elenco dei segnali ricevuti.
 const STORE = 'tr-segnali';
 const KEY = 'storico.json';
-const MAX = 60;
+const MAX = 500;
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
@@ -23,7 +23,7 @@ self.addEventListener('push', (e) => {
     m = { title: 'TR Segnali', body: e.data ? e.data.text() : '' };
   }
   const title = m.title || 'TR Segnali';
-  const item = { kind: m.kind || 'info', title, body: m.body || '', isin: m.isin || null, at: m.at || Date.now() };
+  const item = { kind: m.kind || 'info', cat: m.cat || null, title, body: m.body || '', isin: m.isin || null, at: m.at || Date.now() };
   e.waitUntil(
     Promise.all([
       remember(item),

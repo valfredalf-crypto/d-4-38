@@ -44,6 +44,14 @@
     .data { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 0.85rem; color: var(--muted); }
     .data b { display: inline; color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
     #summary { font-weight: 600; }
+    h3 { font-size: 1rem; margin: 22px 0 10px; scroll-margin-top: 12px; }
+    .index { display: grid; gap: 8px; margin: 10px 0 4px; }
+    .index button { margin: 0; text-align: left; padding: 10px 14px; }
+    .index small { display: block; color: var(--muted); font-weight: 400; }
+    summary { cursor: pointer; }
+    summary b { display: inline; }
+    summary time { display: block; }
+    .body { white-space: pre-line; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 0.9rem; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -76,8 +84,9 @@
   </section>
 
   <section id="sec-list" hidden>
-    <h2>Segnali ricevuti</h2>
-    <ul id="list"></ul>
+    <h2>Notifiche ricevute, per categoria</h2>
+    <div id="list-index" class="index" role="navigation" aria-label="Indice delle notifiche"></div>
+    <div id="list"></div>
     <p id="empty" class="muted">Ancora nessun segnale ricevuto su questo telefono.</p>
   </section>
 
@@ -98,9 +107,30 @@
       const r = await (await caches.open('tr-segnali')).match('storico.json');
       items = r ? await r.json() : [];
     } catch { /* archivio non disponibile: elenco vuoto */ }
+    const print = JSON.stringify(items.map((i) => [i.at, i.title]));
+    if (print === shown) return; // niente di nuovo: le notifiche aperte restano aperte
+    shown = print;
     $('empty').hidden = items.length > 0;
-    $('list').innerHTML = items.map((i) => `<li class="${esc(i.kind)}"><b>${esc(i.title)}</b>${esc(i.body)}<br><time>${new Date(i.at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' })}</time></li>`).join('');
+    const when = (at) => new Date(at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' });
+    const groups = CATS.map(([key, icon, label, cls]) => ({ key, icon, label, cls, items: items.filter((i) => catOf(i) === key).sort((a, b) => b.at - a.at) })).filter((g) => g.items.length);
+    $('list-index').innerHTML = groups.map((g) => `<button class="ghost" data-cat="${g.key}">${g.icon} ${esc(g.label)} (${g.items.length})<small>ultima: ${when(g.items[0].at)}</small></button>`).join('');
+    $('list').innerHTML = groups.map((g) => `<h3 id="cat-${g.key}">${g.icon} ${esc(g.label)} (${g.items.length})</h3><ul>${g.items.map((i) => `<li class="${g.cls}"><details><summary><b>${esc(i.title)}</b><time>${when(i.at)}</time></summary><div class="body">${esc(i.body)}</div></details></li>`).join('')}</ul>`).join('');
   }
+  // Categorie dell'indice, dalla più importante. Le notifiche portano la categoria (`cat`); per quelle arrivate prima vale il simbolo del titolo.
+  const CATS = [
+    ['surge', '🚀', 'Da comprare: forte rialzo oggi', 'buy'],
+    ['steady', '📈', 'Da comprare: rialzo stabile e continuo', 'buy'],
+    ['fall', '🔴', 'Da vendere: calo significativo', 'sell'],
+    ['expected', '🔻', 'Da vendere: calo atteso', 'sell'],
+    ['pricey', '🟠', 'Prezzo sconveniente: non comprare', 'pricey'],
+    ['info', 'ℹ️', 'Avvisi del sistema', ''],
+  ];
+  const catOf = (i) => (CATS.some(([key]) => key === i.cat) ? i.cat : (CATS.find(([, icon]) => String(i.title).startsWith(icon)) || [i.kind === 'buy' ? 'steady' : i.kind === 'sell' ? 'fall' : 'info'])[0]);
+  let shown = null;
+  $('list-index').onclick = (e) => {
+    const key = e.target.closest('[data-cat]')?.dataset.cat;
+    if (key) $(`cat-${key}`).scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   let repo = null;
   let direct = 0;

@@ -76,7 +76,7 @@
     <p id="empty" class="muted">Ancora nessun segnale ricevuto su questo telefono.</p>
   </section>
 
-  <p class="muted">Un segnale parte quando la condizione è confermata su due aggiornamenti di fila. Comprare: forte rialzo adesso e stabile (azioni almeno +2% a 1 settimana, +10% a 1 mese e +25% a 3 mesi; ETF +1,5%, +8% e +15%; non in calo oggi), rendimento atteso alto, prezzo non troppo sopra la media a 90 giorni; tra questi, i primi per guadagno netto più probabile. Vendere: calo stabile e significativo, atteso anche dal modello (i primi 5 per tipo), e sempre per gli strumenti già segnalati o sotto osservazione. Prezzo sconveniente: oltre il 20% sopra la media a 90 giorni (i primi 5 per tipo).</p>
+  <p class="muted">Forte rialzo LIVE: oggi almeno +3% (ETF +1,5%) in una settimana positiva. Stabile e continuo: non in calo oggi, almeno +2% a 1 settimana, +10% a 1 mese e +20% a 3 mesi (ETF +1%, +5%, +10%), con oscillazioni contenute. Calo significativo: oggi almeno −5% (ETF −2,5%) in una settimana negativa, oppure calo da una settimana a un mese. Calo atteso: sta girando al ribasso e il modello non prevede guadagno. Si propone di comprare solo a prezzo conveniente (non oltre il 20% sopra la media a 90 giorni); chi è oltre è elencato come prezzo sconveniente. Tra ETF dello stesso tema si propone solo quello che oggi sale di più. Azioni con almeno 500 milioni di capitalizzazione, prezzo almeno 1 €. Il PC controlla in continuo e notifica tutti i nuovi segnali dopo due controlli di fila, una volta al giorno per strumento.</p>
   <p class="muted">Sono stime di un modello statistico, non una garanzia e non una consulenza finanziaria. L'app non compra e non vende nulla.</p>
   <p><a href="../">Apri TR Monte Carlo</a></p>
 </main>
@@ -98,10 +98,14 @@
   }
 
   const pc = (x, d = 1) => (Number.isFinite(x) ? `${x >= 0 ? '+' : '−'}${Math.abs(x * 100).toFixed(d).replace('.', ',')}%` : 'n.d.');
+  const moves = (v) => `oggi ${pc(v.day)} · ${pc(v.hW)} a 1 settimana · ${pc(v.hM)} a 1 mese · ${pc(v.hM3)} a 3 mesi`;
+  const good = (v) => ` · ✔ prezzo conveniente: ${pc(v.stretch, 0)} sulla media a 90 giorni${Number.isFinite(v.tgtUp) ? ` · ${v.tgtUp >= 0 ? '' : '⚠ '}obiettivo analisti ${pc(v.tgtUp, 0)}` : ''}`;
   const KINDS = [
-    ['buy', 'buy', '🟢', 'da comprare', (v) => `oggi ${pc(v.day)} · ${pc(v.hW)} a 1 settimana · ${pc(v.hM)} a 1 mese · ${pc(v.hM3)} a 3 mesi · netto 5 anni ${pc(v.net)} · atteso ${pc(v.expected)}/anno · prezzo ${pc(v.stretch, 0)} sulla media a 90 giorni`],
-    ['sell', 'sell', '🔴', 'da vendere', (v) => `${pc(v.hW)} a 1 settimana · ${pc(v.hW2)} a 14 giorni · ${pc(v.hM)} a 1 mese · netto 5 anni ${pc(v.net)}`],
-    ['pricey', 'pricey', '🟠', 'a prezzo sconveniente', (v) => `${pc(v.stretch, 0)} sulla media a 90 giorni · ${pc(v.hW)} a 1 settimana · netto 5 anni ${pc(v.net)}`],
+    ['surge', 'buy', '🚀', 'in forte rialzo LIVE', (v) => moves(v) + good(v)],
+    ['steady', 'buy', '📈', 'in rialzo stabile e continuo', (v) => moves(v) + good(v)],
+    ['fall', 'sell', '🔴', 'da vendere: calo significativo', moves],
+    ['expected', 'sell', '🔻', 'da vendere: calo atteso', moves],
+    ['pricey', 'pricey', '🟠', 'a prezzo sconveniente: non comprare', (v) => `${pc(v.stretch, 0)} sulla media a 90 giorni · ${moves(v)}`],
   ];
   let repo = null;
   async function showBoard() {
@@ -111,9 +115,12 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const b = await res.json();
       const min = Math.max(0, Math.round((Date.now() - Date.parse(b.generatedAt)) / 60e3));
-      $('live-when').textContent = `Prezzi delle ${new Date(b.generatedAt).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' })} (${min} minuti fa). La pagina si aggiorna da sola.`;
-      $('board').innerHTML = KINDS.map(([key, cls, icon, label, detail]) => [['stock', 'Azioni'], ['etf', 'ETF']].map(([type, name]) => `<h2>${icon} ${name} ${label}</h2>` + (b[key][type].length
-        ? `<ul>${b[key][type].map((v) => `<li class="${cls}"><b>${esc(v.name)}</b><small>${esc(v.isin || v.symbol)}</small>${esc(detail(v))}</li>`).join('')}</ul>`
+      const hm = (d) => new Date(d).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+      $('live-when').textContent = `Prezzi delle ${hm(b.generatedAt)} (${min} minuti fa)${b.checkedAt ? `, ultimo controllo ${hm(b.checkedAt)}` : ''}. La pagina si aggiorna da sola.`;
+      if (!b.surge) throw new Error('dati in aggiornamento');
+      for (const [key] of KINDS) b[key] ||= { stock: [], etf: [] };
+      $('board').innerHTML = KINDS.map(([key, cls, icon, label, detail]) => [['stock', 'Azioni'], ['etf', 'ETF']].map(([type, name]) => `<h2>${icon} ${name} ${label}${b[key].count ? ` (${b[key].count[type]})` : ''}</h2>` + (b[key][type].length
+        ? `<ul>${b[key][type].map((v) => `<li class="${cls}"><b>${esc(v.name)}</b><small>${esc(v.isin || v.symbol)}${v.peers > 1 ? ` · il più forte oggi di ${v.peers} ETF ${esc(v.theme)}` : ''}</small>${esc(detail(v))}</li>`).join('')}</ul>`
         : '<p class="muted">Nessuno strumento soddisfa ora i criteri.</p>')).join('')).join('');
     } catch (e) {
       $('live-when').textContent = `Suggerimenti non raggiungibili (${e.message}): controlla la connessione e tocca «Aggiorna adesso».`;
@@ -129,7 +136,7 @@
   const refresh = () => { if (!document.hidden) { showBoard(); showList(); } };
   document.addEventListener('visibilitychange', refresh);
   addEventListener('pageshow', (e) => { if (e.persisted) refresh(); });
-  setInterval(refresh, 60e3);
+  setInterval(refresh, 30e3);
   showBoard();
 
   function showCode(sub) {

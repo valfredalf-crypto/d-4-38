@@ -25,7 +25,7 @@ import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
 import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
-import { signalView, liveSignals, liveTrend, veryStrong, stretch as priceStretch, SIG, SIG_TYPE } from './signals.js';
+import { signalView, liveBoard, liveTrend } from './signals.js';
 import { parseShotText, shotIndex, matchShotName, sureMatch, applyShot } from './portfolio-shot.js';
 import { project, mddAdjusted, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
@@ -1637,37 +1637,25 @@ function liveViews() {
     views.push(v);
     by.set(i.symbol, v);
   }
-  liveViewsCache = { key, at: now, views, by, signals: liveSignals(views) };
+  liveViewsCache = { key, at: now, views, by, board: liveBoard(views, 5) };
   return liveViewsCache;
 }
 const LS_LABEL = { buy: 'segnale positivo (rialzo forte, stabile e atteso, prezzo conveniente)', sell: 'segnale negativo (calo stabile e significativo)', pricey: 'prezzo sconveniente (oltre il 20% sopra la media a 90 giorni)' };
-// Riquadro «Segnali live» in ogni sezione: primi 5 da comprare e da vendere tra le azioni e tra gli ETF di tutto l'elenco
+// Riquadro «Segnali live» in ogni sezione: primi 5 di ogni gruppo tra le azioni e tra gli ETF di tutto l'elenco
 function renderLiveSignals() {
   const box = $('#live-signals');
   if (!box) return;
-  const { views, signals: s } = liveViews();
+  const { views, board } = liveViews();
   box.hidden = !views.length;
   if (!views.length) return;
   const at = state.liveVersion || state.dataVersion;
-  const nBuy = s.buy.stock.length + s.buy.etf.length;
-  const nSell = s.sell.stock.length + s.sell.etf.length;
-  $('#live-signals-sum').innerHTML = `<b>📈 Segnali live dal trend</b><span class="muted">dati delle ${at ? hm(at) : '–'} · ${nBuy} da comprare · ${nSell} da vendere · tocca per aprire o chiudere</span>`;
-  const p1 = (x) => pct(x, true, 1);
-  const row = (v, side) => {
-    const st = priceStretch(v);
-    const detail = side === 'buy'
-      ? `oggi ${v.day == null ? 'n.d.' : p1(v.day)} · ${p1(v.hW)} a 1 settimana · ${p1(v.hM)} a 1 mese · ${p1(v.hM3)} a 3 mesi${veryStrong(v) ? ' · rialzo molto forte' : ''} · netto 5 anni ${p1(v.net)} · atteso ${p1(v.expected)}/anno · P guadagno ${Math.round((1 - v.probLoss) * 100)}%${st != null ? ` · prezzo ${pct(st, true, 0)} sulla media a 90 gg` : ''}`
-      : `${p1(v.hW)} a 1 settimana · ${p1(v.hW2)} a 14 giorni · ${p1(v.hM)} a 1 mese · netto 5 anni ${p1(v.net)}`;
-    return `<button type="button" class="ls-row ${side}" data-ls="${esc(v.symbol)}"><b>${esc(v.name)}</b> <span class="muted">${esc(v.isin || v.symbol)}</span><small>${detail}</small></button>`;
-  };
-  const block = (title, list, side, none) => `<div><h3>${title}</h3>${list.length ? list.map((v) => row(v, side)).join('') : `<div class="muted">${none}</div>`}</div>`;
-  $('#live-signals-body').innerHTML = `<div class="ls-grid">
-      ${block('🟢 Azioni da comprare', s.buy.stock, 'buy', 'Nessuna azione supera ora tutti i criteri.')}
-      ${block('🟢 ETF da comprare', s.buy.etf, 'buy', 'Nessun ETF supera ora tutti i criteri.')}
-      ${block('🔴 Azioni da vendere', s.sell.stock, 'sell', 'Nessuna azione in calo stabile e significativo.')}
-      ${block('🔴 ETF da vendere', s.sell.etf, 'sell', 'Nessun ETF in calo stabile e significativo.')}
-    </div>
-    <p class="muted small-note">Su tutto l’elenco, non solo su questa sezione, a ogni aggiornamento dei prezzi. Comprare: non in calo oggi, in rialzo a 14 giorni e 1 anno, con almeno ${pct(SIG_TYPE.stock.w, false, 0)} a 1 settimana, ${pct(SIG_TYPE.stock.m, false, 0)} a 1 mese e ${pct(SIG_TYPE.stock.m3, false, 0)} a 3 mesi (ETF ${pct(SIG_TYPE.etf.w, false, 1)}, ${pct(SIG_TYPE.etf.m, false, 0)} e ${pct(SIG_TYPE.etf.m3, false, 0)}), rendimento atteso alto, probabilità di guadagno di almeno il 55% e prezzo non oltre il ${pct(SIG.stretch, false, 0)} sopra la media a 90 giorni; in ordine di guadagno netto più probabile a 5 anni. Vendere: in calo a 1 settimana e 14 giorni con almeno ${pct(0.08, false, 0)} di perdita a 1 mese (ETF ${pct(0.04, false, 0)}); prima quelli con il guadagno netto previsto più basso. Stime del modello, non una garanzia né una consulenza: l’app non compra e non vende nulla.</p>`;
+  const total = (...keys) => keys.reduce((s, k) => s + board[k].stock.length + board[k].etf.length, 0);
+  $('#live-signals-sum').innerHTML = `<b>📈 Segnali live</b><span class="muted">dati delle ${at ? hm(at) : '–'} · ${total('surge', 'steady')} in rialzo · ${total('fall', 'expected')} da vendere · tocca per aprire o chiudere</span>`;
+  const p1 = (x) => (x == null ? 'n.d.' : pct(x, true, 1));
+  const row = (v, side) => `<button type="button" class="ls-row ${side}" data-ls="${esc(v.symbol)}"><b>${esc(v.name)}</b> <span class="muted">${esc(v.isin || v.symbol)}${v.peers > 1 ? ` · il più forte oggi di ${v.peers} ETF ${esc(v.theme)}` : ''}</span><small>oggi ${p1(v.day)} · ${p1(v.hW)} a 1 settimana · ${p1(v.hM)} a 1 mese · ${p1(v.hM3)} a 3 mesi${side === 'buy' ? ` · ✔ prezzo conveniente (${p1(v.stretch)} sulla media a 90 gg)` : ''}${side === 'pricey' ? ` · ${p1(v.stretch)} sulla media a 90 gg` : ''}</small></button>`;
+  const block = (key, side, title) => ['stock', 'etf'].map((type) => `<div><h3>${title}: ${type === 'etf' ? 'ETF' : 'azioni'}</h3>${board[key][type].length ? board[key][type].map((v) => row(v, side)).join('') : '<div class="muted">Nessuno strumento ora.</div>'}</div>`).join('');
+  $('#live-signals-body').innerHTML = `<div class="ls-grid">${block('surge', 'buy', '🚀 Forte rialzo LIVE')}${block('steady', 'buy', '📈 Rialzo stabile e continuo')}${block('fall', 'sell', '🔴 Calo significativo')}${block('expected', 'sell', '🔻 Calo atteso')}${block('pricey', 'pricey', '🟠 Prezzo sconveniente')}</div>
+    <p class="muted small-note">Su tutto l’elenco, a ogni aggiornamento dei prezzi. Le regole sono scritte in fondo alla pagina «Suggerimenti live». Segnali, non una garanzia né una consulenza: l’app non compra e non vende nulla.</p>`;
 }
 const gfTitle = ([, , period]) => `Guadagno netto reale a ${period}, in euro sul capitale impostato e in percentuale: guadagno netto dello scenario centrale meno le perdite attese, corretto con il segnale del trend live. Il segnale si ricalcola a ogni aggiornamento dei prezzi: positivo (rialzo forte, stabile e atteso, prezzo conveniente) aggiunge un quarto del rialzo degli ultimi 3 mesi; negativo (calo stabile e significativo) toglie un quarto del calo; prezzo sconveniente (oltre il 20% sopra la media a 90 giorni) toglie un quarto dell’eccesso. La correzione non supera mai mezza volatilità annua. Viene dai ${simCount()} scenari simulati, che partono dal rendimento atteso aggiornato con l’andamento dei mercati e oscillano con la volatilità dello strumento; i guadagni sono netti di costi e imposta sulla plusvalenza. Perdite attese = media delle perdite sugli scenari (probabilità di perdere × quanto si perde). Esempio: scenario centrale +2.998 €, perdite attese 635 € → +2.363 €. Sotto il valore: i due importi e la probabilità di guadagno. Per ETF e azioni. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 function gfCell(inst, col) {
@@ -5994,7 +5982,7 @@ function bind() {
     if (q) doSearch(q);
   });
   $('#import-file').addEventListener('change', (e) => e.target.files[0] && doImport(e.target.files[0]));
-  setInterval(liveTick, 900e3);
+  setInterval(liveTick, 300e3);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) liveTick(); }); // tornando sull'app i dati si rileggono subito
   setInterval(backgroundAlerts, 120e3);
   setInterval(() => checkDigest({ force: true }), DIGEST_MS); // primi 5 di ogni sezione ogni 15 minuti
@@ -6034,7 +6022,7 @@ async function main() {
       state.dataVersion = meta.generatedAt;
       $('#btn-quotes').hidden = true;
       $('#btn-add').hidden = !meta.repo;
-      $('#auto-label').lastChild.textContent = ' Aggiornamento automatico (15 min)';
+      $('#auto-label').lastChild.textContent = ' Aggiornamento automatico (5 min)';
       updateStaticBanner(meta);
     }
     await loadResults();

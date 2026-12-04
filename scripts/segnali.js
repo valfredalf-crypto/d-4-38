@@ -4,6 +4,7 @@
 // Non fa richieste a LS Exchange (nessun rischio di blocco) e non accede al conto Trade Republic: solo dati pubblici.
 // Uso:
 //   node scripts/segnali.js                  un giro: valuta e notifica
+//   node scripts/segnali.js --sempre         sentinella: resta attivo, controlla ogni 30 secondi e notifica subito
 //   node scripts/segnali.js --chiavi         crea le chiavi delle notifiche (se mancano) e scrive la pubblica nell'app
 //   node scripts/segnali.js --iscrivi <cod>  registra il telefono con il codice mostrato dall'app
 //   node scripts/segnali.js --prova          spedisce una notifica di prova ai telefoni registrati
@@ -14,14 +15,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { guard } from '../lib/guardiano.js';
+import { lsIdOf, freshQuotes, overlay } from '../lib/sentinella.js';
 import { generateVapidKeys, sendPush } from '../lib/webpush.js';
-import { signalView, evaluateSignals, buyMessages, sellMessage, sellListMessages, liveBoard, SIG } from '../lib/signals.js';
+import { signalView, evaluateLive, liveMessages, liveBoard, ranked, GROUPS, LIVE as RULES } from '../lib/signals.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(ROOT);
 const REPO = process.env.SITE_REPO || 'valfredalf-crypto/d-4-38';
 const SITE = process.env.SITE_URL || `https://${REPO.split('/')[0]}.github.io/${REPO.split('/')[1]}`;
-const LIVE = `https://raw.githubusercontent.com/${REPO}/${process.env.LIVE_BRANCH || 'live-data'}/live.json`;
+const LIVE_BRANCH = process.env.LIVE_BRANCH || 'live-data';
+const LIVE = `https://raw.githubusercontent.com/${REPO}/${LIVE_BRANCH}/live.json`;
 const CACHE = path.resolve('data/cache');
 const KEYS = path.join(CACHE, 'push-vapid.json');
 const SUBS = path.join(CACHE, 'push-iscritti.json');
@@ -83,11 +86,11 @@ async function notifyAll(messages) {
 
 async function instruments() {
   const cached = readJson(INST, null);
-  if (cached && Date.now() - cached.at < 12 * 3600e3) return cached.list;
+  if (cached && cached.v === 2 && Date.now() - cached.at < 12 * 3600e3) return cached.list;
   try {
     const raw = await getJson(`${SITE}/data/instruments.json`);
-    const list = (Array.isArray(raw) ? raw : raw.instruments || []).map((i) => ({ symbol: i.symbol, isin: i.isin, name: i.name, type: i.type, leveraged: !!i.leveraged }));
-    writeJson(INST, { at: Date.now(), list });
+    const list = (Array.isArray(raw) ? raw : raw.instruments || []).map((i) => ({ symbol: i.symbol, isin: i.isin, name: i.name, type: i.type, leveraged: !!i.leveraged, priceSymbol: i.priceSymbol }));
+    writeJson(INST, { v: 2, at: Date.now(), list });
     return list;
   } catch (e) {
     if (cached) return cached.list; // l'elenco di prima va ancora bene
@@ -95,15 +98,42 @@ async function instruments() {
   }
 }
 
-async function views() {
-  const [live, list] = await Promise.all([getJson(LIVE), instruments()]);
+// Valori di tutti gli strumenti: dati pubblicati, corretti con le quotazioni di LS Exchange raccolte sul PC dopo la pubblicazione
+async function buildViews(live) {
+  const list = await instruments();
+  const map = { ...readJson('data/ls-map.json', {}), ...readJson(path.join(CACHE, 'ls-map.json'), {}) };
+  const fresh = freshQuotes(CACHE, Date.parse(live.generatedAt));
   const out = [];
+  const ids = new Map();
+  let updated = 0;
+  let newest = 0;
   for (const i of list) {
     const q = live.quotes?.[i.symbol];
     const r = live.results?.[i.symbol];
-    if (q && r && !r.error) out.push(signalView(i, q, r));
+    if (!q || !r || r.error) continue;
+    const id = lsIdOf(i, map);
+    let v = signalView(i, q, r);
+    if (id) {
+      ids.set(i.symbol, id);
+      const e = fresh.get(id);
+      const u = overlay(v, e, Date.parse(live.generatedAt));
+      if (u !== v) {
+        v = u;
+        updated++;
+        newest = Math.max(newest, e.at);
+      }
+    }
+    out.push(v);
   }
-  return { live, views: out };
+  return { views: out, ids, updated, stamp: `${live.generatedAt}|${updated}|${newest}` };
+}
+
+// Gli strumenti con un segnale passano in testa alla raccolta dei prezzi sul PC (stesso numero di richieste, ordine diverso)
+function writeHot(vs, ids, state, watchlist) {
+  const watched = new Set(watchlist);
+  const syms = [...vs.filter((v) => watched.has(v.symbol) || watched.has(v.isin)).map((v) => v.symbol), ...Object.keys(state.track || {})];
+  for (const key of Object.keys(GROUPS)) for (const l of Object.values(ranked(vs, key))) syms.push(...l.slice(0, 10).map((v) => v.symbol));
+  writeJson(path.join(CACHE, 'segnali-caldi.json'), [...new Set(syms.map((s) => ids.get(s)).filter(Boolean))].slice(0, 80).map((id) => `LS:${id}`));
 }
 
 const gh = (...args) => execFileSync('gh', [...args, '-R', REPO], { encoding: 'utf8', timeout: 60e3 });
@@ -127,23 +157,128 @@ async function watchLive(generatedAt) {
   writeJson(GUARDSTATE, g.state);
 }
 
+// `buy` e `sell`: nomi letti dalla pagina pubblicata in precedenza, finché il sito non è aggiornato
+function boardFile(live, vs) {
+  const b = liveBoard(vs);
+  return { generatedAt: live.generatedAt, checkedAt: new Date().toISOString(), ...b, buy: b.steady, sell: b.fall };
+}
+
 // «Suggerimenti live» dell'app: un file piccolo su un ramo a sé (un solo commit, senza storia), rifatto a ogni nuovo dato
-function publishBoard(live, vs) {
+function publishBoard(live, vs, stamp) {
+  if (!readJson(SUBS, []).length) return; // pubblica solo il PC con i telefoni registrati, non le copie di prova
   const done = path.join(CACHE, 'segnali-quadro.json');
-  if (readJson(done, {}).data === live.generatedAt) return;
+  if (readJson(done, {}).data === stamp) return;
   const env = { ...process.env, GIT_AUTHOR_NAME: 'TR Segnali', GIT_AUTHOR_EMAIL: 'segnali@users.noreply.github.com', GIT_COMMITTER_NAME: 'TR Segnali', GIT_COMMITTER_EMAIL: 'segnali@users.noreply.github.com', GIT_TERMINAL_PROMPT: '0' };
   const git = (args, input) => execFileSync('git', args, { input, encoding: 'utf8', env, timeout: 90e3 }).trim();
   try {
-    const blob = git(['hash-object', '-w', '--stdin'], JSON.stringify({ generatedAt: live.generatedAt, ...liveBoard(vs) }));
+    const blob = git(['hash-object', '-w', '--stdin'], JSON.stringify(boardFile(live, vs)));
     const tree = git(['mktree'], `100644 blob ${blob}\tsegnali.json\n`);
     git(['push', '--force', '--quiet', 'origin', `${git(['commit-tree', tree, '-m', 'Suggerimenti live'], '')}:refs/heads/segnali-data`]);
-    writeJson(done, { data: live.generatedAt });
+    writeJson(done, { data: stamp });
   } catch (e) {
     log(`suggerimenti live non pubblicati: ${String(e.message).split('\n')[0]}`);
   }
 }
 
 const arg = (name) => process.argv.includes(name);
+const KNOWN = ['--sempre', '--chiavi', '--iscrivi', '--prova', '--elenco', '--adesso'];
+const unknown = process.argv.slice(2).filter((a) => a.startsWith('--') && !KNOWN.includes(a));
+if (unknown.length) {
+  console.error(`opzione sconosciuta: ${unknown.join(' ')}`);
+  process.exit(2);
+}
+const count = (res) => Object.entries(res.news).map(([k, l]) => `${k} ${l.length}`).join(', ');
+
+function list(live, vs) {
+  console.log(`dati del ${live.generatedAt}; ${vs.length} strumenti`);
+  for (const [key, g] of Object.entries(GROUPS)) {
+    for (const [type, l] of Object.entries(ranked(vs, key))) {
+      console.log(`\n${g.icon}, ${type}: ${l.length}`);
+      for (const v of l.slice(0, 5)) console.log(`  ${v.name} (${v.isin || v.symbol}) oggi ${(v.day * 100).toFixed(1)}% · 1 sett. ${(v.hW * 100).toFixed(1)}% · 1 mese ${(v.hM * 100).toFixed(1)}% · 3 mesi ${(v.hM3 * 100).toFixed(1)}%`);
+    }
+  }
+}
+
+// Un controllo: quadro dei suggerimenti, valutazione dei segnali e notifiche
+async function round(live, { views: vs, ids, updated, stamp }) {
+  const state = readJson(STATE, {});
+  const watchlist = readJson(WATCH, []);
+  publishBoard(live, vs, stamp);
+  writeHot(vs, ids, state, watchlist);
+  if (arg('--adesso')) {
+    // situazione di adesso, subito, senza attendere conferme né intervalli; memorizzata per non ripeterla
+    const res = evaluateLive(vs, { track: state.track }, { watchlist, c: { ...RULES, confirm: 1 } });
+    const sent = await notifyAll(liveMessages(res.news, res.sells));
+    if (sent.sent > 0) writeJson(STATE, { ...res.state, at: Date.now() });
+    return log(`situazione di adesso: ${count(res)}; notifiche ${sent.sent} spedite, ${sent.failed} non riuscite`);
+  }
+  if (!readJson(SUBS, []).length) return log('nessun telefono registrato: nessuna valutazione');
+  if (!(Date.now() - Date.parse(live.generatedAt) < MAX_DATA_AGE)) return null; // dati fermi: avvisa il guardiano
+  const res = evaluateLive(vs, state, { watchlist });
+  const messages = liveMessages(res.news, res.sells);
+  const sent = messages.length ? await notifyAll(messages) : { sent: 0, failed: 0 };
+  // se nessuna notifica è arrivata a destinazione il controllo non conta: al prossimo si riprova con gli stessi segnali
+  if (!messages.length || sent.sent > 0) writeJson(STATE, { ...res.state, at: Date.now() });
+  if (messages.length) log(`dati ${live.generatedAt} (+${updated} prezzi freschi dal PC): nuovi ${count(res)}; vendite di segnalati ${res.sells.length}; notifiche ${sent.sent} spedite, ${sent.failed} non riuscite`);
+  return null;
+}
+
+// Sentinella: sempre collegata. Ogni 30 secondi chiede a GitHub se ci sono dati nuovi (scarica solo se cambiati), legge i
+// prezzi appena raccolti sul PC e, quando qualcosa è cambiato, controlla i segnali (al massimo una volta al minuto).
+const POLL = 30e3;
+const EVERY = 60e3;
+async function forever() {
+  const git = (...args) => execFileSync('git', args, { encoding: 'utf8', timeout: 45e3, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }).trim();
+  const code = git('rev-parse', 'HEAD');
+  let sha = null;
+  let live = null;
+  let stamp = null;
+  let checked = 0;
+  let watched = 0;
+  let problem = null;
+  log('sentinella avviata: controllo continuo ogni 30 secondi');
+  for (;;) {
+    const start = Date.now();
+    try {
+      const head = git('ls-remote', 'origin', `refs/heads/${LIVE_BRANCH}`).split(/\s/)[0];
+      if (head && head !== sha) {
+        const res = await fetch(`https://raw.githubusercontent.com/${REPO}/${head}/live.json`, { signal: AbortSignal.timeout(120e3) });
+        if (!res.ok) throw new Error(`dati live: HTTP ${res.status}`);
+        live = await res.json();
+        sha = head;
+      }
+      if (live && Date.now() - checked >= EVERY) {
+        const built = await buildViews(live);
+        if (built.stamp !== stamp) {
+          await round(live, built);
+          stamp = built.stamp;
+          checked = Date.now();
+        } else if (Date.now() - checked >= 2 * EVERY) {
+          await round(live, built); // anche senza dati nuovi: conferme in attesa e intervalli scaduti
+          checked = Date.now();
+        }
+      }
+      if (live && Date.now() - watched >= 5 * 60e3) {
+        watched = Date.now();
+        await watchLive(live.generatedAt);
+      }
+      if (problem) log('sentinella di nuovo collegata');
+      problem = null;
+    } catch (e) {
+      const m = String(e.message).split('\n')[0];
+      if (m !== problem) log(`sentinella: ${m} (si riprova)`);
+      problem = m;
+    }
+    // codice aggiornato (git pull della raccolta): si esce e l'attività pianificata riavvia la versione nuova entro un minuto
+    try {
+      if (git('rev-parse', 'HEAD') !== code) return log('codice aggiornato: la sentinella si riavvia');
+    } catch {
+      /* controllo rimandato */
+    }
+    await new Promise((ok) => setTimeout(ok, Math.max(1000, POLL - (Date.now() - start))));
+  }
+}
+
 try {
   if (arg('--chiavi')) {
     let keys = readJson(KEYS, null);
@@ -165,39 +300,13 @@ try {
   } else if (arg('--prova')) {
     const r = await notifyAll([{ kind: 'test', tag: 'prova', title: '✅ TR Segnali attivo', body: 'Le notifiche funzionano: riceverai qui i segnali di acquisto e di vendita.' }]);
     log(`prova: ${r.sent} spedite, ${r.failed} non riuscite, telefoni ${r.phones}${r.missing ? ` (mancano: ${r.missing})` : ''}`);
+  } else if (arg('--sempre')) {
+    await forever();
   } else {
-    const { live, views: vs } = await views();
-    if (!arg('--elenco')) {
-      publishBoard(live, vs);
-      await watchLive(live.generatedAt);
-    }
-    const age = Date.now() - Date.parse(live.generatedAt);
-    const state = readJson(STATE, {});
-    if (arg('--elenco')) {
-      const { candidates } = evaluateSignals(vs, {}, { watchlist: readJson(WATCH, []) });
-      console.log(`dati del ${live.generatedAt}; ${vs.length} strumenti; candidati all'acquisto: ${candidates.length}`);
-      for (const [k, v] of candidates.slice(0, 15).entries()) console.log(`${k + 1}. ${v.name} (${v.isin || v.symbol}) netto 5 anni ${(v.net * 100).toFixed(1)}% · 1 mese ${(v.hM * 100).toFixed(1)}% · 3 mesi ${(v.hM3 * 100).toFixed(1)}% · atteso ${(v.expected * 100).toFixed(1)}%/anno`);
-    } else if (arg('--adesso')) {
-      // situazione di adesso, subito: stessi criteri senza attendere la conferma, e memorizzata per non ripeterla
-      const r = evaluateSignals(vs, {}, { watchlist: readJson(WATCH, []), t: { ...SIG, confirm: 1 } });
-      const sent = await notifyAll([...buyMessages(r.buys), ...r.sells.map((v) => sellMessage(v)), ...sellListMessages(r.falls, 'fall'), ...sellListMessages(r.pricey, 'pricey')]);
-      if (sent.sent > 0) {
-        const merged = { ...state, track: { ...r.state.track, ...state.track } };
-        for (const k of ['buy', 'watch', 'fall', 'rich']) merged[k] = { ...state[k], ...r.state[k] };
-        writeJson(STATE, merged);
-      }
-      log(`situazione di adesso: ${r.buys.length} compra, ${r.falls.length + r.sells.length} vendi, ${r.pricey.length} a prezzo sconveniente; notifiche ${sent.sent} spedite, ${sent.failed} non riuscite`);
-    } else if (!readJson(SUBS, []).length) log('nessun telefono registrato: nessuna valutazione (i segnali partono dalla registrazione in poi)');
-    else if (!(age < MAX_DATA_AGE)) log(`dati live fermi al ${live.generatedAt}: nessuna valutazione`);
-    else if (state.data === live.generatedAt) log('dati live invariati dal giro precedente: nessuna valutazione');
-    else {
-      const r = evaluateSignals(vs, state, { watchlist: readJson(WATCH, []) });
-      const messages = [...buyMessages(r.buys), ...r.sells.map((v) => sellMessage(v)), ...sellListMessages(r.falls, 'fall'), ...sellListMessages(r.pricey, 'pricey')];
-      const sent = messages.length ? await notifyAll(messages) : { sent: 0, failed: 0, phones: readJson(SUBS, []).length };
-      // se nessuna notifica è arrivata a destinazione il giro non conta: al prossimo si riprova con gli stessi segnali
-      if (!messages.length || sent.sent > 0) writeJson(STATE, { ...r.state, data: live.generatedAt, at: Date.now() });
-      log(`dati ${live.generatedAt}: ${vs.length} strumenti, ${r.candidates.length} candidati all'acquisto, nuovi segnali ${r.buys.length} compra${r.buys.length ? ` (${r.buys.map((v) => v.name).join(', ')})` : ''} e ${r.sells.length + r.falls.length} vendi${r.sells.length + r.falls.length ? ` (${[...r.sells, ...r.falls].map((v) => v.name).join(', ')})` : ''}, ${r.pricey.length} a prezzo sconveniente; notifiche ${sent.sent} spedite, ${sent.failed} non riuscite, telefoni ${sent.phones}`);
-    }
+    const live = await getJson(LIVE);
+    const built = await buildViews(live);
+    if (arg('--elenco')) list(live, built.views);
+    else await round(live, built);
   }
 } catch (e) {
   log(`errore: ${String(e.message).split('\n')[0]}`);

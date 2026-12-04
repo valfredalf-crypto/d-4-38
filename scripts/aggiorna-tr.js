@@ -102,10 +102,12 @@ try {
     const at = new Map(list.map((s) => [s, peek(`${key}_${idOf(s)}`)?.at || 0]));
     return [...list].sort((a, b) => at.get(a) - at.get(b));
   };
-  ls.setHotQuotes(new Set(main));
+  // gli strumenti con un segnale in corso (scritti dalla sentinella, scripts/segnali.js) si raccolgono per primi
+  const hot = [].concat(readJson('data/cache/segnali-caldi.json', [])).filter((s) => ls.isLsSymbol(s)).slice(0, 80);
+  ls.setHotQuotes(new Set([...main, ...hot]));
 
   // 1) quotazioni: prima la lista principale, poi gli importati
-  for (const sym of [...oldestFirst(main, 'ls_quote'), ...oldestFirst(tail, 'ls_quote')]) {
+  for (const sym of new Set([...hot, ...oldestFirst(main, 'ls_quote'), ...oldestFirst(tail, 'ls_quote')])) {
     if (ls.lsDown() || ls.lsBudgetLeft('quote') <= 0) break;
     await ls.lsQuote(sym).catch(() => null);
   }

@@ -111,10 +111,10 @@ export const INDICATORS = [
   { key: 'pxMed', label: 'Prezzo più probabile al periodo scelto (€)', pct: false },
   { key: 'pxDiff', label: 'Differenza: prezzo più probabile rispetto al prezzo attuale (%)', pct: true },
   // primo indicatore per ETF con il max drawdown storico sottratto: subito dopo i prezzi, con minimo e massimo
-  { key: 'ra365', label: '(Corretto per il rischio + 2 × crescita confermata) ÷ capitale × 100, ridotto del max drawdown storico, a 1 anno (solo ETF)', pct: true },
-  { key: 'ra730', label: '(Corretto per il rischio + 2 × crescita confermata) ÷ capitale × 100, ridotto del max drawdown storico, a 2 anni (solo ETF)', pct: true },
-  { key: 'ra1095', label: '(Corretto per il rischio + 2 × crescita confermata) ÷ capitale × 100, ridotto del max drawdown storico, a 3 anni (solo ETF)', pct: true },
-  { key: 'ra1825', label: '(Corretto per il rischio + 2 × crescita confermata) ÷ capitale × 100, ridotto del max drawdown storico, a 5 anni (solo ETF)', pct: true },
+  { key: 'ra365', label: '(Corretto per il rischio + 2 × crescita confermata) ÷ capitale × 100, ridotto del max drawdown storico, a 1 anno', pct: true },
+  { key: 'ra730', label: '(Corretto per il rischio + 2 × crescita confermata) ÷ capitale × 100, ridotto del max drawdown storico, a 2 anni', pct: true },
+  { key: 'ra1095', label: '(Corretto per il rischio + 2 × crescita confermata) ÷ capitale × 100, ridotto del max drawdown storico, a 3 anni', pct: true },
+  { key: 'ra1825', label: '(Corretto per il rischio + 2 × crescita confermata) ÷ capitale × 100, ridotto del max drawdown storico, a 5 anni', pct: true },
   // tendenza e prospettive, probabilità di un guadagno netto alto rapportata alla volatilità realizzata
   { key: 'gConf', label: 'Crescita confermata: tendenza passata unita alla previsione del prezzo a 6 mesi', pct: true, strict: true },
   { key: 'meanRev', label: 'Momentum 6m/1y: (prezzo medio 6 mesi − prezzo medio 1 anno) ÷ prezzo attuale', pct: true, strict: true },

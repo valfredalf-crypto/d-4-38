@@ -1170,16 +1170,7 @@ function projOptParts(i, r, y) {
   return { egain, adj: egain - vol * vol * y - conc * (y / 5), vol };
 }
 const projOptAt = (i, r, y) => projOptParts(i, r, y)?.adj ?? null;
-// Indicatore chiesto dall'utente il 4/12/2026 (formula in projection.js), a 1, 2, 3 e 5 anni: rendimento netto corretto per il
-// rischio in euro, aumentato della percentuale di rendimento netto atteso, diviso per il corretto per il rischio, × 100.
-// Esempio dell'utente: 1.200 € + 50% = 1.800 €; 1.800 ÷ 1.200 × 100 = 150. [chiave, anni, periodo, etichetta breve]
-// I due indicatori qui sotto valgono solo per gli ETF: nelle sezioni che elencano solo azioni le loro colonne non compaiono
-const etfIndOn = () => {
-  if (stockTopMode() || validMode() === 'stock' || dayMode() === 'stock') return false;
-  const vm = vmMode();
-  return !(vm && vm.side !== 'short' && vm.type === 'stock');
-};
-// Indicatore solo per le azioni (simmetrico a etfIndOn): nelle sezioni ETF-only le colonne non compaiono
+// Indicatore solo per le azioni: nelle sezioni che elencano solo ETF le colonne non compaiono
 const stockIndOn = () => {
   if (etfTopMode() || validMode() === 'etf' || dayMode() === 'etf') return false;
   const vm = vmMode();
@@ -1219,7 +1210,6 @@ function rnHeads() {
 }
 const RA_COLS = [['ra365', 1, '1 anno', '1a'], ['ra730', 2, '2 anni', '2a'], ['ra1095', 3, '3 anni', '3a'], ['ra1825', 5, '5 anni', '5a']];
 function raOf(i, r, y) {
-  if (i.type !== 'etf') return null; // solo ETF (richiesta dell'utente)
   const p = projOptParts(i, r, y);
   if (!p) return null;
   // Formula dell'utente (4/12/2026): corretto per il rischio in euro aumentato di 2 × crescita confermata, diviso per il
@@ -1231,9 +1221,8 @@ function raOf(i, r, y) {
   const mdd = Number.isFinite(r.sim?.histMdd) ? Math.min(1, Math.abs(r.sim.histMdd)) : null;
   return { ...p, gc, base, mdd, value: base != null && mdd != null ? base * (1 - mdd) : null };
 }
-const raTitle = ([, , period]) => `Rendimento netto corretto per il rischio a ${period}, in euro, aumentato di due volte la crescita confermata; il risultato diviso per il capitale investito, × 100, e alla fine ridotto del max drawdown storico (× (1 − MDD)). Esempio: corretto per il rischio 570 €, crescita confermata 8% → 2 × 8% = 16%; 570 + 16% = 661 €; 661 ÷ 10.000 × 100 = 6,6%; con max drawdown storico 30%: 6,6% × (1 − 0,30) = 4,6%. Sotto il valore: l’importo in euro, il valore prima del drawdown, la crescita confermata e il drawdown applicato. Non calcolato se il corretto per il rischio è nullo o negativo o se mancano la crescita confermata o il max drawdown storico. Calcolato solo per gli ETF. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+const raTitle = ([, , period]) => `Rendimento netto corretto per il rischio a ${period}, in euro, aumentato di due volte la crescita confermata; il risultato diviso per il capitale investito, × 100, e alla fine ridotto del max drawdown storico (× (1 − MDD)). Esempio: corretto per il rischio 570 €, crescita confermata 8% → 2 × 8% = 16%; 570 + 16% = 661 €; 661 ÷ 10.000 × 100 = 6,6%; con max drawdown storico 30%: 6,6% × (1 − 0,30) = 4,6%. Sotto il valore: l’importo in euro, il valore prima del drawdown, la crescita confermata e il drawdown applicato. Non calcolato se il corretto per il rischio è nullo o negativo o se mancano la crescita confermata o il max drawdown storico. Calcolato per ETF e azioni. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 function raCell(inst, col, extra = '') {
-  if (inst.type !== 'etf') return `<td class="num pv-col${extra} muted" title="Indicatore calcolato solo per gli ETF">–</td>`;
   const x = raOf(inst, state.results[inst.symbol], col[1]);
   if (!x) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca la previsione o la simulazione a ${col[2]} per questo strumento">–</td>`;
   const amount = state.settings.mc.amount || 10000;
@@ -2879,7 +2868,7 @@ function render() {
     if (shortMode()) {
       if (!evFront()) for (const th of evHeads()) { after.after(th); after = th; } // guadagno netto efficiente ÷ volatilità × 100 a 1, 2, 3 e 5 anni
       for (const th of poHeads()) { after.after(th); after = th; } // rendimento netto corretto per il rischio a 1, 2, 3 e 5 anni
-      if (etfIndOn()) for (const th of raHeads()) { after.after(th); after = th; } // indicatore solo per ETF
+      for (const th of raHeads()) { after.after(th); after = th; } // (corretto per il rischio + 2 × crescita confermata) ÷ capitale − MDD: ETF e azioni
       for (const th of rcHeads()) { after.after(th); after = th; } // CAGR netto atteso + 2 × crescita confermata: ETF e azioni
       if (stockIndOn()) for (const th of rnHeads()) { after.after(th); after = th; } // indicatore solo per azioni
       const thMr = document.createElement('th');
@@ -3032,7 +3021,7 @@ function render() {
         ${solidMode() ? (r.tScore == null ? '<td class="num trend-col muted" title="Crescita a 30 giorni non ancora disponibile per questo strumento">–</td>' : `<td class="num trend-col ${cls(r.tScore)}" title="Ultimi 30 giorni, per seduta: pendenza della curva del rendimento ${pct(r.tSl, true, 2)} · media ponderata degli incrementi (più peso alle sedute recenti) ${pct(r.tWm, true, 2)}"><b class="big">${pct(r.tScore, true, 2)}</b><span class="eur">pend. ${pct(r.tSl, true, 2)} · media ${pct(r.tWm, true, 2)}</span></td>`) : ''}
         ${shortMode() && !evFront() ? EV_COLS.map((col) => evCell(i, col)).join('') : ''}
         ${shortMode() ? PO_COLS.map((col) => poCell(r, col)).join('') : ''}
-        ${shortMode() && etfIndOn() ? RA_COLS.map((col) => raCell(i, col)).join('') : ''}
+        ${shortMode() ? RA_COLS.map((col) => raCell(i, col)).join('') : ''}
         ${shortMode() ? RC_COLS.map((col) => rcCell(i, col)).join('') : ''}
         ${shortMode() && stockIndOn() ? RN_COLS.map((col) => rnCell(i, col)).join('') : ''}
         ${shortMode() ? (r.meanRev == null ? '<td class="num trend-col muted" title="Dato non disponibile (storico < 1 anno)">–</td>' : `<td class="num trend-col ${cls(r.meanRev)}" title="Momentum: prezzo medio 6m ${pct(r.meanRev, true, 2)} rispetto alla media annua diviso il prezzo attuale"><b class="big">${pct(r.meanRev, true, 2)}</b></td>`) : ''}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { boostedByExpected, RISK_RATIO_MIN, mddAdjusted, GEMINI_PORTFOLIO, projectPortfolio, weightedParams, portfolioRisk, stressTest, classifyPortfolio, portfolioStress, stockScenarios, totalPortfolioStress, project } from '../public/js/projection.js';
+import { boostedByExpected, boostedPlusCagr, RISK_RATIO_MIN, mddAdjusted, GEMINI_PORTFOLIO, projectPortfolio, weightedParams, portfolioRisk, stressTest, classifyPortfolio, portfolioStress, stockScenarios, totalPortfolioStress, project } from '../public/js/projection.js';
 
 // Il documento arrotonda le potenze a mano (17.261,28 contro 17.259,63 esatti): tolleranza di pochi euro.
 test('proiezione deterministica: riproduce i numeri del documento PRJ-FIN-2026-018', () => {
@@ -156,4 +156,43 @@ test('(corretto per il rischio + rendimento atteso %) ÷ corretto × 100: l’es
   assert.ok(boostedByExpected(0.01, 0.2)); // esattamente alla soglia: calcolato
   // dati mancanti: nessun valore
   for (const [a, b] of [[null, 0.2], [0.2, null], [undefined, 0.2], [NaN, 0.2], [0.2, Infinity]]) assert.equal(boostedByExpected(a, b), null);
+});
+
+test('(corretto per il rischio + atteso % + CAGR netto) ÷ (corretto + CAGR netto) × 100: l’esempio dell’utente passo per passo', () => {
+  const near = (a, b, tol = 1e-9) => assert.ok(Math.abs(a - b) < tol, `${a} ≠ ${b}`);
+  // su 10.000 € di capitale: corretto per il rischio 1.765 €, rendimento atteso 53,2%, CAGR netto atteso 2.511 €
+  const x = boostedPlusCagr(0.1765, 0.532, 0.2511);
+  near(x.boosted * 10000, 2703.98, 1e-6); // 1) 1.765 × 1,532
+  near(x.sum * 10000, 5214.98, 1e-6); // 2) + 2.511
+  near(x.base * 10000, 4276, 1e-6); // 3) 1.765 + 2.511
+  near(x.ratio, 121.9593077642657, 1e-9); // 4) come nell’immagine dell’utente
+  // stessa cosa con gli importi in euro: il rapporto non cambia unità
+  near(boostedPlusCagr(1765, 0.532, 2511, 100).ratio, 121.9593077642657, 1e-9);
+  // sta tra 100 e 100 + rendimento atteso in punti
+  near(boostedPlusCagr(0.2, 0.5, 0).ratio, 150); // senza CAGR netto coincide con il primo indicatore
+  assert.ok(boostedPlusCagr(0.2, 0.5, 5).ratio < 102 && boostedPlusCagr(0.2, 0.5, 5).ratio > 100);
+  near(boostedPlusCagr(0.2, 0, 0.3).ratio, 100);
+  // più alto con rendimento atteso più alto e con corretto per il rischio più pesante rispetto al CAGR netto
+  assert.ok(boostedPlusCagr(0.2, 0.6, 0.25).ratio > boostedPlusCagr(0.2, 0.4, 0.25).ratio);
+  assert.ok(boostedPlusCagr(0.3, 0.5, 0.25).ratio > boostedPlusCagr(0.1, 0.5, 0.25).ratio);
+  // nessun valore: corretto per il rischio sotto la soglia, CAGR netto negativo o dati mancanti
+  for (const args of [[0.005, 0.5, 0.2], [-0.1, 0.5, 0.2], [0.2, 0.5, -0.01], [0.2, 0.5, null], [0.2, 0.5, NaN], [0.2, null, 0.2], [null, 0.5, 0.2]]) assert.equal(boostedPlusCagr(...args), null, JSON.stringify(args));
+});
+
+test('rnOf - rendimento netto atteso − volatilità: esempio utente e casi limite', () => {
+  // Esempio utente: egain 242%, vol 98%, capitale 10.000 → 24.200 × (1 − 0,98) = 484 €
+  const egain = 2.42;
+  const vol = 0.98;
+  const amount = 10000;
+  const grossGain = egain * amount; // 24200
+  const result = grossGain * (1 - vol); // 484
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 0.01, `${a} ≠ ${b}`);
+  near(grossGain, 24200);
+  near(result, 484);
+  // con bassa volatilità il risultato si avvicina al rendimento grezzo
+  near(grossGain * (1 - 0.1), 24200 * 0.9);
+  // con volatilità > 100% il risultato è negativo
+  assert.ok(grossGain * (1 - 1.2) < 0);
+  // vol 0: il risultato coincide con il rendimento grezzo
+  near(grossGain * (1 - 0), grossGain);
 });

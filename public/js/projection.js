@@ -55,6 +55,26 @@ export function boostedByExpected(adjusted, expected, min = RISK_RATIO_MIN) {
   return { boosted, ratio: (boosted / adjusted) * 100 };
 }
 
+/**
+ * Secondo indicatore chiesto dall'utente il 4/12/2026, con il suo esempio: rendimento netto corretto per il rischio 1.765 €,
+ * rendimento atteso 53,2%, CAGR netto atteso 2.511 €:
+ *   1) 1.765 × (1 + 0,532) = 2.703,98      corretto per il rischio aumentato del rendimento atteso (boosted)
+ *   2) 2.703,98 + 2.511 = 5.214,98         più il CAGR netto atteso (sum)
+ *   3) 5.214,98 ÷ (1.765 + 2.511) = 1,2196  diviso per la somma dei due valori di partenza (base)
+ *   4) × 100 = 121,96                      (ratio)
+ * In formula: ratio = 100 × [1 + atteso × corretto ÷ (corretto + CAGR netto)]: sta tra 100 e 100 + rendimento atteso in
+ * punti, ed è tanto più alto quanto più il corretto per il rischio pesa rispetto al CAGR netto atteso.
+ * Tutti e tre gli importi nella stessa unità (euro, o frazione del capitale). Nessun valore se il corretto per il rischio è
+ * sotto `min` (1% del capitale) o se il CAGR netto atteso è negativo: la somma al denominatore perderebbe significato.
+ */
+export function boostedPlusCagr(adjusted, expected, cagrNet, min = RISK_RATIO_MIN) {
+  const b = boostedByExpected(adjusted, expected, min);
+  if (!b || typeof cagrNet !== 'number' || !Number.isFinite(cagrNet) || cagrNet < 0) return null;
+  const sum = b.boosted + cagrNet;
+  const base = adjusted + cagrNet;
+  return { boosted: b.boosted, sum, base, ratio: (sum / base) * 100 };
+}
+
 /** Proiezione a `years` anni di `capital` con i parametri ponderati. */
 export function project(params, capital, years) {
   // Strumenti a distribuzione (params.div = rendimento da dividendo annuo): il dividendo esce dal fondo

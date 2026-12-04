@@ -25,7 +25,7 @@ import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
 import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
-import { project, mddAdjusted, boostedByExpected, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
+import { project, mddAdjusted, boostedByExpected, boostedPlusCagr, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
 // Rendimenti passati netti con le stesse regole del guadagno netto (costi ordine, spread, tasse).
 function netPerf(gross, inst) {
@@ -1167,21 +1167,67 @@ function projOptParts(i, r, y) {
   const vol = Number.isFinite(r.forward?.vol) ? r.forward.vol : 0.2;
   const top10 = Number.isFinite(r.forward?.top10) ? r.forward.top10 : null;
   const conc = top10 != null ? 0.5 * Math.max(0, top10 - 0.3) : 0;
-  return { egain, adj: egain - vol * vol * y - conc * (y / 5) };
+  return { egain, adj: egain - vol * vol * y - conc * (y / 5), vol };
 }
 const projOptAt = (i, r, y) => projOptParts(i, r, y)?.adj ?? null;
 // Indicatore chiesto dall'utente il 4/12/2026 (formula in projection.js), a 1, 2, 3 e 5 anni: rendimento netto corretto per il
 // rischio in euro, aumentato della percentuale di rendimento netto atteso, diviso per il corretto per il rischio, × 100.
 // Esempio dell'utente: 1.200 € + 50% = 1.800 €; 1.800 ÷ 1.200 × 100 = 150. [chiave, anni, periodo, etichetta breve]
+// I due indicatori qui sotto valgono solo per gli ETF: nelle sezioni che elencano solo azioni le loro colonne non compaiono
+const etfIndOn = () => {
+  if (stockTopMode() || validMode() === 'stock' || dayMode() === 'stock') return false;
+  const vm = vmMode();
+  return !(vm && vm.side !== 'short' && vm.type === 'stock');
+};
+// Indicatore solo per le azioni (simmetrico a etfIndOn): nelle sezioni ETF-only le colonne non compaiono
+const stockIndOn = () => {
+  if (etfTopMode() || validMode() === 'etf' || dayMode() === 'etf') return false;
+  const vm = vmMode();
+  return !(vm && vm.side !== 'short' && vm.type === 'etf');
+};
+// Rendimento netto atteso in euro × (1 − volatilità), a 1, 2, 3 e 5 anni. Solo per le azioni.
+// Esempio utente: egain 242%, vol 98%, capitale 10.000 → 24.200 × (1 − 0,98) = 484 €. [chiave, anni, periodo, breve]
+const RN_COLS = [['rn365', 1, '1 anno', '1a'], ['rn730', 2, '2 anni', '2a'], ['rn1095', 3, '3 anni', '3a'], ['rn1825', 5, '5 anni', '5a']];
+function rnOf(i, r, y) {
+  if (i.type === 'etf') return null; // solo azioni (richiesta dell'utente)
+  const p = projOptParts(i, r, y);
+  if (!p || !Number.isFinite(p.vol) || p.vol < 0) return null;
+  const amount = state.settings.mc.amount || 10000;
+  const grossGain = p.egain * amount; // rendimento netto atteso in euro
+  const result = grossGain * (1 - p.vol); // haircut per volatilità
+  return { ...p, grossGain, result };
+}
+const rnTitle = ([, , period]) => `Rendimento netto atteso a ${period} in euro, ridotto della quota di volatilità. Formula: rendimento netto atteso in euro × (1 − volatilità). Esempio: egain 242% su 10.000 € = 24.200 €; volatilità 98% → 24.200 × (1 − 0,98) = 484 €. Con bassa volatilità il valore si avvicina al rendimento grezzo; con volatilità alta viene eroso. Calcolato solo per le azioni. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+function rnCell(inst, col, extra = '') {
+  const x = rnOf(inst, state.results[inst.symbol], col[1]);
+  if (inst.type === 'etf') return `<td class="num pv-col${extra} muted" title="Solo azioni: questo indicatore non è calcolato per gli ETF">–</td>`;
+  if (!x) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca la previsione o la simulazione a ${col[2]} per questo strumento">–</td>`;
+  const e = (z) => `${z > 0 ? '+' : z < 0 ? '−' : ''}${Math.round(Math.abs(z)).toLocaleString('it-IT')} €`;
+  const cls = x.result < 0 ? ' neg' : '';
+  return `<td class="num pv-col${extra}${cls}" title="Rendimento atteso ${e(x.grossGain)} × (1 − ${Math.round(x.vol * 100)}% vol) = ${e(x.result)}"><b class="big">${e(x.result)}</b><span class="eur">att. ${e(x.grossGain)} · vol ${Math.round(x.vol * 100)}%</span></td>`;
+}
+function rnHeads() {
+  return RN_COLS.map((col) => {
+    const th = document.createElement('th');
+    const on = state.view.sort.key === col[0];
+    th.className = 'num pv-col' + (on ? ' sorted' : '');
+    th.dataset.sort = col[0];
+    th.title = rnTitle(col);
+    th.innerHTML = `<span class="l">Rendimento netto atteso − volatilità · ${col[2]}</span><span class="s">Att.−vol ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    return th;
+  });
+}
 const RA_COLS = [['ra365', 1, '1 anno', '1a'], ['ra730', 2, '2 anni', '2a'], ['ra1095', 3, '3 anni', '3a'], ['ra1825', 5, '5 anni', '5a']];
 function raOf(i, r, y) {
+  if (i.type !== 'etf') return null; // solo ETF (richiesta dell'utente)
   const p = projOptParts(i, r, y);
   if (!p) return null;
   const b = boostedByExpected(p.adj, p.egain);
   return { ...p, value: b ? b.ratio : null, boosted: b ? b.boosted : null };
 }
-const raTitle = ([, , period]) => `Rendimento netto corretto per il rischio a ${period}, in euro sul capitale impostato, aumentato della percentuale di rendimento netto atteso a ${period}; il risultato diviso per il corretto per il rischio, × 100. Esempio: corretto per il rischio 1.200 €, rendimento atteso 50% → 1.200 + 50% = 1.800 €; 1.800 ÷ 1.200 × 100 = 150. Sotto il valore: i due importi in euro e il rendimento atteso. Nel rapporto il corretto per il rischio si semplifica: il valore è sempre 100 + il rendimento atteso in punti percentuali, quindi ordina come il rendimento atteso; l’importo in euro dipende invece anche dal rischio. Non calcolato se il corretto per il rischio è sotto l’1% del capitale. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+const raTitle = ([, , period]) => `Rendimento netto corretto per il rischio a ${period}, in euro sul capitale impostato, aumentato della percentuale di rendimento netto atteso a ${period}; il risultato diviso per il corretto per il rischio, × 100. Esempio: corretto per il rischio 1.200 €, rendimento atteso 50% → 1.200 + 50% = 1.800 €; 1.800 ÷ 1.200 × 100 = 150. Sotto il valore: i due importi in euro e il rendimento atteso. Nel rapporto il corretto per il rischio si semplifica: il valore è sempre 100 + il rendimento atteso in punti percentuali, quindi ordina come il rendimento atteso; l’importo in euro dipende invece anche dal rischio. Non calcolato se il corretto per il rischio è sotto l’1% del capitale. Calcolato solo per gli ETF. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 function raCell(inst, col, extra = '') {
+  if (inst.type !== 'etf') return `<td class="num pv-col${extra} muted" title="Indicatore calcolato solo per gli ETF">–</td>`;
   const x = raOf(inst, state.results[inst.symbol], col[1]);
   if (!x) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca la previsione o la simulazione a ${col[2]} per questo strumento">–</td>`;
   const amount = state.settings.mc.amount || 10000;
@@ -1197,6 +1243,39 @@ function raHeads() {
     th.dataset.sort = col[0];
     th.title = raTitle(col);
     th.innerHTML = `<span class="l">(Corretto per il rischio + rendimento atteso %) ÷ corretto × 100 · ${col[2]}</span><span class="s">(Corr.+att.%)/corr. ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    return th;
+  });
+}
+// Secondo indicatore dell'utente (4/12/2026, formula in projection.js), a 1, 2, 3 e 5 anni:
+// [corretto per il rischio × (1 + rendimento atteso %) + CAGR netto atteso] ÷ (corretto per il rischio + CAGR netto atteso) × 100
+// [chiave, anni, periodo, etichetta breve]
+const RC_COLS = [['rc365', 1, '1 anno', '1a'], ['rc730', 2, '2 anni', '2a'], ['rc1095', 3, '3 anni', '3a'], ['rc1825', 5, '5 anni', '5a']];
+function rcOf(i, r, y) {
+  if (i.type !== 'etf') return null; // solo ETF (richiesta dell'utente)
+  const p = projOptParts(i, r, y);
+  if (!p) return null;
+  const cg = cgOf(i, r, y)?.value;
+  const b = Number.isFinite(cg) ? boostedPlusCagr(p.adj, p.egain, cg) : null;
+  return { ...p, cg: Number.isFinite(cg) ? cg : null, value: b ? b.ratio : null, boosted: b ? b.boosted : null, sum: b ? b.sum : null, base: b ? b.base : null };
+}
+const rcTitle = ([, , period]) => `[Rendimento netto corretto per il rischio × (1 + rendimento atteso %) + CAGR netto atteso] ÷ (rendimento netto corretto per il rischio + CAGR netto atteso) × 100, a ${period}; importi in euro sul capitale impostato. Esempio: corretto per il rischio 1.765 €, rendimento atteso 53,2%, CAGR netto atteso 2.511 € → 1.765 × 1,532 = 2.703,98; + 2.511 = 5.214,98; ÷ (1.765 + 2.511) = 1,2196; × 100 = 122. Sta tra 100 e 100 + il rendimento atteso in punti percentuali: è più alto quando il rendimento atteso è alto e quando il corretto per il rischio pesa molto rispetto al CAGR netto atteso. Non calcolato se il corretto per il rischio è sotto l’1% del capitale o il CAGR netto atteso è negativo. Calcolato solo per gli ETF. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+function rcCell(inst, col, extra = '') {
+  if (inst.type !== 'etf') return `<td class="num pv-col${extra} muted" title="Indicatore calcolato solo per gli ETF">–</td>`;
+  const x = rcOf(inst, state.results[inst.symbol], col[1]);
+  if (!x) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca la previsione o la simulazione a ${col[2]} per questo strumento">–</td>`;
+  const amount = state.settings.mc.amount || 10000;
+  const e = (z) => `${z > 0 ? '+' : z < 0 ? '−' : ''}${Math.round(Math.abs(z) * amount).toLocaleString('it-IT')} €`;
+  if (x.value == null) return `<td class="num pv-col${extra} muted" title="Non calcolato: a ${col[2]} il rendimento netto corretto per il rischio è ${e(x.adj)} e il CAGR netto atteso ${x.cg == null ? 'non disponibile' : e(x.cg)}; servono un corretto per il rischio di almeno l’1% del capitale e un CAGR netto atteso non negativo">–</td>`;
+  return `<td class="num pv-col${extra}" title="${e(x.adj)} + ${pct(x.egain, false, 1)} (rendimento atteso) = ${e(x.boosted)}; + CAGR netto atteso ${e(x.cg)} = ${e(x.sum)}; ÷ (${e(x.adj)} + ${e(x.cg)} = ${e(x.base)}) × 100 = ${x.value.toFixed(1).replace('.', ',')}"><b class="big">${Math.round(x.value).toLocaleString('it-IT')}</b><span class="eur">${e(x.sum)} ÷ ${e(x.base)} · atteso ${pct(x.egain, true, 1)}</span></td>`;
+}
+function rcHeads() {
+  return RC_COLS.map((col) => {
+    const th = document.createElement('th');
+    const on = state.view.sort.key === col[0];
+    th.className = 'num pv-col' + (on ? ' sorted' : '');
+    th.dataset.sort = col[0];
+    th.title = rcTitle(col);
+    th.innerHTML = `<span class="l">(Corretto per il rischio + atteso % + CAGR netto) ÷ (corretto + CAGR netto) × 100 · ${col[2]}</span><span class="s">Corr.+att.%+CAGR ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
     return th;
   });
 }
@@ -2589,6 +2668,8 @@ function rowValuesCalc(i) {
   Object.defineProperty(v, 'projOpt2555', { enumerable: false, configurable: true, get: () => projOptAt(i, r, 7) });
   for (const [k, y] of CG_COLS) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => cgOf(i, r, y)?.value ?? null });
   for (const [k, y] of [['rw1095', 3], ['rw1825', 5], ['rw2555', 7]]) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => growthWeighted(projOptAt(i, r, y), gcOf(i).value) });
+  for (const [k, y] of RC_COLS) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => rcOf(i, r, y)?.value ?? null });
+  for (const [k, y] of RN_COLS) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => rnOf(i, r, y)?.result ?? null });
   for (const [k, y] of RA_COLS) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => raOf(i, r, y)?.value ?? null });
   for (const col of PO_COLS) Object.defineProperty(v, col[0], { enumerable: false, configurable: true, get: () => (col[1] === 5 ? v.projOpt : projOptAt(i, r, col[1])) });
   Object.defineProperty(v, 'gConf', { enumerable: false, configurable: true, get: () => gcOf(i).value });
@@ -2787,7 +2868,8 @@ function render() {
     if (shortMode()) {
       if (!evFront()) for (const th of evHeads()) { after.after(th); after = th; } // guadagno netto efficiente ÷ volatilità × 100 a 1, 2, 3 e 5 anni
       for (const th of poHeads()) { after.after(th); after = th; } // rendimento netto corretto per il rischio a 1, 2, 3 e 5 anni
-      for (const th of raHeads()) { after.after(th); after = th; } // (corretto per il rischio + rendimento atteso %) ÷ corretto × 100
+      if (etfIndOn()) for (const th of [...raHeads(), ...rcHeads()]) { after.after(th); after = th; } // i due indicatori solo per ETF
+      if (stockIndOn()) for (const th of rnHeads()) { after.after(th); after = th; } // indicatore solo per azioni
       const thMr = document.createElement('th');
       const onMr = state.view.sort.key === 'meanRev';
       thMr.className = 'num trend-col' + (onMr ? ' sorted' : '');
@@ -2938,7 +3020,8 @@ function render() {
         ${solidMode() ? (r.tScore == null ? '<td class="num trend-col muted" title="Crescita a 30 giorni non ancora disponibile per questo strumento">–</td>' : `<td class="num trend-col ${cls(r.tScore)}" title="Ultimi 30 giorni, per seduta: pendenza della curva del rendimento ${pct(r.tSl, true, 2)} · media ponderata degli incrementi (più peso alle sedute recenti) ${pct(r.tWm, true, 2)}"><b class="big">${pct(r.tScore, true, 2)}</b><span class="eur">pend. ${pct(r.tSl, true, 2)} · media ${pct(r.tWm, true, 2)}</span></td>`) : ''}
         ${shortMode() && !evFront() ? EV_COLS.map((col) => evCell(i, col)).join('') : ''}
         ${shortMode() ? PO_COLS.map((col) => poCell(r, col)).join('') : ''}
-        ${shortMode() ? RA_COLS.map((col) => raCell(i, col)).join('') : ''}
+        ${shortMode() && etfIndOn() ? RA_COLS.map((col) => raCell(i, col)).join('') + RC_COLS.map((col) => rcCell(i, col)).join('') : ''}
+        ${shortMode() && stockIndOn() ? RN_COLS.map((col) => rnCell(i, col)).join('') : ''}
         ${shortMode() ? (r.meanRev == null ? '<td class="num trend-col muted" title="Dato non disponibile (storico < 1 anno)">–</td>' : `<td class="num trend-col ${cls(r.meanRev)}" title="Momentum: prezzo medio 6m ${pct(r.meanRev, true, 2)} rispetto alla media annua diviso il prezzo attuale"><b class="big">${pct(r.meanRev, true, 2)}</b></td>`) : ''}
         ${shortMode() && !vmMode() ? gcCell(i, r) : ''}
         ${shortMode() ? PV_COLS.map((col) => pvCell(i, col)).join('') : ''}
@@ -3004,6 +3087,8 @@ function render() {
         ${shortMode() ? EV_COLS.map(() => '<td class="pv-static"></td>').join('') : EV_COLS.map((col) => evCell(i, col, ' pv-static')).join('')}
         ${shortMode() ? CG_STATIC.map(() => '<td class="pv-static"></td>').join('') : CG_STATIC.map((col) => cgCell(i, col, ' pv-static')).join('')}
         ${shortMode() ? RA_COLS.map(() => '<td class="pv-static"></td>').join('') : RA_COLS.map((col) => raCell(i, col, ' pv-static')).join('')}
+        ${shortMode() ? RC_COLS.map(() => '<td class="pv-static"></td>').join('') : RC_COLS.map((col) => rcCell(i, col, ' pv-static')).join('')}
+        ${shortMode() ? RN_COLS.map(() => '<td class="pv-static"></td>').join('') : RN_COLS.map((col) => rnCell(i, col, ' pv-static')).join('')}
       </tr>`;
     })
     .join('');
@@ -5601,7 +5686,7 @@ function bind() {
       if (s.key === key) s.dir = -s.dir;
       else {
         s.key = key;
-        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', 'meanRev', 'gConf', 'stScore', 'etScore', ...RA_COLS.map((c) => c[0]), 'vdScore', ...VD_COLS.map((c) => c[0]), ...VD_COLS.map((c) => c[0].replace('vdB', 'vdM')), ...CG_COLS.map((c) => c[0]), 'rw1095', 'rw1825', 'rw2555', 'ev2555', ...EV_COLS.map((c) => c[0]), 'projOpt2555', ...PO_COLS.map((c) => c[0]), ...PV_COLS.map((c) => c[0]), 'bol365', 'bol730', 'bol1095', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
+        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', 'meanRev', 'gConf', 'stScore', 'etScore', ...RA_COLS.map((c) => c[0]), ...RC_COLS.map((c) => c[0]), ...RN_COLS.map((c) => c[0]), 'vdScore', ...VD_COLS.map((c) => c[0]), ...VD_COLS.map((c) => c[0].replace('vdB', 'vdM')), ...CG_COLS.map((c) => c[0]), 'rw1095', 'rw1825', 'rw2555', 'ev2555', ...EV_COLS.map((c) => c[0]), 'projOpt2555', ...PO_COLS.map((c) => c[0]), ...PV_COLS.map((c) => c[0]), 'bol365', 'bol730', 'bol1095', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
       }
       render();
     }

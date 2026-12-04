@@ -103,7 +103,7 @@ try {
     return [...list].sort((a, b) => at.get(a) - at.get(b));
   };
   // gli strumenti con un segnale in corso (scritti dalla sentinella, scripts/segnali.js) si raccolgono per primi
-  const hot = [].concat(readJson('data/cache/segnali-caldi.json', [])).filter((s) => ls.isLsSymbol(s)).slice(0, 80);
+  const hot = [].concat(readJson('data/cache/segnali-caldi.json', [])).filter((s) => ls.isLsSymbol(s)).slice(0, 150);
   ls.setHotQuotes(new Set([...main, ...hot]));
 
   // 1) quotazioni: prima la lista principale, poi gli importati

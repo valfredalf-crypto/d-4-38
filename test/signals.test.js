@@ -202,3 +202,16 @@ test('prezzo conveniente = margine di guadagno: senza, lo strumento in rialzo pa
   assert.deepEqual(ranked(list, 'pricey').stock.map((v) => v.symbol), ['P', 'Q']);
   assert.match(liveMessages({ pricey: [list[1]] }, [], now)[0].body, /netto atteso a 5 anni −10%/);
 });
+
+test('con la verifica attiva un segnale vale solo con un prezzo di LS Exchange letto da poco', () => {
+  const c = { ...LIVE, since: now - 30 * 60e3 };
+  assert.deepEqual([surging(up(), c), surging(up({ checked: now - 31 * 60e3 }), c), surging(up({ checked: now - 60e3 }), c)], [false, false, true]);
+  assert.equal(dropping(down(), c), false);
+  assert.equal(dropping(down({ checked: now }), c), true);
+  const b = liveBoard([up({ symbol: 'A', name: 'A' }), up({ symbol: 'B', name: 'B', checked: now })], 5, c);
+  assert.deepEqual(b.surge.stock.map((v) => v.symbol), ['B']);
+  assert.match(b.surge.stock[0].why.at(-1), /Prezzo di LS Exchange verificato alle 11:00/);
+  assert.equal(b.surge.stock[0].data.at(-1), 'alle 11:00');
+  assert.match(whyOf(down({ checked: now }), 'fall', c).at(-1), /verificato/);
+  assert.match(whyOf(up({ price: 140, checked: now }), 'pricey', c).at(-1), /verificato/);
+});

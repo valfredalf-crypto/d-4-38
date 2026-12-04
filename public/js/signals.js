@@ -118,10 +118,15 @@ export const LIVE = {
   confirm: 2, // controlli di fila con la stessa condizione
   cooldown: 5 * 60e3, // tra due notifiche dello stesso gruppo e tipo
   trackDays: 90,
+  verifyMin: 30, // il prezzo deve essere stato letto su LS Exchange (la borsa di Trade Republic) negli ultimi 30 minuti
 };
-/** Azione o ETF senza leva con dati utilizzabili. */
+/**
+ * Azione o ETF senza leva con dati utilizzabili. Con `c.since` (impostato dal PC che spedisce i segnali) serve anche un prezzo
+ * di LS Exchange letto dopo quel momento su uno scambio di oggi (`v.checked`): senza, nessun segnale.
+ */
 export function tradable(v, c = LIVE) {
   if (!v || !c[v.type] || v.leveraged || !(v.price >= c.minPrice) || brokenHistory(v)) return false;
+  if (c.since && !(v.checked >= c.since)) return false;
   return v.type !== 'stock' || v.mcap >= c.minCap;
 }
 /**
@@ -180,6 +185,8 @@ export function ranked(views, key, c = LIVE) {
   return out;
 }
 
+const clock = (ms) => new Date(ms).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Rome' });
+const verified = (v) => (v.checked ? [`✔ Prezzo di LS Exchange verificato alle ${clock(v.checked)}`] : []);
 const target = (v) => (fin(v.tgtUp) ? [`${v.tgtUp >= 0 ? '🎯' : '⚠'} Obiettivo degli analisti ${pc(v.tgtUp, 0)} rispetto al prezzo attuale`] : []);
 /** Perché lo strumento è nel gruppo: frasi complete, con i numeri e le soglie. */
 export function whyOf(v, key, c = LIVE) {
@@ -191,8 +198,19 @@ export function whyOf(v, key, c = LIVE) {
     if (surging(v, c)) out.push(`🚀 Forte rialzo oggi: ${pc(v.day)} (${euro(v.day, c)} ${amount}; soglia ${pc(k.day)}), in una settimana a ${pc(v.hW)}`);
     if (steady(v, c)) out.push(`📈 Rialzo stabile e continuo: ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese (${euro(v.hM, c)} ${amount}), ${pc(v.hM3)} a 3 mesi, tendenza a 30 giorni positiva`);
     out.push(`✔ Prezzo conveniente: ${st} rispetto alla media a 90 giorni (limite +20%); comprando ora il guadagno netto più probabile a 5 anni è ${pc(v.net)} (${euro(v.net, c)} ${amount})`);
-    return [...out, ...target(v)];
+    return [...out, ...target(v), ...verified(v)];
   }
+  if (key !== 'pricey') return [...sellWhy(v, key, c), ...verified(v)];
+  const out = risingNow(v, c) ? [`In rialzo (oggi ${pc(v.day)}, ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese), ma a questo prezzo non conviene comprare`] : [];
+  if (stretch(v) > SIG.stretch) out.push(`🟠 Prezzo ${st} rispetto alla media a 90 giorni (limite +20%)`);
+  if (v.tgtUp < 0) out.push(`⚠ Prezzo sopra l'obiettivo degli analisti (${pc(v.tgtUp, 0)})`);
+  else out.push(...target(v));
+  if (!(v.net > 0)) out.push(`🟠 A questo prezzo il modello non prevede guadagno: netto più probabile a 5 anni ${pc(v.net)}`);
+  return [...out, ...verified(v)];
+}
+function sellWhy(v, key, c) {
+  const k = c[v.type];
+  const amount = `su ${c.amount.toLocaleString('it-IT', { useGrouping: 'always' })} €`;
   if (key === 'fall') {
     const out = [];
     if (v.day <= k.fallDay && v.hW < 0) out.push(`🔴 Forte calo oggi: ${pc(v.day)} (${euro(v.day, c)} ${amount}; soglia ${pc(k.fallDay)}), in una settimana a ${pc(v.hW)}`);
@@ -200,15 +218,10 @@ export function whyOf(v, key, c = LIVE) {
     return out;
   }
   if (key === 'expected') return [`🔻 Sta girando al ribasso: oggi ${pc(v.day)}, ${pc(v.hW)} a 1 settimana (${euro(v.hW, c)} ${amount}), ${pc(v.hW2)} a 14 giorni, tendenza a 30 giorni negativa`, `Il modello non prevede guadagno: netto più probabile a 5 anni ${pc(v.net)}`];
-  const out = risingNow(v, c) ? [`In rialzo (oggi ${pc(v.day)}, ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese), ma a questo prezzo non conviene comprare`] : [];
-  if (stretch(v) > SIG.stretch) out.push(`🟠 Prezzo ${st} rispetto alla media a 90 giorni (limite +20%)`);
-  if (v.tgtUp < 0) out.push(`⚠ Prezzo sopra l'obiettivo degli analisti (${pc(v.tgtUp, 0)})`);
-  else out.push(...target(v));
-  if (!(v.net > 0)) out.push(`🟠 A questo prezzo il modello non prevede guadagno: netto più probabile a 5 anni ${pc(v.net)}`);
-  return out;
+  return [];
 }
 
-export const DATA_LABELS = ['Prezzo attuale', 'Oggi', '1 settimana', '14 giorni', '1 mese', '3 mesi', '1 anno', 'Tendenza a 30 giorni', 'Media a 90 giorni', 'Oscillazione in 1 anno', 'Obiettivo degli analisti', 'Rendimento atteso (modello)', 'Netto più probabile a 5 anni (modello)', 'Probabilità di guadagno a 5 anni (modello)'];
+export const DATA_LABELS = ['Prezzo attuale', 'Oggi', '1 settimana', '14 giorni', '1 mese', '3 mesi', '1 anno', 'Tendenza a 30 giorni', 'Media a 90 giorni', 'Oscillazione in 1 anno', 'Obiettivo degli analisti', 'Rendimento atteso (modello)', 'Netto più probabile a 5 anni (modello)', 'Probabilità di guadagno a 5 anni (modello)', 'Prezzo verificato su LS Exchange'];
 /** Tutti i dati di uno strumento, già scritti, nell'ordine di DATA_LABELS. */
 export function dataOf(v) {
   return [
@@ -220,6 +233,7 @@ export function dataOf(v) {
     fin(v.expected) ? `${pc(v.expected)} l'anno` : 'n.d.',
     pc(v.net),
     fin(v.probLoss) ? `${Math.round((1 - v.probLoss) * 100)}%` : 'n.d.',
+    v.checked ? `alle ${clock(v.checked)}` : 'n.d.',
   ];
 }
 
@@ -230,6 +244,7 @@ export const RULES_TEXT = [
   `🔴 Calo significativo: oggi almeno ${pc(LIVE.stock.fallDay, 0)} (ETF ${pc(LIVE.etf.fallDay)}) in una settimana negativa, oppure calo stabile da 1 settimana a 1 mese.`,
   '🔻 Calo atteso: in discesa oggi, a 1 settimana e a 14 giorni, e il modello non prevede guadagno.',
   'Ordine: dal più importante in euro su 10.000 € (rialzo di oggi, rialzo del mese, calo in corso, eccesso di prezzo).',
+  `Vale solo il prezzo di LS Exchange, la borsa di Trade Republic: ogni segnale richiede un prezzo letto dal PC negli ultimi ${LIVE.verifyMin} minuti su uno scambio di oggi. Gli strumenti senza quotazione su LS Exchange non sono segnalati.`,
   'Azioni con almeno 500 milioni di capitalizzazione, prezzo di almeno 1 €, senza leva. Il PC controlla in continuo; ogni nuovo segnale è notificato una volta al giorno.',
 ];
 

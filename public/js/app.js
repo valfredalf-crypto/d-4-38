@@ -25,7 +25,7 @@ import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
 import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
-import { signalView, liveBoard, liveTrend } from './signals.js';
+import { signalView, liveTrend } from './signals.js';
 import { parseShotText, shotIndex, matchShotName, sureMatch, applyShot } from './portfolio-shot.js';
 import { project, mddAdjusted, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
@@ -483,6 +483,7 @@ async function liveTick() {
     if (STATIC) {
       await checkNewData().catch(() => {});
       await checkLiveData().catch(() => {});
+      await loadSigBoard().catch(() => {});
       state.liveReady = true;
       await liveCrypto().catch(() => {});
       checkSellAlerts();
@@ -1637,24 +1638,31 @@ function liveViews() {
     views.push(v);
     by.set(i.symbol, v);
   }
-  liveViewsCache = { key, at: now, views, by, board: liveBoard(views, 5) };
+  liveViewsCache = { key, at: now, views, by };
   return liveViewsCache;
 }
 const LS_LABEL = { buy: 'segnale positivo (rialzo forte, stabile e atteso, prezzo conveniente)', sell: 'segnale negativo (calo stabile e significativo)', pricey: 'prezzo sconveniente (oltre il 20% sopra la media a 90 giorni)' };
+// Suggerimenti live pubblicati dal PC (scripts/segnali.js), gli stessi della pagina «Suggerimenti live»
+async function loadSigBoard() {
+  if (!state.meta?.repo) return;
+  const res = await fetch(`https://raw.githubusercontent.com/${state.meta.repo}/segnali-data/segnali.json?t=${Date.now()}`, { cache: 'no-store' });
+  const b = res.ok ? await res.json() : null;
+  if (b?.lists) state.sigBoard = b;
+}
 // Riquadro «Segnali live» in ogni sezione: primi 5 di ogni gruppo tra le azioni e tra gli ETF di tutto l'elenco
 function renderLiveSignals() {
   const box = $('#live-signals');
   if (!box) return;
-  const { views, board } = liveViews();
-  box.hidden = !views.length;
-  if (!views.length) return;
-  const at = state.liveVersion || state.dataVersion;
-  const total = (...keys) => keys.reduce((s, k) => s + board[k].stock.length + board[k].etf.length, 0);
-  $('#live-signals-sum').innerHTML = `<b>📈 Segnali live</b><span class="muted">dati delle ${at ? hm(at) : '–'} · ${total('surge', 'steady')} in rialzo · ${total('fall', 'expected')} da vendere · tocca per aprire o chiudere</span>`;
+  const board = state.sigBoard?.lists;
+  box.hidden = !board;
+  if (!board) return;
+  const at = state.sigBoard.checkedAt;
+  const total = (...keys) => keys.reduce((s, k) => s + board[k].count.stock + board[k].count.etf, 0);
+  $('#live-signals-sum').innerHTML = `<b>📈 Segnali live</b><span class="muted">controllo delle ${at ? hm(at) : '–'} · ${total('surge', 'steady')} in rialzo · ${total('fall', 'expected')} da vendere · tocca per aprire o chiudere</span>`;
   const row = (v, side) => `<button type="button" class="ls-row ${side}" data-ls="${esc(v.symbol)}"><b>${esc(v.name)}</b> <span class="muted">${esc(v.isin || v.symbol)}</span><small>${v.why.map(esc).join(' · ')}</small></button>`;
-  const block = (key, side, title) => ['etf', 'stock'].map((type) => `<div><h3>${title}: ${type === 'etf' ? 'ETF' : 'azioni'}</h3>${board[key][type].length ? board[key][type].map((v) => row(v, side)).join('') : '<div class="muted">Nessuno strumento ora.</div>'}</div>`).join('');
+  const block = (key, side, title) => ['etf', 'stock'].map((type) => `<div><h3>${title}: ${type === 'etf' ? 'ETF' : 'azioni'}</h3>${board[key][type].length ? board[key][type].slice(0, 5).map((v) => row(v, side)).join('') : '<div class="muted">Nessuno strumento ora.</div>'}</div>`).join('');
   $('#live-signals-body').innerHTML = `<div class="ls-grid">${block('surge', 'buy', '🚀 Forte rialzo LIVE')}${block('steady', 'buy', '📈 Rialzo stabile e continuo')}${block('fall', 'sell', '🔴 Calo significativo')}${block('expected', 'sell', '🔻 Calo atteso')}${block('pricey', 'pricey', '🟠 Prezzo sconveniente')}</div>
-    <p class="muted small-note">Su tutto l’elenco, a ogni aggiornamento dei prezzi, dal più importante in euro su 10.000 €. L’elenco completo con tutti i dati è in «Suggerimenti live». Le regole sono scritte in fondo alla pagina «Suggerimenti live». Segnali, non una garanzia né una consulenza: l’app non compra e non vende nulla.</p>`;
+    <p class="muted small-note">I primi 5 di ogni gruppo, solo con prezzo di LS Exchange verificato negli ultimi 30 minuti, dal più importante in euro su 10.000 €. L’elenco completo con tutti i dati è in «Suggerimenti live». Le regole sono scritte in fondo alla pagina «Suggerimenti live». Segnali, non una garanzia né una consulenza: l’app non compra e non vende nulla.</p>`;
 }
 const gfTitle = ([, , period]) => `Guadagno netto reale a ${period}, in euro sul capitale impostato e in percentuale: guadagno netto dello scenario centrale meno le perdite attese, corretto con il segnale del trend live. Il segnale si ricalcola a ogni aggiornamento dei prezzi: positivo (rialzo forte, stabile e atteso, prezzo conveniente) aggiunge un quarto del rialzo degli ultimi 3 mesi; negativo (calo stabile e significativo) toglie un quarto del calo; prezzo sconveniente (oltre il 20% sopra la media a 90 giorni) toglie un quarto dell’eccesso. La correzione non supera mai mezza volatilità annua. Viene dai ${simCount()} scenari simulati, che partono dal rendimento atteso aggiornato con l’andamento dei mercati e oscillano con la volatilità dello strumento; i guadagni sono netti di costi e imposta sulla plusvalenza. Perdite attese = media delle perdite sugli scenari (probabilità di perdere × quanto si perde). Esempio: scenario centrale +2.998 €, perdite attese 635 € → +2.363 €. Sotto il valore: i due importi e la probabilità di guadagno. Per ETF e azioni. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 function gfCell(inst, col) {

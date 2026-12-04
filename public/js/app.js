@@ -2269,32 +2269,6 @@ function simCells(r) {
     return `<td class="num sim-col ${cls(med)}" title="Valore mediano dei ${simCount()} scenari a ${l}: ${sEur(med)}${pg != null ? ` · probabilità di guadagno ${pct(pg, false, 0)}` : ''}${loss != null ? ` · perdite attese ${eur0(loss)} (media delle perdite su tutti gli scenari) · mediano tolte le perdite attese: ${sEur(adj)}` : ''}${x.p25 != null ? ` · in 3 scenari su 4 il risultato è almeno ${sEur(x.p25 * amt)}` : ''}${d === 1825 ? ` · media di tutti gli scenari ${pct(r.netMean, true, 1)} (gonfiata dagli scenari estremi: non usarla come previsione)` : ''}"><b class="big">${sEur(med)}</b><span class="eur">${pg != null ? `P ${pct(pg, false, 0)}` : ''}${loss != null ? ` · perdite attese ${loss > 0 ? '−' : ''}${eur0(loss)}` : ''}</span></td>`;
   }).join('');
 }
-// Netto mediano dei 2.000 scenari tolte le perdite attese: mediano − media delle perdite su tutti gli scenari (chi guadagna conta zero)
-function simAdjHeads() {
-  return SIM_ADJ.map(([d, l]) => {
-    const k = simAdjKey(d);
-    const lab = d === 1825 ? `${simYears()} anni` : l;
-    const th = document.createElement('th');
-    const on = state.view.sort.key === k;
-    th.className = 'num sa-col' + (on ? ' sorted' : '');
-    th.dataset.sort = k;
-    th.title = `Netto mediano dei ${simCount()} scenari a ${lab} tolte le perdite attese, sul capitale impostato: guadagno netto mediano − perdite attese (la media delle perdite su tutti gli scenari: quelli in guadagno contano zero). Tiene conto insieme del risultato tipico e di quanto si perde, in media, quando va male. Sotto, i due valori da cui nasce. Tocca per ordinare dal più alto.`;
-    th.innerHTML = `<span class="l">Netto mediano ${simCount()} scenari tolte le perdite ${lab}</span><span class="s">Tolte perdite ${rgShort(d)}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
-    return th;
-  });
-}
-function simAdjCells(r) {
-  const amt = state.settings.mc.amount || 10000;
-  return SIM_ADJ.map(([d, l]) => {
-    const x = r.simH?.[d];
-    const lab = d === 1825 ? `${simYears()} anni` : l;
-    if (!x || x.expLoss == null) return `<td class="num sa-col muted" title="Scenari a ${lab} non disponibili${d !== 1825 ? ' (arrivano con il prossimo aggiornamento dei dati)' : ''}">–</td>`;
-    const med = x.median * amt;
-    const loss = x.expLoss * amt;
-    const adj = med - loss;
-    return `<td class="num sa-col ${cls(adj)}" title="Netto mediano dei ${simCount()} scenari a ${lab} tolte le perdite attese: mediano ${sEur(med)} − perdite attese ${eur0(loss)} = ${sEur(adj)} su ${eur0(amt)}."><b class="big">${sEur(adj)}</b><span class="eur">mediano ${sEur(med)} − perdite ${eur0(loss)}</span></td>`;
-  }).join('');
-}
 // Differenziale delle probabilità, lo stesso della scheda dello strumento: probabilità di guadagno netto di almeno una soglia
 // (+25% a 1 e 3 anni, +50% a 5 anni) − probabilità di perdita, in punti percentuali, calcolato sui valori arrotondati mostrati.
 function probDiff(inst, d, sim) {
@@ -2880,7 +2854,6 @@ function render() {
     { const th = mgHead(); after.after(th); after = th; }
     // guadagno netto sui 2.000 scenari simulati a 1, 3 e 5 anni: valore mediano (attendibile), non la media
     for (const th of simHeads()) { after.after(th); after = th; }
-    for (const th of simAdjHeads()) { after.after(th); after = th; }
     // guadagno netto raggiunto o superato nel 90% degli scenari, in euro: 1 e 3 anni dal modello delle previsioni, 5 anni dagli scenari simulati
     for (const [k, l, s, src] of [...P_GAIN_PERIODS.map(([d, l]) => [p90Key(d), l, d === 365 ? '1a' : '3a', 'secondo il modello delle previsioni (lo stesso del netto più probabile)']), [SIM_P90_KEY, `${simYears()} anni`, `${simYears()}a`, `sui ${simCount()} scenari simulati`]]) {
       const th = document.createElement('th');
@@ -3055,7 +3028,6 @@ function render() {
         ${shortMode() ? rangeCells(r) : ''}
         ${shortMode() ? mgCell(r) : ''}
         ${shortMode() ? simCells(r) : ''}
-        ${shortMode() ? simAdjCells(r) : ''}
         ${shortMode() ? [...P_GAIN_PERIODS.map(([d, l]) => [p90Key(d), l, r[pGainKey(d)]]), [SIM_P90_KEY, `${simYears()} anni`, r.simP]].map(([k, l, p]) => { const x = r[k]; return x == null ? '<td class="num simp-col muted">–</td>' : `<td class="num simp-col ${cls(x)}" title="In 9 casi su 10 il guadagno netto a ${l} è almeno ${eur0(x)}; in 1 caso su 10 va peggio.${p != null ? ` Probabilità di guadagno a ${l}: ${Math.round(p * 100)}%.` : ''}"><b class="big">${x > 0 ? '+' : ''}${eur0(x)}</b></td>`; }).join('') : ''}
         ${shortMode() ? pdCells(r) : ''}
         ${shortMode() ? riskCells(r) : ''}

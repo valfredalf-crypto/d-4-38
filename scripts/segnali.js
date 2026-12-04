@@ -17,7 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { guard } from '../lib/guardiano.js';
 import { lsIdOf, freshQuotes, overlay } from '../lib/sentinella.js';
 import { generateVapidKeys, sendPush } from '../lib/webpush.js';
-import { signalView, evaluateLive, liveMessages, liveBoard, ranked, GROUPS, LIVE as RULES } from '../lib/signals.js';
+import { signalView, evaluateLive, liveMessages, liveBoard, ranked, GROUPS, SECTIONS, DATA_LABELS, RULES_TEXT, LIVE as RULES } from '../lib/signals.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(ROOT);
@@ -157,21 +157,38 @@ async function watchLive(generatedAt) {
   writeJson(GUARDSTATE, g.state);
 }
 
-// `buy` e `sell`: nomi letti dalla pagina pubblicata in precedenza, finché il sito non è aggiornato
-function boardFile(live, vs) {
-  const b = liveBoard(vs);
-  return { generatedAt: live.generatedAt, checkedAt: new Date().toISOString(), ...b, buy: b.steady, sell: b.fall };
+// La pagina nuova legge `sections`, `labels`, `rules` e `lists`. Transizione: finché sul sito c'è la pagina di prima (la
+// pubblicazione richiede più di mezz'ora) restano anche i nomi che leggeva, con il perché scritto accanto all'ISIN.
+async function oldPageOnline() {
+  const f = path.join(CACHE, 'segnali-pagina.json');
+  let at = readJson(f, {}).at;
+  if (!at) {
+    const html = await fetch(`${SITE}/segnali/?t=${Date.now()}`, { signal: AbortSignal.timeout(20e3) }).then((r) => r.text()).catch(() => '');
+    if (!html.includes('b.lists')) return true;
+    writeJson(f, { at: (at = Date.now()) });
+  }
+  return Date.now() - at < 30 * 60e3; // i telefoni con la pagina di prima ancora aperta
+}
+async function boardFile(live, vs) {
+  const lists = liveBoard(vs);
+  const file = { generatedAt: live.generatedAt, checkedAt: new Date().toISOString(), sections: SECTIONS, labels: DATA_LABELS, rules: RULES_TEXT, lists };
+  if (!(await oldPageOnline())) return file;
+  const old = (v) => ({ ...v, why: undefined, data: undefined, isin: `${v.isin || v.symbol} · ${v.why.join(' · ')}` });
+  const legacy = Object.fromEntries(Object.entries(lists).map(([k, g]) => [k, { stock: g.stock.map(old), etf: g.etf.map(old), count: g.count }]));
+  const both = (a, b, type) => [...a[type], ...b[type].filter((v) => !a[type].some((x) => x.symbol === v.symbol))];
+  const join = (a, b) => ({ stock: both(a, b, 'stock'), etf: both(a, b, 'etf') });
+  return { ...file, ...legacy, buy: join(legacy.surge, legacy.steady), sell: join(legacy.fall, legacy.expected) };
 }
 
 // «Suggerimenti live» dell'app: un file piccolo su un ramo a sé (un solo commit, senza storia), rifatto a ogni nuovo dato
-function publishBoard(live, vs, stamp) {
+async function publishBoard(live, vs, stamp) {
   if (!readJson(SUBS, []).length) return; // pubblica solo il PC con i telefoni registrati, non le copie di prova
   const done = path.join(CACHE, 'segnali-quadro.json');
   if (readJson(done, {}).data === stamp) return;
   const env = { ...process.env, GIT_AUTHOR_NAME: 'TR Segnali', GIT_AUTHOR_EMAIL: 'segnali@users.noreply.github.com', GIT_COMMITTER_NAME: 'TR Segnali', GIT_COMMITTER_EMAIL: 'segnali@users.noreply.github.com', GIT_TERMINAL_PROMPT: '0' };
   const git = (args, input) => execFileSync('git', args, { input, encoding: 'utf8', env, timeout: 90e3 }).trim();
   try {
-    const blob = git(['hash-object', '-w', '--stdin'], JSON.stringify(boardFile(live, vs)));
+    const blob = git(['hash-object', '-w', '--stdin'], JSON.stringify(await boardFile(live, vs)));
     const tree = git(['mktree'], `100644 blob ${blob}\tsegnali.json\n`);
     git(['push', '--force', '--quiet', 'origin', `${git(['commit-tree', tree, '-m', 'Suggerimenti live'], '')}:refs/heads/segnali-data`]);
     writeJson(done, { data: stamp });
@@ -193,7 +210,7 @@ function list(live, vs) {
   console.log(`dati del ${live.generatedAt}; ${vs.length} strumenti`);
   for (const [key, g] of Object.entries(GROUPS)) {
     for (const [type, l] of Object.entries(ranked(vs, key))) {
-      console.log(`\n${g.icon}, ${type}: ${l.length}`);
+      console.log(`\n${g.icon} ${g.title}, ${type}: ${l.length}`);
       for (const v of l.slice(0, 5)) console.log(`  ${v.name} (${v.isin || v.symbol}) oggi ${(v.day * 100).toFixed(1)}% · 1 sett. ${(v.hW * 100).toFixed(1)}% · 1 mese ${(v.hM * 100).toFixed(1)}% · 3 mesi ${(v.hM3 * 100).toFixed(1)}%`);
     }
   }
@@ -203,19 +220,20 @@ function list(live, vs) {
 async function round(live, { views: vs, ids, updated, stamp }) {
   const state = readJson(STATE, {});
   const watchlist = readJson(WATCH, []);
-  publishBoard(live, vs, stamp);
+  await publishBoard(live, vs, stamp);
   writeHot(vs, ids, state, watchlist);
   if (arg('--adesso')) {
     // situazione di adesso, subito, senza attendere conferme né intervalli; memorizzata per non ripeterla
     const res = evaluateLive(vs, { track: state.track }, { watchlist, c: { ...RULES, confirm: 1 } });
-    const sent = await notifyAll(liveMessages(res.news, res.sells));
+    const sent = await notifyAll(liveMessages(res.news, res.sells).reverse());
     if (sent.sent > 0) writeJson(STATE, { ...res.state, at: Date.now() });
     return log(`situazione di adesso: ${count(res)}; notifiche ${sent.sent} spedite, ${sent.failed} non riuscite`);
   }
   if (!readJson(SUBS, []).length) return log('nessun telefono registrato: nessuna valutazione');
   if (!(Date.now() - Date.parse(live.generatedAt) < MAX_DATA_AGE)) return null; // dati fermi: avvisa il guardiano
   const res = evaluateLive(vs, state, { watchlist });
-  const messages = liveMessages(res.news, res.sells);
+  // spedite dalla meno alla più importante: sul telefono l'ultima arrivata sta in cima
+  const messages = liveMessages(res.news, res.sells).reverse();
   const sent = messages.length ? await notifyAll(messages) : { sent: 0, failed: 0 };
   // se nessuna notifica è arrivata a destinazione il controllo non conta: al prossimo si riprova con gli stessi segnali
   if (!messages.length || sent.sent > 0) writeJson(STATE, { ...res.state, at: Date.now() });

@@ -32,7 +32,7 @@ export function signalView(inst, q, r) {
   const num = (x) => (fin(x) ? x : null);
   return {
     symbol: inst.symbol, isin: inst.isin || null, name: inst.name, type: inst.type, leveraged: !!inst.leveraged,
-    price: num(q?.priceEur), day: num(q?.changePct), mcap: num(f.mcap), tgtUp: f.tgtN >= 3 ? num(f.tgtUp) : null, tgtUp: f.tgtN >= 3 ? num(f.tgtUp) : null, avg90: num(p.a90), hW: num(p.w), hW2: num(p.w2), hM: num(p.m), hM3: num(p.m3), hY: num(p.y), trend: trendScore(p),
+    price: num(q?.priceEur), day: num(q?.changePct), mcap: num(f.mcap), tgtUp: f.tgtN >= 3 ? num(f.tgtUp) : null, avg90: num(p.a90), hW: num(p.w), hW2: num(p.w2), hM: num(p.m), hM3: num(p.m3), hY: num(p.y), trend: trendScore(p),
     expected: num(f.expected), net: num(s.netMedian), balanced: num(s.balanced), probLoss: num(s.probLoss), vol: num(f.vol), vol1: num(s.vol1y),
   };
 }
@@ -110,8 +110,11 @@ export const LIVE = {
   etf: { day: 0.015, w: 0.01, m: 0.05, m3: 0.1, vol: 0.45, fallDay: -0.025, expW: -0.01 },
   minPrice: 1, // sotto 1 € i movimenti percentuali non dicono nulla
   minCap: 5e8, // azioni: capitalizzazione di almeno 500 milioni, per non segnalare titoli minuscoli e poco scambiati
-  named: 8, // strumenti scritti per nome in una notifica; gli altri sono contati e stanno tutti nel quadro
-  board: 60, // per gruppo e tipo nel quadro «Suggerimenti live»
+  amount: 10000, // capitale di riferimento per gli importi in euro
+  named: 8, // strumenti per notifica; un gruppo lungo è spedito in più notifiche
+  parts: { etf: 3, buy: 2, sell: 1 }, // notifiche al massimo per gruppo: ETF, azioni da comprare, azioni da vendere
+  board: 80, // per gruppo e tipo nel quadro «Suggerimenti live» (gli ETF ci stanno tutti)
+  boardSell: 30, // azioni da vendere o a prezzo sconveniente mostrate nel quadro
   confirm: 2, // controlli di fila con la stessa condizione
   cooldown: 5 * 60e3, // tra due notifiche dello stesso gruppo e tipo
   trackDays: 90,
@@ -137,55 +140,90 @@ export const declining = (v, c = LIVE) => tradable(v, c) && !dropping(v, c) && v
 /** Prezzo sconveniente: oltre il 20% sopra la media a 90 giorni, senza un calo in corso: da non comprare ora. */
 export const overpriced = (v, c = LIVE) => tradable(v, c) && stretch(v) > SIG.stretch && !dropping(v, c) && !declining(v, c);
 
-// Temi degli ETF: tra fondi simili si propone solo quello che oggi sale di più
-const THEMES = [
-  ['salute', /health|h\.? care|pharma|biotech/i], ['sicurezza informatica', /cyber|digital security/i], ['semiconduttori', /semiconductor/i],
-  ['tecnologia', /information tech|\btech(nology)?\b/i], ['energia', /\benergy\b/i], ['banche e finanza', /bank|financial/i], ['servizi di pubblica utilità', /utilit/i],
-  ['beni di prima necessità', /consumer staples/i], ['beni voluttuari', /consumer discretionary/i], ['industria', /industrials/i], ['infrastrutture', /infrastr/i],
-  ['immobiliare', /real estate|property|reit/i], ['comunicazioni', /communication/i], ['India', /india|nifty/i], ['Cina', /china|chinext/i], ['Indonesia', /indonesia/i],
-];
-export const themeOf = (v) => (v?.type === 'etf' ? THEMES.find(([, re]) => re.test(v.name))?.[0] || null : null);
-/** Può rappresentare il suo tema: non in calo oggi, su a 1 settimana, 1 e 3 mesi, tendenza positiva, prezzo conveniente. */
-const peer = (v, c) => tradable(v, c) && v.day >= 0 && v.hW > 0 && v.hM > 0 && v.hM3 >= c.etf.m3 && v.trend > 0 && fairPrice(v);
-const strongest = (a, b) => b.day - a.day || b.hW - a.hW;
+const pc = (x, d = 1) => (fin(x) ? `${x >= 0 ? '+' : '−'}${Math.abs(x * 100).toFixed(d).replace('.', ',')}%` : 'n.d.');
+const euro = (x, c = LIVE) => `${x >= 0 ? '+' : '−'}${Math.round(Math.abs(x) * c.amount).toLocaleString('it-IT', { useGrouping: 'always' })} €`;
+const money = (x) => `${x.toLocaleString('it-IT', { useGrouping: 'always', minimumFractionDigits: 2, maximumFractionDigits: x < 10 ? 3 : 2 })} €`;
+
+// `impact` = importanza economica del segnale: il movimento che lo fa scattare, come frazione del capitale (in euro su 10.000 €).
+// Elenchi e notifiche sono in ordine decrescente di questo importo.
 export const GROUPS = {
-  surge: { side: 'buy', match: surging, order: strongest, icon: '🚀 Forte rialzo LIVE' },
-  steady: { side: 'buy', match: steady, order: strongest, icon: '📈 Rialzo stabile e continuo' },
-  fall: { side: 'sell', match: dropping, order: (a, b) => (a.day ?? 0) - (b.day ?? 0), icon: '🔴 Da vendere, calo significativo' },
-  expected: { side: 'sell', match: declining, order: (a, b) => a.hW - b.hW, icon: '🔻 Da vendere, calo atteso' },
-  pricey: { side: 'sell', match: overpriced, order: (a, b) => stretch(b) - stretch(a), icon: '🟠 Prezzo sconveniente, non comprare' },
+  surge: { side: 'buy', cls: 'buy', match: surging, impact: (v) => v.day, icon: '🚀', title: 'Forte rialzo LIVE', label: 'in forte rialzo LIVE: da comprare' },
+  steady: { side: 'buy', cls: 'buy', match: steady, impact: (v) => v.hM, icon: '📈', title: 'Rialzo stabile e continuo', label: 'in rialzo stabile e continuo: da comprare' },
+  fall: { side: 'sell', cls: 'sell', match: dropping, impact: (v) => Math.min(v.day ?? 0, v.hW ?? 0), icon: '🔴', title: 'Da vendere, calo significativo', label: 'da vendere: calo significativo' },
+  expected: { side: 'sell', cls: 'sell', match: declining, impact: (v) => v.hW, icon: '🔻', title: 'Da vendere, calo atteso', label: 'da vendere: calo atteso' },
+  pricey: { side: 'sell', cls: 'pricey', match: overpriced, impact: (v) => stretch(v), icon: '🟠', title: 'Prezzo sconveniente, non comprare', label: 'a prezzo sconveniente: non comprare' },
 };
-/** Sostituisce gli ETF di uno stesso tema con il solo che oggi sale di più tra tutti quelli del tema in rialzo; `peers` = quanti sono. */
-function bestOfTheme(found, views, c) {
-  const themes = new Set(found.map(themeOf).filter(Boolean));
-  const best = [...themes].map((t) => {
-    const all = [...new Set([...found, ...views.filter((v) => peer(v, c))])].filter((v) => themeOf(v) === t).sort(strongest);
-    return { ...all[0], theme: t, peers: all.length };
-  });
-  return [...found.filter((v) => !themeOf(v)), ...best];
-}
-/** Strumenti di un gruppo, per tipo, già in ordine e senza doppie quotazioni della stessa società. */
+export const SECTIONS = Object.entries(GROUPS).map(([key, g]) => ({ key, cls: g.cls, icon: g.icon, label: g.label }));
+
+/** Strumenti di un gruppo, per tipo, dal più importante (euro su 10.000 €), senza doppie quotazioni della stessa società. */
 export function ranked(views, key, c = LIVE) {
   const g = GROUPS[key];
   const out = { stock: [], etf: [] };
   const seen = new Set();
-  let found = views.filter((x) => g.match(x, c));
-  if (g.side === 'buy') found = bestOfTheme(found, views, c);
-  if (key === 'steady') found = found.filter((v) => !(v.theme && surging(v, c))); // già proposto tra i forti rialzi di oggi
-  for (const v of found.sort((a, b) => g.order(a, b) || (a.symbol < b.symbol ? -1 : 1))) {
+  const size = (v) => Math.abs(g.impact(v) ?? 0);
+  for (const v of views.filter((x) => g.match(x, c)).sort((a, b) => size(b) - size(a) || (a.symbol < b.symbol ? -1 : 1))) {
     if (seen.has(company(v))) continue;
     seen.add(company(v));
     out[v.type].push(v);
   }
   return out;
 }
-/** Quadro «Suggerimenti live»: per ogni gruppo e tipo i primi `n` e il numero totale (`count`), con i soli valori mostrati. */
+
+const target = (v) => (fin(v.tgtUp) ? [`${v.tgtUp >= 0 ? '🎯' : '⚠'} Obiettivo degli analisti ${pc(v.tgtUp, 0)} rispetto al prezzo attuale`] : []);
+/** Perché lo strumento è nel gruppo: frasi complete, con i numeri e le soglie. */
+export function whyOf(v, key, c = LIVE) {
+  const k = c[v.type];
+  const st = pc(stretch(v), 0);
+  const amount = `su ${c.amount.toLocaleString('it-IT', { useGrouping: 'always' })} €`;
+  if (GROUPS[key].side === 'buy') {
+    const out = [];
+    if (surging(v, c)) out.push(`🚀 Forte rialzo oggi: ${pc(v.day)} (${euro(v.day, c)} ${amount}; soglia ${pc(k.day)}), in una settimana a ${pc(v.hW)}`);
+    if (steady(v, c)) out.push(`📈 Rialzo stabile e continuo: ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese (${euro(v.hM, c)} ${amount}), ${pc(v.hM3)} a 3 mesi, tendenza a 30 giorni positiva`);
+    out.push(`✔ Prezzo conveniente: ${st} rispetto alla media a 90 giorni (limite +20%)`);
+    return [...out, ...target(v)];
+  }
+  if (key === 'fall') {
+    const out = [];
+    if (v.day <= k.fallDay && v.hW < 0) out.push(`🔴 Forte calo oggi: ${pc(v.day)} (${euro(v.day, c)} ${amount}; soglia ${pc(k.fallDay)}), in una settimana a ${pc(v.hW)}`);
+    if (falling(v)) out.push(`🔴 Calo stabile: ${pc(v.hW)} a 1 settimana (${euro(v.hW, c)} ${amount}), ${pc(v.hW2)} a 14 giorni, ${pc(v.hM)} a 1 mese, tendenza a 30 giorni negativa`);
+    return out;
+  }
+  if (key === 'expected') return [`🔻 Sta girando al ribasso: oggi ${pc(v.day)}, ${pc(v.hW)} a 1 settimana (${euro(v.hW, c)} ${amount}), ${pc(v.hW2)} a 14 giorni, tendenza a 30 giorni negativa`, `Il modello non prevede guadagno: netto più probabile a 5 anni ${pc(v.net)}`];
+  return [`🟠 Prezzo ${st} rispetto alla media a 90 giorni (limite +20%): non comprare ora`, ...target(v)];
+}
+
+export const DATA_LABELS = ['Prezzo attuale', 'Oggi', '1 settimana', '14 giorni', '1 mese', '3 mesi', '1 anno', 'Tendenza a 30 giorni', 'Media a 90 giorni', 'Oscillazione in 1 anno', 'Obiettivo degli analisti', 'Rendimento atteso (modello)', 'Netto più probabile a 5 anni (modello)', 'Probabilità di guadagno a 5 anni (modello)'];
+/** Tutti i dati di uno strumento, già scritti, nell'ordine di DATA_LABELS. */
+export function dataOf(v) {
+  return [
+    v.price > 0 ? money(v.price) : 'n.d.', pc(v.day), pc(v.hW), pc(v.hW2), pc(v.hM), pc(v.hM3), pc(v.hY),
+    fin(v.trend) ? `${pc(v.trend, 2)} a seduta` : 'n.d.',
+    v.avg90 > 0 ? `${money(v.avg90)} (prezzo ${pc(stretch(v), 0)})` : 'n.d.',
+    fin(v.vol1) ? `${Math.round(v.vol1 * 100)}%` : 'n.d.',
+    pc(v.tgtUp, 0),
+    fin(v.expected) ? `${pc(v.expected)} l'anno` : 'n.d.',
+    pc(v.net),
+    fin(v.probLoss) ? `${Math.round((1 - v.probLoss) * 100)}%` : 'n.d.',
+  ];
+}
+
+export const RULES_TEXT = [
+  `🚀 Forte rialzo LIVE: oggi almeno ${pc(LIVE.stock.day, 0)} le azioni e ${pc(LIVE.etf.day)} gli ETF, in una settimana positiva.`,
+  `📈 Rialzo stabile e continuo: non in calo oggi, almeno ${pc(LIVE.stock.w, 0)} a 1 settimana, ${pc(LIVE.stock.m, 0)} a 1 mese e ${pc(LIVE.stock.m3, 0)} a 3 mesi (ETF ${pc(LIVE.etf.w, 0)}, ${pc(LIVE.etf.m, 0)} e ${pc(LIVE.etf.m3, 0)}), tendenza a 30 giorni positiva, oscillazioni contenute.`,
+  `✔ Prezzo conveniente, obbligatorio per comprare: non oltre il ${Math.round(SIG.stretch * 100)}% sopra la media a 90 giorni. Chi è oltre sta in «prezzo sconveniente».`,
+  `🔴 Calo significativo: oggi almeno ${pc(LIVE.stock.fallDay, 0)} (ETF ${pc(LIVE.etf.fallDay)}) in una settimana negativa, oppure calo stabile da 1 settimana a 1 mese.`,
+  '🔻 Calo atteso: in discesa oggi, a 1 settimana e a 14 giorni, e il modello non prevede guadagno.',
+  'Ordine: dal più importante in euro su 10.000 € (rialzo di oggi, rialzo del mese, calo in corso, eccesso di prezzo).',
+  'Azioni con almeno 500 milioni di capitalizzazione, prezzo di almeno 1 €, senza leva. Il PC controlla in continuo; ogni nuovo segnale è notificato una volta al giorno.',
+];
+
+/** Quadro «Suggerimenti live»: per ogni gruppo e tipo gli strumenti in ordine di importanza, con il perché e tutti i dati, e il totale (`count`). */
 export function liveBoard(views, n = LIVE.board, c = LIVE) {
-  const slim = (v) => ({ symbol: v.symbol, isin: v.isin, name: v.name, price: v.price, day: v.day, hW: v.hW, hW2: v.hW2, hM: v.hM, hM3: v.hM3, net: v.net, stretch: stretch(v), tgtUp: v.tgtUp, theme: v.theme, peers: v.peers });
   const out = {};
-  for (const key of Object.keys(GROUPS)) {
+  for (const [key, g] of Object.entries(GROUPS)) {
     const r = ranked(views, key, c);
-    out[key] = { stock: r.stock.slice(0, n).map(slim), etf: r.etf.slice(0, n).map(slim), count: { stock: r.stock.length, etf: r.etf.length } };
+    const slim = (v) => ({ symbol: v.symbol, isin: v.isin, name: v.name, price: v.price, day: v.day, hW: v.hW, hW2: v.hW2, hM: v.hM, hM3: v.hM3, net: v.net, expected: v.expected, stretch: stretch(v), tgtUp: v.tgtUp, why: whyOf(v, key, c), data: dataOf(v) });
+    out[key] = { stock: r.stock.slice(0, g.side === 'buy' ? n : Math.min(n, c.boardSell)).map(slim), etf: r.etf.slice(0, n).map(slim), count: { stock: r.stock.length, etf: r.etf.length } };
   }
   return out;
 }
@@ -241,24 +279,39 @@ export function evaluateLive(views, state = {}, { now = Date.now(), watchlist = 
   return { state: next, news, sells };
 }
 
-const pc = (x, d = 1) => (fin(x) ? `${x >= 0 ? '+' : '−'}${Math.abs(x * 100).toFixed(d).replace('.', ',')}%` : 'n.d.');
-const price = (v) => `, ✔ prezzo conveniente (${pc(stretch(v), 0)} sulla media a 90 gg${fin(v.tgtUp) ? `, ${v.tgtUp >= 0 ? '' : '⚠ '}obiettivo analisti ${pc(v.tgtUp, 0)}` : ''})`;
-const line = (v) => `${v.name} (${v.isin || v.symbol})${v.peers > 1 ? ` [il più forte oggi di ${v.peers} ETF ${v.theme}]` : ''}: oggi ${pc(v.day)}, 1 sett. ${pc(v.hW)}, 1 mese ${pc(v.hM)}`;
+const fair = (v) => `prezzo conveniente (${pc(stretch(v), 0)} sulla media a 90 gg)`;
+const BRIEF = {
+  surge: (v, c) => `oggi ${pc(v.day)} (${euro(v.day, c)}), 1 sett. ${pc(v.hW)}, 1 mese ${pc(v.hM)}, ${fair(v)}`,
+  steady: (v, c) => `1 mese ${pc(v.hM)} (${euro(v.hM, c)}), oggi ${pc(v.day)}, 1 sett. ${pc(v.hW)}, 3 mesi ${pc(v.hM3)}, ${fair(v)}`,
+  fall: (v, c) => `oggi ${pc(v.day)}, 1 sett. ${pc(v.hW)} (${euro(GROUPS.fall.impact(v), c)}), 1 mese ${pc(v.hM)}`,
+  expected: (v, c) => `1 sett. ${pc(v.hW)} (${euro(v.hW, c)}), oggi ${pc(v.day)}, netto atteso a 5 anni ${pc(v.net, 0)}`,
+  pricey: (v) => `prezzo ${pc(stretch(v), 0)} sulla media a 90 gg, oggi ${pc(v.day)}, 1 sett. ${pc(v.hW)}`,
+};
 
-/** Notifiche di un giro: una per gruppo e tipo, più una per ogni strumento segnalato in acquisto che ora è in calo. */
-export function liveMessages(news, sells = [], now = Date.now()) {
+/**
+ * Notifiche di un giro, dalla più importante: strumenti segnalati in acquisto che ora calano, poi ogni gruppo con gli ETF prima
+ * delle azioni. Dentro ogni notifica gli strumenti sono in ordine di importanza economica; un gruppo lungo va in più notifiche.
+ */
+export function liveMessages(news, sells = [], now = Date.now(), c = LIVE) {
   const out = [];
+  for (const v of sells) {
+    out.push({ kind: 'sell', symbol: v.symbol, isin: v.isin, tag: `sell-${v.symbol}`, title: `🔴 Da vendere: ${v.name}`, body: `${v.name} (${v.isin || v.symbol}): oggi ${pc(v.day)}, 1 sett. ${pc(v.hW)}, 1 mese ${pc(v.hM)}. ${pc(v.change)} dal segnale di acquisto. Segnale dai prezzi live, non una garanzia.` });
+  }
   for (const [key, g] of Object.entries(GROUPS)) {
-    for (const [type, label] of [['stock', 'azioni'], ['etf', 'ETF']]) {
+    for (const [type, label] of [['etf', 'ETF'], ['stock', 'azioni']]) {
       const all = (news[key] || []).filter((v) => v.type === type);
       if (!all.length) continue;
-      const list = all.slice(0, g.side === 'buy' ? 6 : LIVE.named);
-      const more = all.length - list.length;
-      out.push({ kind: g.side, symbol: null, isin: null, tag: `${key}-${type}-${now}`, title: `${g.icon}: ${all.length} ${label}`, body: `${list.map((v, i) => `${i + 1}. ${line(v)}${g.side === 'buy' ? price(v) : key === 'pricey' ? `, ${pc(stretch(v), 0)} sulla media a 90 gg` : ''}`).join(' · ')}${more ? ` · e altri ${more} in «Suggerimenti live»` : ''}. Segnali dai prezzi live, non una garanzia.` });
+      const parts = Math.min(Math.ceil(all.length / c.named), type === 'etf' ? c.parts.etf : c.parts[g.side]);
+      for (let p = 0; p < parts; p++) {
+        const list = all.slice(p * c.named, (p + 1) * c.named);
+        const more = p === parts - 1 ? all.length - parts * c.named : 0;
+        out.push({
+          kind: g.side, symbol: null, isin: null, tag: `${key}-${type}-${now}-${p}`,
+          title: `${g.icon} ${g.title}: ${all.length} ${label}${parts > 1 ? ` (${p + 1}/${parts})` : ''}`,
+          body: `${list.map((v, i) => `${p * c.named + i + 1}. ${v.name} (${v.isin || v.symbol}): ${BRIEF[key](v, c)}`).join(' · ')}${more > 0 ? ` · e altri ${more} in «Suggerimenti live»` : ''}. In ordine di importo su ${c.amount.toLocaleString('it-IT', { useGrouping: 'always' })} €. Segnali dai prezzi live, non una garanzia.`,
+        });
+      }
     }
-  }
-  for (const v of sells) {
-    out.push({ kind: 'sell', symbol: v.symbol, isin: v.isin, tag: `sell-${v.symbol}`, title: `🔴 Da vendere: ${v.name}`, body: `${line(v)}. ${pc(v.change)} dal segnale di acquisto. Segnale dai prezzi live, non una garanzia.` });
   }
   return out;
 }

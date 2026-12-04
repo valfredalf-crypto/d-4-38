@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, signalView, LIVE, surging, steady, dropping, declining, overpriced, themeOf, ranked, liveBoard, evaluateLive, liveMessages } from '../lib/signals.js';
+import { SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, signalView, LIVE, surging, steady, dropping, declining, overpriced, whyOf, dataOf, DATA_LABELS, ranked, liveBoard, evaluateLive, liveMessages } from '../lib/signals.js';
 import { generateVapidKeys, vapidHeader, encryptPayload, decryptPayload, sendPush } from '../lib/webpush.js';
 
 const good = (o = {}) => ({ symbol: 'AAA', isin: 'US0000000001', name: 'Alfa', type: 'stock', leveraged: false, price: 110, avg90: 100, hW: 0.02, hW2: 0.04, hM: 0.12, hM3: 0.3, hY: 0.4, trend: 0.003, expected: 0.09, net: 0.2, balanced: 0.1, probLoss: 0.38, vol: 0.25, vol1: 0.24, ...o });
@@ -150,13 +150,14 @@ test('push: il telefono decifra ciò che viene spedito e la firma VAPID è valid
 });
 
 
-test('molti segnali: tutti contati, i primi scritti per nome', () => {
+test('molti segnali: tutti contati, in più notifiche, i restanti rimandati all’app', () => {
   const list = Array.from({ length: 20 }, (_, k) => up({ symbol: `S${k}`, name: `Soc ${k}`, day: 0.2 - k * 0.005 }));
-  const [m] = liveMessages({ surge: list }, [], now);
-  assert.match(m.title, /20 azioni/);
-  assert.match(m.body, /e altri 14 in «Suggerimenti live»/);
-  assert.ok(Buffer.byteLength(JSON.stringify(m)) < 3000);
+  const m = liveMessages({ surge: list }, [], now);
+  assert.deepEqual(m.map((x) => x.title), ['🚀 Forte rialzo LIVE: 20 azioni (1/2)', '🚀 Forte rialzo LIVE: 20 azioni (2/2)']);
+  assert.match(m[1].body, /^9\. Soc 8 .*e altri 4 in «Suggerimenti live»/);
+  for (const x of m) assert.ok(Buffer.byteLength(JSON.stringify(x)) < 3000);
   assert.equal(liveBoard(list, 5).surge.count.stock, 20);
+  assert.equal(liveMessages({ surge: list.map((v) => ({ ...v, type: 'etf', mcap: null })) }, [], now).length, 3);
 });
 
 test('si propone di comprare solo a prezzo conveniente; oltre il 20% sopra la media è «sconveniente»', () => {
@@ -167,14 +168,22 @@ test('si propone di comprare solo a prezzo conveniente; oltre il 20% sopra la me
   assert.equal(overpriced(down({ price: 140 })), false); // è già tra le vendite per calo
 });
 
-test('tra ETF dello stesso tema si propone solo quello che oggi sale di più', () => {
-  const etf = (o) => up({ type: 'etf', mcap: null, hM: 0.06, hM3: 0.16, ...o });
-  const a = etf({ symbol: 'A', name: 'MSCI World Health Care', day: 0.009 });
-  const b = etf({ symbol: 'B', name: 'S&P US Health Care', day: 0.014, hM: 0.02 }); // sale di più oggi, mese sotto soglia
-  const c = etf({ symbol: 'C', name: 'STOXX Europe Healthcare', day: 0.02, price: 140 }); // il più forte ma troppo caro
-  assert.equal(themeOf(a), 'salute');
-  assert.equal(themeOf(up()), null);
-  const r = ranked([a, b, c], 'steady').etf;
-  assert.deepEqual(r.map((v) => [v.symbol, v.peers]), [['B', 2]]);
-  assert.match(liveMessages({ steady: r }, [], now)[0].body, /il più forte oggi di 2 ETF salute/);
+test('ogni suggerimento dice perché e porta tutti i dati; ordine per importanza economica', () => {
+  const etf = (o) => up({ type: 'etf', mcap: null, hM: 0.06, hM3: 0.16, tgtUp: null, ...o });
+  const list = [etf({ symbol: 'A', name: 'MSCI World Health Care', day: 0.016 }), etf({ symbol: 'B', name: 'S&P US Health Care', day: 0.025 }), etf({ symbol: 'C', name: 'STOXX Europe Healthcare', day: 0.03, price: 140 })];
+  assert.deepEqual(ranked(list, 'surge').etf.map((v) => v.symbol), ['B', 'A']); // il più forte per primo; C è troppo caro
+  const b = liveBoard(list);
+  assert.deepEqual(b.pricey.etf.map((v) => v.symbol), ['C']);
+  const [first] = b.surge.etf;
+  assert.match(first.why[0], /Forte rialzo oggi: \+2,5% \(\+250 € su 10\.000 €; soglia \+1,5%\)/);
+  assert.match(first.why.join('|'), /Rialzo stabile e continuo.*Prezzo conveniente: \+10% rispetto alla media a 90 giorni/);
+  assert.equal(first.data.length, DATA_LABELS.length);
+  assert.deepEqual([first.data[0], first.data[1], first.data[8]], ['110,00 €', '+2,5%', '100,00 € (prezzo +10%)']);
+  assert.match(whyOf(down(), 'fall')[0], /Forte calo oggi: −7,0% \(−700 € su 10\.000 €/);
+  assert.match(whyOf(up({ tgtUp: -0.12 }), 'surge').at(-1), /⚠ Obiettivo degli analisti −12%/);
+  assert.equal(dataOf(up({ avg90: null }))[8], 'n.d.');
+  // nelle notifiche: ETF prima delle azioni, importo in euro, gruppi lunghi in più parti
+  const m = liveMessages({ surge: [up({ name: 'Alfa' }), ...ranked(list, 'surge').etf] }, [], now);
+  assert.deepEqual(m.map((x) => x.title), ['🚀 Forte rialzo LIVE: 2 ETF', '🚀 Forte rialzo LIVE: 1 azioni']);
+  assert.match(m[0].body, /1\. S&P US Health Care \(US0000000001\): oggi \+2,5% \(\+250 €\)/);
 });

@@ -40,6 +40,10 @@
     nav button.on { background: var(--accent); color: #082f49; border-color: var(--accent); }
     li.pricey { border-left-color: #f59e0b; }
     li small { display: block; color: var(--muted); }
+    .why span { display: block; margin-top: 4px; }
+    .data { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 0.85rem; color: var(--muted); }
+    .data b { display: inline; color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
+    #summary { font-weight: 600; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -67,6 +71,7 @@
   <section id="sec-live">
     <p id="live-when" class="muted" aria-live="polite">Carico i suggerimenti…</p>
     <button id="live-refresh" class="ghost">Aggiorna adesso</button>
+    <p id="summary"></p>
     <div id="board"></div>
   </section>
 
@@ -76,7 +81,7 @@
     <p id="empty" class="muted">Ancora nessun segnale ricevuto su questo telefono.</p>
   </section>
 
-  <p class="muted">Forte rialzo LIVE: oggi almeno +3% (ETF +1,5%) in una settimana positiva. Stabile e continuo: non in calo oggi, almeno +2% a 1 settimana, +10% a 1 mese e +20% a 3 mesi (ETF +1%, +5%, +10%), con oscillazioni contenute. Calo significativo: oggi almeno −5% (ETF −2,5%) in una settimana negativa, oppure calo da una settimana a un mese. Calo atteso: sta girando al ribasso e il modello non prevede guadagno. Si propone di comprare solo a prezzo conveniente (non oltre il 20% sopra la media a 90 giorni); chi è oltre è elencato come prezzo sconveniente. Tra ETF dello stesso tema si propone solo quello che oggi sale di più. Azioni con almeno 500 milioni di capitalizzazione, prezzo almeno 1 €. Il PC controlla in continuo e notifica tutti i nuovi segnali dopo due controlli di fila, una volta al giorno per strumento.</p>
+  <div id="rules" class="muted"></div>
   <p class="muted">Sono stime di un modello statistico, non una garanzia e non una consulenza finanziaria. L'app non compra e non vende nulla.</p>
   <p><a href="../">Apri TR Monte Carlo</a></p>
 </main>
@@ -97,16 +102,6 @@
     $('list').innerHTML = items.map((i) => `<li class="${esc(i.kind)}"><b>${esc(i.title)}</b>${esc(i.body)}<br><time>${new Date(i.at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' })}</time></li>`).join('');
   }
 
-  const pc = (x, d = 1) => (Number.isFinite(x) ? `${x >= 0 ? '+' : '−'}${Math.abs(x * 100).toFixed(d).replace('.', ',')}%` : 'n.d.');
-  const moves = (v) => `oggi ${pc(v.day)} · ${pc(v.hW)} a 1 settimana · ${pc(v.hM)} a 1 mese · ${pc(v.hM3)} a 3 mesi`;
-  const good = (v) => ` · ✔ prezzo conveniente: ${pc(v.stretch, 0)} sulla media a 90 giorni${Number.isFinite(v.tgtUp) ? ` · ${v.tgtUp >= 0 ? '' : '⚠ '}obiettivo analisti ${pc(v.tgtUp, 0)}` : ''}`;
-  const KINDS = [
-    ['surge', 'buy', '🚀', 'in forte rialzo LIVE', (v) => moves(v) + good(v)],
-    ['steady', 'buy', '📈', 'in rialzo stabile e continuo', (v) => moves(v) + good(v)],
-    ['fall', 'sell', '🔴', 'da vendere: calo significativo', moves],
-    ['expected', 'sell', '🔻', 'da vendere: calo atteso', moves],
-    ['pricey', 'pricey', '🟠', 'a prezzo sconveniente: non comprare', (v) => `${pc(v.stretch, 0)} sulla media a 90 giorni · ${moves(v)}`],
-  ];
   let repo = null;
   async function showBoard() {
     try {
@@ -117,11 +112,17 @@
       const min = Math.max(0, Math.round((Date.now() - Date.parse(b.generatedAt)) / 60e3));
       const hm = (d) => new Date(d).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
       $('live-when').textContent = `Prezzi delle ${hm(b.generatedAt)} (${min} minuti fa)${b.checkedAt ? `, ultimo controllo ${hm(b.checkedAt)}` : ''}. La pagina si aggiorna da sola.`;
-      if (!b.surge) throw new Error('dati in aggiornamento');
-      for (const [key] of KINDS) b[key] ||= { stock: [], etf: [] };
-      $('board').innerHTML = KINDS.map(([key, cls, icon, label, detail]) => [['stock', 'Azioni'], ['etf', 'ETF']].map(([type, name]) => `<h2>${icon} ${name} ${label}${b[key].count ? ` (${b[key].count[type]})` : ''}</h2>` + (b[key][type].length
-        ? `<ul>${b[key][type].map((v) => `<li class="${cls}"><b>${esc(v.name)}</b><small>${esc(v.isin || v.symbol)}${v.peers > 1 ? ` · il più forte oggi di ${v.peers} ETF ${esc(v.theme)}` : ''}</small>${esc(detail(v))}</li>`).join('')}</ul>`
-        : '<p class="muted">Nessuno strumento soddisfa ora i criteri.</p>')).join('')).join('');
+      if (!b.lists) throw new Error('dati in aggiornamento');
+      const row = (v, cls) => `<li class="${cls}"><b>${esc(v.name)}</b><small>${esc(v.isin || v.symbol)}</small><div class="why">${v.why.map((w) => `<span>${esc(w)}</span>`).join('')}</div><div class="data">${b.labels.map((l, k) => `<span>${esc(l)}</span><b>${esc(v.data[k])}</b>`).join('')}</div></li>`;
+      const total = (cls, type) => b.sections.filter((s) => s.cls === cls).reduce((n, s) => n + b.lists[s.key].count[type], 0);
+      $('summary').textContent = `Da comprare: ${total('buy', 'etf')} ETF e ${total('buy', 'stock')} azioni · Da vendere: ${total('sell', 'etf')} ETF e ${total('sell', 'stock')} azioni`;
+      $('board').innerHTML = b.sections.map((s) => [['etf', 'ETF'], ['stock', 'Azioni']].map(([type, name]) => {
+        const list = b.lists[s.key][type];
+        const count = b.lists[s.key].count[type];
+        if (!list.length) return `<h2>${esc(s.icon)} ${name} ${esc(s.label)} (0)</h2><p class="muted">Nessuno strumento soddisfa ora i criteri.</p>`;
+        return `<h2>${esc(s.icon)} ${name} ${esc(s.label)} (${count})</h2><ul>${list.map((v) => row(v, s.cls)).join('')}</ul>${count > list.length ? `<p class="muted">Mostrati i primi ${list.length} di ${count}, dal più importante.</p>` : ''}`;
+      }).join('')).join('');
+      $('rules').innerHTML = b.rules.map((r) => `<p>${esc(r)}</p>`).join('');
     } catch (e) {
       $('live-when').textContent = `Suggerimenti non raggiungibili (${e.message}): controlla la connessione e tocca «Aggiorna adesso».`;
     }

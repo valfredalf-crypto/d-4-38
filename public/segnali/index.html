@@ -103,10 +103,17 @@
   }
 
   let repo = null;
+  let direct = 0;
   async function showBoard() {
     try {
       repo ||= (await fetch('../data/meta.json', { cache: 'no-store' }).then((r) => r.json()).catch(() => null))?.repo || 'valfredalf-crypto/d-4-38';
-      const res = await fetch(`https://raw.githubusercontent.com/${repo}/segnali-data/segnali.json?t=${Date.now()}`, { cache: 'no-store' });
+      // lettura diretta da GitHub al massimo ogni 2 minuti (ha un tetto orario); altrimenti la copia distribuita, che può avere qualche minuto
+      let res = null;
+      if (Date.now() - direct > 120e3) {
+        direct = Date.now();
+        res = await fetch(`https://api.github.com/repos/${repo}/contents/segnali.json?ref=segnali-data&t=${Date.now()}`, { headers: { Accept: 'application/vnd.github.raw+json' }, cache: 'no-store' }).catch(() => null);
+      }
+      if (!res?.ok) res = await fetch(`https://raw.githubusercontent.com/${repo}/segnali-data/segnali.json?t=${Date.now()}`, { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const b = await res.json();
       const min = Math.max(0, Math.round((Date.now() - Date.parse(b.generatedAt)) / 60e3));
@@ -133,7 +140,7 @@
   }
   $('tab-live').onclick = () => tab('live');
   $('tab-list').onclick = () => tab('list');
-  $('live-refresh').onclick = showBoard;
+  $('live-refresh').onclick = () => { direct = 0; showBoard(); };
   const refresh = () => { if (!document.hidden) { showBoard(); showList(); } };
   document.addEventListener('visibilitychange', refresh);
   addEventListener('pageshow', (e) => { if (e.persisted) refresh(); });

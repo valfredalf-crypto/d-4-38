@@ -1,16 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { SIG, buyCandidate, falling, reliable, stretch, evaluateSignals, buyMessage, sellMessage, signalView } from '../lib/signals.js';
+import { SIG, SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, liveSignals, evaluateSignals, buyMessage, sellMessage, signalView } from '../lib/signals.js';
 import { generateVapidKeys, vapidHeader, encryptPayload, decryptPayload, sendPush } from '../lib/webpush.js';
 
 const good = (o = {}) => ({ symbol: 'AAA', isin: 'US0000000001', name: 'Alfa', type: 'stock', leveraged: false, price: 110, avg90: 100, hW: 0.02, hW2: 0.04, hM: 0.12, hM3: 0.3, hY: 0.4, trend: 0.003, expected: 0.09, net: 0.2, balanced: 0.1, probLoss: 0.38, vol: 0.25, vol1: 0.24, ...o });
 
 test('acquisto: servono rialzo forte, rendimento alto, probabilità e prezzo conveniente', () => {
   assert.equal(buyCandidate(good()), true);
-  for (const o of [{ hM: 0.09 }, { hM3: 0.2 }, { hW: -0.01 }, { trend: 0 }, { expected: 0.05 }, { net: 0.05 }, { balanced: 0 }, { probLoss: 0.5 }, { price: 125 }, { avg90: null }, { leveraged: true }, { price: 0.4, avg90: 0.38 }, { type: 'crypto' }, { vol: 0.1 }, { vol1: null }]) assert.equal(buyCandidate(good(o)), false, JSON.stringify(o));
+  for (const o of [{ hM: 0.04 }, { hM3: 0.1 }, { hW: -0.01 }, { trend: 0 }, { expected: 0.05 }, { net: 0.05 }, { balanced: 0 }, { probLoss: 0.5 }, { price: 125 }, { avg90: null }, { leveraged: true }, { price: 0.4, avg90: 0.38 }, { type: 'crypto' }, { vol: 0.1 }, { vol1: null }]) assert.equal(buyCandidate(good(o)), false, JSON.stringify(o));
   assert.equal(Math.round(stretch(good()) * 100), 10);
   assert.equal(reliable(good({ vol: 0.5 })), false); // modello molto più volatile del reale: dato non affidabile
+  // soglie per tipo: a un ETF basta un rialzo più contenuto e un rendimento atteso del 5%
+  const etf = good({ type: 'etf', hM: 0.045, hM3: 0.09, expected: 0.055 });
+  assert.equal(buyCandidate(etf), true);
+  assert.equal(buyCandidate({ ...etf, type: 'stock' }), false);
+  assert.equal(rising(etf) && !veryStrong(etf) && veryStrong(good()), true);
+  assert.deepEqual(Object.keys(SIG_TYPE), ['stock', 'etf']);
 });
 
 test('vendita: calo a 1 settimana e 14 giorni con tendenza negativa, e −8% a 1 mese o −10% dal segnale', () => {
@@ -38,6 +44,30 @@ test('un segnale parte solo se confermato due volte, una volta sola, e solo per 
   const r4 = evaluateSignals(many, r3.state, { now: 1e12 + 36e5 });
   const r5 = evaluateSignals(many, r4.state, { now: 1e12 + 45e5 });
   assert.equal(r4.buys.length + r5.buys.length, 0);
+});
+
+test('segnale del trend live e correzione del guadagno netto', () => {
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} ≠ ${b}`);
+  const up = liveTrend(good());
+  assert.equal(up.signal, 'buy');
+  near(up.adj, 0.25 * 0.3); // un quarto del rialzo degli ultimi 3 mesi
+  const down = liveTrend(good({ hW: -0.03, hW2: -0.05, hM: -0.09, hM3: -0.2, trend: -0.002 }));
+  assert.equal(down.signal, 'sell');
+  near(down.adj, 0.25 * -0.2);
+  const pricey = liveTrend(good({ price: 140, hW: -0.01 })); // 40% sopra la media a 90 giorni, senza segnale d'acquisto
+  assert.equal(pricey.signal, 'pricey');
+  near(pricey.adj, -0.25 * 0.2);
+  near(liveTrend(good({ hM3: 2 })).adj, 0.5 * 0.25); // mai oltre mezza volatilità
+  assert.equal(liveTrend(good({ hW: -0.01 })), null); // nessun segnale
+  assert.equal(liveTrend(good({ vol1: null })), null); // dati non affidabili
+});
+
+test('suggerimenti di adesso: primi per tipo, comprare per netto più alto e vendere per netto più basso', () => {
+  const vs = [good({ symbol: 'A', name: 'A', net: 0.2 }), good({ symbol: 'B', name: 'B', net: 0.3 }), good({ symbol: 'E', name: 'E', type: 'etf', net: 0.15 }), good({ symbol: 'X', name: 'X', hW: -0.03, hW2: -0.05, hM: -0.09, trend: -0.002, net: -0.1 }), good({ symbol: 'Y', name: 'Y', hW: -0.03, hW2: -0.05, hM: -0.2, trend: -0.002, net: 0.05 }), good({ symbol: 'Z', name: 'Z', type: 'etf', hW: -0.01, hW2: -0.02, hM: -0.05, trend: -0.001, net: 0.02 })];
+  const s = liveSignals(vs, 1);
+  assert.deepEqual([s.buy.stock.map((v) => v.symbol), s.buy.etf.map((v) => v.symbol)], [['B'], ['E']]);
+  assert.deepEqual([s.sell.stock.map((v) => v.symbol), s.sell.etf.map((v) => v.symbol)], [['X'], ['Z']]);
+  assert.deepEqual(liveSignals(vs).buy.stock.map((v) => v.symbol), ['B', 'A']);
 });
 
 test('la stessa società con due quotazioni conta una volta sola', () => {
@@ -77,7 +107,7 @@ test('strumenti sotto osservazione: una notifica per calo, per simbolo o ISIN', 
 
 test('testi delle notifiche e lettura dei dati pubblicati', () => {
   const b = buyMessage({ ...good(), rank: 1 });
-  assert.match(b.title, /Da comprare: Alfa/);
+  assert.match(b.title, /Da comprare \(azione\): Alfa/);
   assert.match(b.body, /US0000000001/);
   assert.match(b.body, /\+2\.000 € su 10\.000 €/);
   assert.match(b.body, /non una garanzia/);

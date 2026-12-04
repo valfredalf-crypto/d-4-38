@@ -363,6 +363,16 @@ table.mini .num { white-space: nowrap; }
 .np-legend ol { margin: 8px 0 6px; padding-left: 22px; }
 .np-legend li { margin: 3px 0; }
 .np-legend p { margin: 6px 0 0; }
+/* Segnali live dal trend: riquadro presente in ogni sezione */
+.live-signals { margin: 8px 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
+.live-signals summary { cursor: pointer; min-height: 32px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.live-signals h3 { font-size: 13px; margin: 10px 0 4px; }
+.ls-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 4px 16px; }
+.ls-row { display: block; width: 100%; text-align: left; background: none; color: inherit; font: inherit; border: 0; border-left: 4px solid var(--line); border-radius: 6px; padding: 6px 8px; margin: 4px 0; cursor: pointer; overflow-wrap: anywhere; }
+.ls-row.buy { border-left-color: #16a34a; }
+.ls-row.sell { border-left-color: #dc2626; }
+.ls-row:hover, .ls-row:focus-visible { background: var(--bg); }
+.ls-row small { display: block; color: var(--muted); }
 .solid-alerts { flex-basis: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
 .solid-alerts .notif { margin: 6px 0; }
 .notif-osc { border-left-color: #7a5cff; }

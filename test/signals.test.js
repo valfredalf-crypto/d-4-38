@@ -58,7 +58,7 @@ const down = (o = {}) => up({ day: -0.07, hW: -0.03, hW2: -0.05, hM: -0.1, trend
 
 test('gruppi live: contano i movimenti di adesso, non le stime a 5 anni', () => {
   assert.equal(surging(up({ net: 0.1, probLoss: 0.45, expected: -0.1 })), true);
-  for (const o of [{ day: 0.02 }, { day: null }, { hW: -0.01 }, { price: 0.5 }, { mcap: 1e8 }, { mcap: null }, { leveraged: true }, { hW: 0.96, hM: 0.96, hY: 0.96 }]) assert.equal(surging(up(o)), false, JSON.stringify(o));
+  for (const o of [{ day: 0.02 }, { day: null }, { hW: -0.01 }, { hM: -0.07 }, { trend: -0.001 }, { price: 0.5 }, { mcap: 1e8 }, { mcap: null }, { leveraged: true }, { hW: 0.96, hM: 0.96, hY: 0.96 }]) assert.equal(surging(up(o)), false, JSON.stringify(o));
   assert.equal(surging(up({ type: 'etf', day: 0.016, mcap: null })), true);
   assert.equal(steady(up({ day: 0, net: 0.1 })), true);
   for (const o of [{ day: -0.001 }, { hW: 0.01 }, { hM: 0.09 }, { hM3: 0.15 }, { hM3: 0.12, hM: 0.12 }, { trend: 0 }, { vol1: 0.7 }]) assert.equal(steady(up(o)), false, JSON.stringify(o));

@@ -137,8 +137,8 @@ export function tradable(v, c = LIVE) {
  * È il primo controllo di ogni acquisto: senza, il rialzo non basta.
  */
 export const goodPrice = (v, t = SIG) => fairPrice(v, t) && v.net >= t.net && v.probLoss <= t.probLoss && !(v.tgtUp < 0);
-/** Forte rialzo di oggi, in una settimana già positiva (solo il movimento). */
-const surgeMove = (v, c) => tradable(v, c) && v.day >= c[v.type].day && v.hW > 0;
+/** Forte rialzo di oggi, in una settimana già positiva e non dentro un calo: mese non negativo e tendenza a 30 giorni positiva (solo il movimento). */
+const surgeMove = (v, c) => tradable(v, c) && v.day >= c[v.type].day && v.hW > 0 && v.hM >= 0 && v.trend > 0;
 /** Rialzo stabile e continuo (solo il movimento): non in calo oggi, su a 1 settimana, 14 giorni, 1 e 3 mesi (con guadagni anche prima dell'ultimo mese), tendenza positiva, oscillazione contenuta. */
 function steadyMove(v, c) {
   if (!tradable(v, c)) return false;
@@ -243,7 +243,7 @@ export function dataOf(v) {
 }
 
 export const RULES_TEXT = [
-  `🚀 Forte rialzo LIVE: oggi almeno ${pc(LIVE.stock.day, 0)} le azioni e ${pc(LIVE.etf.day)} gli ETF, in una settimana positiva.`,
+  `🚀 Forte rialzo LIVE: oggi almeno ${pc(LIVE.stock.day, 0)} le azioni e ${pc(LIVE.etf.day)} gli ETF, in una settimana positiva, con il mese non in calo e la tendenza a 30 giorni positiva (non un rimbalzo dentro una discesa).`,
   `📈 Rialzo stabile e continuo: non in calo oggi, almeno ${pc(LIVE.stock.w, 0)} a 1 settimana, ${pc(LIVE.stock.m, 0)} a 1 mese e ${pc(LIVE.stock.m3, 0)} a 3 mesi (ETF ${pc(LIVE.etf.w, 0)}, ${pc(LIVE.etf.m, 0)} e ${pc(LIVE.etf.m3, 0)}), tendenza a 30 giorni positiva, oscillazioni contenute.`,
   `✔ Prezzo conveniente, obbligatorio per comprare: non oltre il ${Math.round(SIG.stretch * 100)}% sopra la media a 90 giorni, guadagno netto più probabile a 5 anni di almeno il ${Math.round(SIG.net * 100)}% comprando ora, probabilità di guadagno di almeno il ${Math.round((1 - SIG.probLoss) * 100)}%, prezzo non sopra l'obiettivo degli analisti (quando almeno 3 lo seguono). Chi sale ma non lo rispetta sta in «prezzo sconveniente».`,
   `🔴 Calo significativo: oggi almeno ${pc(LIVE.stock.fallDay, 0)} (ETF ${pc(LIVE.etf.fallDay)}) in una settimana negativa, oppure calo stabile da 1 settimana a 1 mese.`,

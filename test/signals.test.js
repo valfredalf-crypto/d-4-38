@@ -57,10 +57,10 @@ const up = (o = {}) => good({ day: 0.04, mcap: 1e9, ...o });
 const down = (o = {}) => up({ day: -0.07, hW: -0.03, hW2: -0.05, hM: -0.1, trend: -0.002, net: -0.1, ...o });
 
 test('gruppi live: contano i movimenti di adesso, non le stime a 5 anni', () => {
-  assert.equal(surging(up({ net: -0.9, probLoss: 0.9, expected: -0.1 })), true);
+  assert.equal(surging(up({ net: 0.01, probLoss: 0.9, expected: -0.1 })), true);
   for (const o of [{ day: 0.02 }, { day: null }, { hW: -0.01 }, { price: 0.5 }, { mcap: 1e8 }, { mcap: null }, { leveraged: true }, { hW: 0.96, hM: 0.96, hY: 0.96 }]) assert.equal(surging(up(o)), false, JSON.stringify(o));
   assert.equal(surging(up({ type: 'etf', day: 0.016, mcap: null })), true);
-  assert.equal(steady(up({ day: 0, net: -0.5 })), true);
+  assert.equal(steady(up({ day: 0, net: 0.01 })), true);
   for (const o of [{ day: -0.001 }, { hW: 0.01 }, { hM: 0.09 }, { hM3: 0.15 }, { hM3: 0.12, hM: 0.12 }, { trend: 0 }, { vol1: 0.7 }]) assert.equal(steady(up(o)), false, JSON.stringify(o));
   assert.equal(dropping(up({ day: -0.06, hW: -0.01 })), true); // crollo di oggi
   assert.equal(dropping(down({ day: -0.01 })), true); // calo stabile
@@ -180,10 +180,25 @@ test('ogni suggerimento dice perché e porta tutti i dati; ordine per importanza
   assert.equal(first.data.length, DATA_LABELS.length);
   assert.deepEqual([first.data[0], first.data[1], first.data[8]], ['110,00 €', '+2,5%', '100,00 € (prezzo +10%)']);
   assert.match(whyOf(down(), 'fall')[0], /Forte calo oggi: −7,0% \(−700 € su 10\.000 €/);
-  assert.match(whyOf(up({ tgtUp: -0.12 }), 'surge').at(-1), /⚠ Obiettivo degli analisti −12%/);
+  assert.match(first.why.join('|'), /comprando ora il guadagno netto più probabile a 5 anni è \+20,0% \(\+2\.000 € su 10\.000 €\)/);
   assert.equal(dataOf(up({ avg90: null }))[8], 'n.d.');
   // nelle notifiche: ETF prima delle azioni, importo in euro, gruppi lunghi in più parti
   const m = liveMessages({ surge: [up({ name: 'Alfa' }), ...ranked(list, 'surge').etf] }, [], now);
   assert.deepEqual(m.map((x) => x.title), ['🚀 Forte rialzo LIVE: 2 ETF', '🚀 Forte rialzo LIVE: 1 azioni']);
   assert.match(m[0].body, /1\. S&P US Health Care \(US0000000001\): oggi \+2,5% \(\+250 €\)/);
+});
+
+test('prezzo conveniente = margine di guadagno: senza, lo strumento in rialzo passa tra gli sconvenienti', () => {
+  for (const o of [{ net: 0 }, { net: -0.3 }, { net: null }, { tgtUp: -0.05 }, { price: 125 }]) {
+    assert.deepEqual([surging(up(o)), steady(up({ hM3: 0.15, ...o })), overpriced(up(o))], [false, false, true], JSON.stringify(o));
+  }
+  assert.equal(surging(up({ tgtUp: 0.1 })), true);
+  assert.equal(overpriced(up({ day: 0, hW: -0.01, net: -0.3 })), false); // non sale: non è una tentazione di acquisto
+  const why = whyOf(up({ tgtUp: -0.12, net: -0.3 }), 'pricey');
+  assert.match(why[0], /In rialzo \(oggi \+4,0%.*non conviene comprare/);
+  assert.match(why.join('|'), /sopra l'obiettivo degli analisti \(−12%\).*non prevede guadagno: netto più probabile a 5 anni −30,0%/);
+  // tra gli sconvenienti, prima quelli che stanno salendo
+  const list = [up({ symbol: 'Q', name: 'Q', day: 0, hW: -0.01, price: 150 }), up({ symbol: 'P', name: 'P', net: -0.1 })];
+  assert.deepEqual(ranked(list, 'pricey').stock.map((v) => v.symbol), ['P', 'Q']);
+  assert.match(liveMessages({ pricey: [list[1]] }, [], now)[0].body, /netto atteso a 5 anni −10%/);
 });

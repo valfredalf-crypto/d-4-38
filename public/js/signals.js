@@ -124,21 +124,32 @@ export function tradable(v, c = LIVE) {
   if (!v || !c[v.type] || v.leveraged || !(v.price >= c.minPrice) || brokenHistory(v)) return false;
   return v.type !== 'stock' || v.mcap >= c.minCap;
 }
-/** Forte rialzo di oggi, in una settimana già positiva, a un prezzo ancora conveniente. */
-export const surging = (v, c = LIVE) => tradable(v, c) && v.day >= c[v.type].day && v.hW > 0 && fairPrice(v);
-/** Rialzo forte, stabile e continuo: non in calo oggi, su a 1 settimana, 14 giorni, 1 e 3 mesi (con guadagni anche prima dell'ultimo mese), tendenza positiva, oscillazione contenuta, prezzo ancora conveniente. */
-export function steady(v, c = LIVE) {
-  if (!tradable(v, c) || !fairPrice(v)) return false;
+/**
+ * Prezzo conveniente, cioè che lascia margine di guadagno comprando adesso (regola dell'utente: obbligatoria per ogni acquisto):
+ * non oltre il 20% sopra la media a 90 giorni, guadagno netto più probabile del modello positivo a questo prezzo, e prezzo non
+ * sopra l'obiettivo degli analisti quando almeno 3 lo seguono.
+ */
+export const goodPrice = (v, t = SIG) => fairPrice(v, t) && v.net > 0 && !(v.tgtUp < 0);
+/** Forte rialzo di oggi, in una settimana già positiva (solo il movimento). */
+const surgeMove = (v, c) => tradable(v, c) && v.day >= c[v.type].day && v.hW > 0;
+/** Rialzo stabile e continuo (solo il movimento): non in calo oggi, su a 1 settimana, 14 giorni, 1 e 3 mesi (con guadagni anche prima dell'ultimo mese), tendenza positiva, oscillazione contenuta. */
+function steadyMove(v, c) {
+  if (!tradable(v, c)) return false;
   const k = c[v.type];
   return v.day >= 0 && v.hW >= k.w && v.hW2 > 0 && v.hM >= k.m && v.hM3 >= k.m3 && v.hM3 > v.hM && v.trend > 0 && !(v.vol1 > k.vol);
 }
+const risingNow = (v, c) => surgeMove(v, c) || steadyMove(v, c);
+/** Da comprare: forte rialzo di oggi a un prezzo conveniente. */
+export const surging = (v, c = LIVE) => surgeMove(v, c) && goodPrice(v);
+/** Da comprare: rialzo stabile e continuo a un prezzo conveniente. */
+export const steady = (v, c = LIVE) => steadyMove(v, c) && goodPrice(v);
 /** Calo significativo: crollo di oggi in una settimana negativa, oppure calo stabile (1 settimana, 14 giorni, 1 mese). */
 export const dropping = (v, c = LIVE) => tradable(v, c) && ((v.day <= c[v.type].fallDay && v.hW < 0) || falling(v));
 /** Calo atteso: sta girando al ribasso (oggi, 1 settimana, 14 giorni, tendenza) e il modello non prevede guadagno. */
 export const declining = (v, c = LIVE) => tradable(v, c) && !dropping(v, c) && v.day < 0 && v.hW <= c[v.type].expW && v.hW2 < 0 && v.trend < 0 && fin(v.net) && v.net <= 0;
 
-/** Prezzo sconveniente: oltre il 20% sopra la media a 90 giorni, senza un calo in corso: da non comprare ora. */
-export const overpriced = (v, c = LIVE) => tradable(v, c) && stretch(v) > SIG.stretch && !dropping(v, c) && !declining(v, c);
+/** Prezzo sconveniente, da non comprare ora: oltre il 20% sopra la media a 90 giorni, oppure in rialzo ma senza margine di guadagno a questo prezzo. */
+export const overpriced = (v, c = LIVE) => tradable(v, c) && !dropping(v, c) && !declining(v, c) && (stretch(v) > SIG.stretch || (risingNow(v, c) && !goodPrice(v)));
 
 const pc = (x, d = 1) => (fin(x) ? `${x >= 0 ? '+' : '−'}${Math.abs(x * 100).toFixed(d).replace('.', ',')}%` : 'n.d.');
 const euro = (x, c = LIVE) => `${x >= 0 ? '+' : '−'}${Math.round(Math.abs(x) * c.amount).toLocaleString('it-IT', { useGrouping: 'always' })} €`;
@@ -151,7 +162,7 @@ export const GROUPS = {
   steady: { side: 'buy', cls: 'buy', match: steady, impact: (v) => v.hM, icon: '📈', title: 'Rialzo stabile e continuo', label: 'in rialzo stabile e continuo: da comprare' },
   fall: { side: 'sell', cls: 'sell', match: dropping, impact: (v) => Math.min(v.day ?? 0, v.hW ?? 0), icon: '🔴', title: 'Da vendere, calo significativo', label: 'da vendere: calo significativo' },
   expected: { side: 'sell', cls: 'sell', match: declining, impact: (v) => v.hW, icon: '🔻', title: 'Da vendere, calo atteso', label: 'da vendere: calo atteso' },
-  pricey: { side: 'sell', cls: 'pricey', match: overpriced, impact: (v) => stretch(v), icon: '🟠', title: 'Prezzo sconveniente, non comprare', label: 'a prezzo sconveniente: non comprare' },
+  pricey: { side: 'sell', cls: 'pricey', match: overpriced, impact: (v, c) => (risingNow(v, c) ? 10 : 0) + Math.max(0, stretch(v) ?? 0), icon: '🟠', title: 'Prezzo sconveniente, non comprare', label: 'a prezzo sconveniente: non comprare' },
 };
 export const SECTIONS = Object.entries(GROUPS).map(([key, g]) => ({ key, cls: g.cls, icon: g.icon, label: g.label }));
 
@@ -160,7 +171,7 @@ export function ranked(views, key, c = LIVE) {
   const g = GROUPS[key];
   const out = { stock: [], etf: [] };
   const seen = new Set();
-  const size = (v) => Math.abs(g.impact(v) ?? 0);
+  const size = (v) => Math.abs(g.impact(v, c) ?? 0);
   for (const v of views.filter((x) => g.match(x, c)).sort((a, b) => size(b) - size(a) || (a.symbol < b.symbol ? -1 : 1))) {
     if (seen.has(company(v))) continue;
     seen.add(company(v));
@@ -179,7 +190,7 @@ export function whyOf(v, key, c = LIVE) {
     const out = [];
     if (surging(v, c)) out.push(`🚀 Forte rialzo oggi: ${pc(v.day)} (${euro(v.day, c)} ${amount}; soglia ${pc(k.day)}), in una settimana a ${pc(v.hW)}`);
     if (steady(v, c)) out.push(`📈 Rialzo stabile e continuo: ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese (${euro(v.hM, c)} ${amount}), ${pc(v.hM3)} a 3 mesi, tendenza a 30 giorni positiva`);
-    out.push(`✔ Prezzo conveniente: ${st} rispetto alla media a 90 giorni (limite +20%)`);
+    out.push(`✔ Prezzo conveniente: ${st} rispetto alla media a 90 giorni (limite +20%); comprando ora il guadagno netto più probabile a 5 anni è ${pc(v.net)} (${euro(v.net, c)} ${amount})`);
     return [...out, ...target(v)];
   }
   if (key === 'fall') {
@@ -189,7 +200,12 @@ export function whyOf(v, key, c = LIVE) {
     return out;
   }
   if (key === 'expected') return [`🔻 Sta girando al ribasso: oggi ${pc(v.day)}, ${pc(v.hW)} a 1 settimana (${euro(v.hW, c)} ${amount}), ${pc(v.hW2)} a 14 giorni, tendenza a 30 giorni negativa`, `Il modello non prevede guadagno: netto più probabile a 5 anni ${pc(v.net)}`];
-  return [`🟠 Prezzo ${st} rispetto alla media a 90 giorni (limite +20%): non comprare ora`, ...target(v)];
+  const out = risingNow(v, c) ? [`In rialzo (oggi ${pc(v.day)}, ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese), ma a questo prezzo non conviene comprare`] : [];
+  if (stretch(v) > SIG.stretch) out.push(`🟠 Prezzo ${st} rispetto alla media a 90 giorni (limite +20%)`);
+  if (v.tgtUp < 0) out.push(`⚠ Prezzo sopra l'obiettivo degli analisti (${pc(v.tgtUp, 0)})`);
+  else out.push(...target(v));
+  if (!(v.net > 0)) out.push(`🟠 A questo prezzo il modello non prevede guadagno: netto più probabile a 5 anni ${pc(v.net)}`);
+  return out;
 }
 
 export const DATA_LABELS = ['Prezzo attuale', 'Oggi', '1 settimana', '14 giorni', '1 mese', '3 mesi', '1 anno', 'Tendenza a 30 giorni', 'Media a 90 giorni', 'Oscillazione in 1 anno', 'Obiettivo degli analisti', 'Rendimento atteso (modello)', 'Netto più probabile a 5 anni (modello)', 'Probabilità di guadagno a 5 anni (modello)'];
@@ -210,7 +226,7 @@ export function dataOf(v) {
 export const RULES_TEXT = [
   `🚀 Forte rialzo LIVE: oggi almeno ${pc(LIVE.stock.day, 0)} le azioni e ${pc(LIVE.etf.day)} gli ETF, in una settimana positiva.`,
   `📈 Rialzo stabile e continuo: non in calo oggi, almeno ${pc(LIVE.stock.w, 0)} a 1 settimana, ${pc(LIVE.stock.m, 0)} a 1 mese e ${pc(LIVE.stock.m3, 0)} a 3 mesi (ETF ${pc(LIVE.etf.w, 0)}, ${pc(LIVE.etf.m, 0)} e ${pc(LIVE.etf.m3, 0)}), tendenza a 30 giorni positiva, oscillazioni contenute.`,
-  `✔ Prezzo conveniente, obbligatorio per comprare: non oltre il ${Math.round(SIG.stretch * 100)}% sopra la media a 90 giorni. Chi è oltre sta in «prezzo sconveniente».`,
+  `✔ Prezzo conveniente, obbligatorio per comprare: non oltre il ${Math.round(SIG.stretch * 100)}% sopra la media a 90 giorni, guadagno netto atteso positivo comprando ora, prezzo non sopra l'obiettivo degli analisti (quando almeno 3 lo seguono). Chi sale ma non lo rispetta sta in «prezzo sconveniente».`,
   `🔴 Calo significativo: oggi almeno ${pc(LIVE.stock.fallDay, 0)} (ETF ${pc(LIVE.etf.fallDay)}) in una settimana negativa, oppure calo stabile da 1 settimana a 1 mese.`,
   '🔻 Calo atteso: in discesa oggi, a 1 settimana e a 14 giorni, e il modello non prevede guadagno.',
   'Ordine: dal più importante in euro su 10.000 € (rialzo di oggi, rialzo del mese, calo in corso, eccesso di prezzo).',
@@ -279,13 +295,14 @@ export function evaluateLive(views, state = {}, { now = Date.now(), watchlist = 
   return { state: next, news, sells };
 }
 
-const fair = (v) => `prezzo conveniente (${pc(stretch(v), 0)} sulla media a 90 gg)`;
+const fair = (v) => `prezzo conveniente (${pc(stretch(v), 0)} sulla media a 90 gg), netto atteso a 5 anni ${pc(v.net, 0)}`;
+const dear = (v) => (stretch(v) > SIG.stretch ? `prezzo ${pc(stretch(v), 0)} sulla media a 90 gg` : v.tgtUp < 0 ? `prezzo sopra l'obiettivo degli analisti (${pc(v.tgtUp, 0)})` : `netto atteso a 5 anni ${pc(v.net, 0)}`);
 const BRIEF = {
   surge: (v, c) => `oggi ${pc(v.day)} (${euro(v.day, c)}), 1 sett. ${pc(v.hW)}, 1 mese ${pc(v.hM)}, ${fair(v)}`,
   steady: (v, c) => `1 mese ${pc(v.hM)} (${euro(v.hM, c)}), oggi ${pc(v.day)}, 1 sett. ${pc(v.hW)}, 3 mesi ${pc(v.hM3)}, ${fair(v)}`,
   fall: (v, c) => `oggi ${pc(v.day)}, 1 sett. ${pc(v.hW)} (${euro(GROUPS.fall.impact(v), c)}), 1 mese ${pc(v.hM)}`,
   expected: (v, c) => `1 sett. ${pc(v.hW)} (${euro(v.hW, c)}), oggi ${pc(v.day)}, netto atteso a 5 anni ${pc(v.net, 0)}`,
-  pricey: (v) => `prezzo ${pc(stretch(v), 0)} sulla media a 90 gg, oggi ${pc(v.day)}, 1 sett. ${pc(v.hW)}`,
+  pricey: (v) => `${dear(v)}, oggi ${pc(v.day)}, 1 sett. ${pc(v.hW)}`,
 };
 
 /**

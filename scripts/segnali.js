@@ -131,13 +131,15 @@ try {
       const { candidates } = evaluateSignals(vs, {}, { watchlist: readJson(WATCH, []) });
       console.log(`dati del ${live.generatedAt}; ${vs.length} strumenti; candidati all'acquisto: ${candidates.length}`);
       for (const [k, v] of candidates.slice(0, 15).entries()) console.log(`${k + 1}. ${v.name} (${v.isin || v.symbol}) netto 5 anni ${(v.net * 100).toFixed(1)}% · 1 mese ${(v.hM * 100).toFixed(1)}% · 3 mesi ${(v.hM3 * 100).toFixed(1)}% · atteso ${(v.expected * 100).toFixed(1)}%/anno`);
-    } else if (!(age < MAX_DATA_AGE)) log(`dati live fermi al ${live.generatedAt}: nessuna valutazione`);
+    } else if (!readJson(SUBS, []).length) log('nessun telefono registrato: nessuna valutazione (i segnali partono dalla registrazione in poi)');
+    else if (!(age < MAX_DATA_AGE)) log(`dati live fermi al ${live.generatedAt}: nessuna valutazione`);
     else if (state.data === live.generatedAt) log('dati live invariati dal giro precedente: nessuna valutazione');
     else {
       const r = evaluateSignals(vs, state, { watchlist: readJson(WATCH, []) });
       const messages = [...r.buys.map((v) => buyMessage(v)), ...r.sells.map((v) => sellMessage(v))];
       const sent = messages.length ? await notifyAll(messages) : { sent: 0, failed: 0, phones: readJson(SUBS, []).length };
-      writeJson(STATE, { ...r.state, data: live.generatedAt, at: Date.now() });
+      // se nessuna notifica è arrivata a destinazione il giro non conta: al prossimo si riprova con gli stessi segnali
+      if (!messages.length || sent.sent > 0) writeJson(STATE, { ...r.state, data: live.generatedAt, at: Date.now() });
       log(`dati ${live.generatedAt}: ${vs.length} strumenti, ${r.candidates.length} candidati all'acquisto, nuovi segnali ${r.buys.length} compra${r.buys.length ? ` (${r.buys.map((v) => v.name).join(', ')})` : ''} e ${r.sells.length} vendi${r.sells.length ? ` (${r.sells.map((v) => v.name).join(', ')})` : ''}; notifiche ${sent.sent} spedite, ${sent.failed} non riuscite, telefoni ${sent.phones}`);
     }
   }

@@ -157,7 +157,7 @@ test('molti segnali: tutti contati, in più notifiche, i restanti rimandati all�
   assert.match(m[1].body, /^9\. Soc 8 .*e altri 4 in «Suggerimenti live»/);
   for (const x of m) assert.ok(Buffer.byteLength(JSON.stringify(x)) < 3000);
   assert.equal(liveBoard(list, 5).surge.count.stock, 20);
-  assert.equal(liveMessages({ surge: list.map((v) => ({ ...v, type: 'etf', mcap: null })) }, [], now).length, 3);
+  assert.equal(liveMessages({ surge: list.map((v) => ({ ...v, type: 'etf', mcap: null })) }, [], now).length, 2);
 });
 
 test('si propone di comprare solo a prezzo conveniente; oltre il 20% sopra la media è «sconveniente»', () => {

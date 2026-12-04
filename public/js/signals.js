@@ -111,8 +111,8 @@ export const LIVE = {
   minPrice: 1, // sotto 1 € i movimenti percentuali non dicono nulla
   minCap: 5e8, // azioni: capitalizzazione di almeno 500 milioni, per non segnalare titoli minuscoli e poco scambiati
   amount: 10000, // capitale di riferimento per gli importi in euro
-  named: 8, // strumenti per notifica; un gruppo lungo è spedito in più notifiche
-  parts: { etf: 3, buy: 2, sell: 1 }, // notifiche al massimo per gruppo: ETF, azioni da comprare, azioni da vendere
+  named: { etf: 10, stock: 8 }, // strumenti per notifica; un gruppo lungo è spedito in più notifiche
+  parts: { etf: 4, buy: 2, sell: 1 }, // notifiche al massimo per gruppo: ETF, azioni da comprare, azioni da vendere
   board: 80, // per gruppo e tipo nel quadro «Suggerimenti live» (gli ETF ci stanno tutti)
   boardSell: 30, // azioni da vendere o a prezzo sconveniente mostrate nel quadro
   confirm: 2, // controlli di fila con la stessa condizione
@@ -301,14 +301,15 @@ export function liveMessages(news, sells = [], now = Date.now(), c = LIVE) {
     for (const [type, label] of [['etf', 'ETF'], ['stock', 'azioni']]) {
       const all = (news[key] || []).filter((v) => v.type === type);
       if (!all.length) continue;
-      const parts = Math.min(Math.ceil(all.length / c.named), type === 'etf' ? c.parts.etf : c.parts[g.side]);
+      const per = c.named[type];
+      const parts = Math.min(Math.ceil(all.length / per), type === 'etf' ? c.parts.etf : c.parts[g.side]);
       for (let p = 0; p < parts; p++) {
-        const list = all.slice(p * c.named, (p + 1) * c.named);
-        const more = p === parts - 1 ? all.length - parts * c.named : 0;
+        const list = all.slice(p * per, (p + 1) * per);
+        const more = p === parts - 1 ? all.length - parts * per : 0;
         out.push({
           kind: g.side, symbol: null, isin: null, tag: `${key}-${type}-${now}-${p}`,
           title: `${g.icon} ${g.title}: ${all.length} ${label}${parts > 1 ? ` (${p + 1}/${parts})` : ''}`,
-          body: `${list.map((v, i) => `${p * c.named + i + 1}. ${v.name} (${v.isin || v.symbol}): ${BRIEF[key](v, c)}`).join(' · ')}${more > 0 ? ` · e altri ${more} in «Suggerimenti live»` : ''}. In ordine di importo su ${c.amount.toLocaleString('it-IT', { useGrouping: 'always' })} €. Segnali dai prezzi live, non una garanzia.`,
+          body: `${list.map((v, i) => `${p * per + i + 1}. ${v.name} (${v.isin || v.symbol}): ${BRIEF[key](v, c)}`).join(' · ')}${more > 0 ? ` · e altri ${more} in «Suggerimenti live»` : ''}. In ordine di importo su ${c.amount.toLocaleString('it-IT', { useGrouping: 'always' })} €. Segnali dai prezzi live, non una garanzia.`,
         });
       }
     }

@@ -270,8 +270,14 @@ async function round(live, { views: vs, ids, updated, checked, open, c, stamp })
   if (notified) notified = noteNotified(notified, vs);
   else {
     const by = new Map(vs.map((v) => [v.symbol, v]));
-    const sentBefore = Object.fromEntries(Object.entries(state.groups || {}).map(([key, g]) => [key, Object.entries(g).filter(([, e]) => e.sent).map(([sym]) => by.get(sym)).filter(Boolean)]));
-    notified = noteNotified({}, vs, sentBefore, [], state.at || Date.now());
+    notified = {};
+    // l'orario esatto di ogni notifica passata non è stato conservato: vale quello dell'ultimo invio del suo gruppo e tipo
+    for (const [key, g] of Object.entries(state.groups || {})) {
+      for (const type of ['stock', 'etf']) {
+        const list = Object.entries(g).filter(([, e]) => e.sent).map(([sym]) => by.get(sym)).filter((v) => v?.type === type);
+        if (list.length) notified = noteNotified(notified, vs, { [key]: list }, [], state.last?.[`${key}-${type}`] || state.at || Date.now());
+      }
+    }
   }
   writeJson(NOTIFIED, notified);
   const waiting = writeHot(vs, ids, state, watchlist, notified);

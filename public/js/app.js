@@ -2002,7 +2002,7 @@ function lvData() {
     const items = new Map();
     for (const k of ['surge', 'steady']) {
       for (const v of b.lists[k]?.[type] || []) {
-        if (inst.has(v.symbol)) items.set(v.symbol, { ...v, status: k === 'surge' || items.has(v.symbol) ? '🚀 da comprare: forte rialzo oggi' : '📈 da comprare: rialzo stabile e continuo', why: [...new Set([...(items.get(v.symbol)?.why || []), ...v.why])] });
+        if (inst.has(v.symbol)) items.set(v.symbol, { ...v, buy: true, status: k === 'surge' || items.has(v.symbol) ? '🚀 da comprare: forte rialzo oggi' : '📈 da comprare: rialzo stabile e continuo', why: [...new Set([...(items.get(v.symbol)?.why || []), ...v.why])] });
       }
     }
     // tutti gli strumenti interessati dalle notifiche live degli ultimi giorni restano in sezione, con lo stato di adesso
@@ -2880,7 +2880,8 @@ function rowValuesCalc(i) {
   }
   // sezioni «in crescita live»: dati del segnale, punteggio, rialzo di oggi, convenienza del prezzo (più alto = più conveniente)
   Object.defineProperty(v, 'lv', { enumerable: false, configurable: true, get: () => (liveMode() ? lvData().get(i.symbol) ?? null : null) });
-  Object.defineProperty(v, 'lvScore', { enumerable: false, configurable: true, get: () => v.lv?.score ?? null });
+  // quelli da comprare adesso stanno davanti agli altri strumenti notificati
+  Object.defineProperty(v, 'lvScore', { enumerable: false, configurable: true, get: () => (v.lv ? v.lv.score + (v.lv.buy ? 1000 : 0) : null) });
   Object.defineProperty(v, 'lvDay', { enumerable: false, configurable: true, get: () => v.lv?.day ?? null });
   Object.defineProperty(v, 'lvPrice', { enumerable: false, configurable: true, get: () => (Number.isFinite(v.lv?.stretch) ? -v.lv.stretch : null) });
   Object.defineProperty(v, 'lvCheck', { enumerable: false, configurable: true, get: () => v.lv?.checked ?? null });

@@ -1595,27 +1595,30 @@ function cgHeads() {
     return th;
   });
 }
-// Guadagno finale ridotto per il rischio, a 1, 2, 3 e 5 anni, in tutte le sezioni, per ETF e azioni (richieste dell'utente
-// il 4/12/2026). Guadagno finale = capitale × (1 + CAGR atteso − TER)^anni − capitale, meno l'imposta sulla plusvalenza (per
-// le azioni il TER è zero: è il guadagno finale dell'azione). Da questo si toglie la penalità di rischio (volatilità e
-// concentrazione, come nel rendimento netto corretto per il rischio) e il risultato si riduce del max drawdown storico.
+// Guadagno netto reale a 1, 2, 3 e 5 anni, in tutte le sezioni, per ETF e azioni (richiesta dell'utente il 4/12/2026: «stimare
+// il reale guadagno netto, al netto delle perdite attese determinate dall'andamento dei mercati aggiornati e dalla volatilità»).
+// Viene dagli scenari simulati (Monte Carlo): ogni scenario parte dal rendimento atteso aggiornato con l'andamento dei mercati e
+// oscilla con la volatilità dello strumento; i guadagni sono netti di costi e imposta.
+//   mediano         guadagno netto dello scenario centrale (metà degli scenari fa meglio, metà peggio)
+//   perdite attese  media delle perdite sugli scenari (gli scenari in guadagno contano zero): probabilità × entità della perdita
+//   valore          mediano − perdite attese
 const GF_COLS = [['gf365', 1, '1 anno', '1a'], ['gf730', 2, '2 anni', '2a'], ['gf1095', 3, '3 anni', '3a'], ['gf1825', 5, '5 anni', '5a']];
 function gfOf(i, r, y) {
-  const x = cgOf(i, r, y);
-  if (!x || !Number.isFinite(x.net)) return null;
-  const { vol, pen } = riskPenalty(r, y);
-  const afterRisk = x.net - pen;
-  // il max drawdown riduce un guadagno; un risultato già negativo resta com'è (ridurlo lo farebbe sembrare migliore)
-  return { net: x.net, vol, pen, afterRisk, mdd: x.mdd, value: afterRisk > 0 ? mddAdjusted(afterRisk, r.sim?.histMdd) : afterRisk };
+  const sim = r && !r.error ? r.sim : null;
+  if (!sim) return null;
+  const m = y === (state.settings.mc.years || 5) ? null : sim.mid?.[y];
+  const x = m ? { median: m.netMedian ?? m.m, expLoss: m.expLoss ?? m.e, probLoss: m.probLoss ?? m.l } : y === (state.settings.mc.years || 5) ? { median: sim.netMedian, expLoss: sim.expLoss, probLoss: sim.probLoss } : null;
+  if (!x || !Number.isFinite(x.median) || !Number.isFinite(x.expLoss)) return null;
+  return { median: x.median, expLoss: x.expLoss, probGain: Number.isFinite(x.probLoss) ? 1 - x.probLoss : null, value: x.median - x.expLoss };
 }
-const gfTitle = ([, , period]) => `Guadagno finale a ${period} ridotto per il rischio, in euro sul capitale impostato e in percentuale. Guadagno finale = capitale × (1 + CAGR atteso − TER)^anni − capitale, meno l’imposta sulla plusvalenza (per le azioni il TER è zero). Si toglie la penalità di rischio (volatilità² × anni, più la concentrazione per gli ETF) e il risultato si riduce del max drawdown storico: × (1 − MDD). Esempio: guadagno finale +54,6%, penalità di rischio 8,0%, MDD 36% → (54,6 − 8,0) × (1 − 0,36) = +29,8%. Se dopo la penalità il risultato è zero o negativo resta com’è, senza la riduzione del drawdown. Sotto il valore: il guadagno finale di partenza, la penalità e il MDD. Per ETF e azioni. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+const gfTitle = ([, , period]) => `Guadagno netto reale a ${period}, in euro sul capitale impostato e in percentuale: guadagno netto dello scenario centrale meno le perdite attese. Viene dai ${simCount()} scenari simulati, che partono dal rendimento atteso aggiornato con l’andamento dei mercati e oscillano con la volatilità dello strumento; i guadagni sono netti di costi e imposta sulla plusvalenza. Perdite attese = media delle perdite sugli scenari (probabilità di perdere × quanto si perde). Esempio: scenario centrale +2.998 €, perdite attese 635 € → +2.363 €. Sotto il valore: i due importi e la probabilità di guadagno. Per ETF e azioni. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 function gfCell(inst, col) {
   const x = gfOf(inst, state.results[inst.symbol], col[1]);
-  if (!x) return `<td class="num pv-col muted" title="Non disponibile: manca la previsione per questo strumento">–</td>`;
+  if (!x) return `<td class="num pv-col muted" title="Non disponibile: mancano gli scenari simulati a ${col[2]} per questo strumento">–</td>`;
   const amount = state.settings.mc.amount || 10000;
   const e = (z) => `${z > 0 ? '+' : z < 0 ? '−' : ''}${Math.round(Math.abs(z) * amount).toLocaleString('it-IT')} €`;
-  const tip = `Guadagno finale a ${col[2]} ${e(x.net)} (${pct(x.net, true, 1)}) − penalità di rischio ${pct(x.pen, false, 1)} (volatilità ${pct(x.vol, false, 0)}) = ${pct(x.afterRisk, true, 1)}${!(x.afterRisk > 0) ? '; risultato non positivo: il max drawdown non si applica' : x.mdd != null ? `; × (1 − max drawdown storico ${pct(x.mdd, false, 0)}) = ${pct(x.value, true, 1)}` : '; max drawdown storico non disponibile: nessuna riduzione'}`;
-  return `<td class="num pv-col ${cls(x.value)}" title="${tip}"><b class="big">${e(x.value)}</b><span class="eur">${pct(x.value, true, 1)} · finale ${e(x.net)} − rischio ${pct(x.pen, false, 1)}${x.mdd != null ? ` · MDD ${pct(x.mdd, false, 0)}` : ''}</span></td>`;
+  const p = x.probGain != null ? `${Math.round(x.probGain * 100)}%` : null;
+  return `<td class="num pv-col ${cls(x.value)}" title="Scenario centrale a ${col[2]} ${e(x.median)} − perdite attese ${e(x.expLoss).replace('+', '')} = ${e(x.value)} (${pct(x.value, true, 1)})${p ? `; probabilità di guadagno ${p}` : ''}"><b class="big">${e(x.value)}</b><span class="eur">${pct(x.value, true, 1)} · centrale ${e(x.median)} − perdite ${e(x.expLoss).replace('+', '')}${p ? ` · P ${p}` : ''}</span></td>`;
 }
 function gfHeads() {
   return GF_COLS.map((col) => {
@@ -1624,7 +1627,7 @@ function gfHeads() {
     th.className = 'num pv-col' + (on ? ' sorted' : '');
     th.dataset.sort = col[0];
     th.title = gfTitle(col);
-    th.innerHTML = `<span class="l">Guadagno finale ridotto per il rischio ${col[2]}</span><span class="s">Guad. finale − rischio ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    th.innerHTML = `<span class="l">Guadagno netto reale (tolte le perdite attese) ${col[2]}</span><span class="s">Guad. netto reale ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
     return th;
   });
 }

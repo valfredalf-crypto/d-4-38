@@ -1187,17 +1187,13 @@ const stockIndOn = () => {
 };
 // Rendimento netto atteso in euro × (1 − volatilità), a 1, 2, 3 e 5 anni. Solo per le azioni.
 // Esempio utente: egain 242%, vol 98%, capitale 10.000 → 24.200 × (1 − 0,98) = 484 €. [chiave, anni, periodo, breve]
-// Rendimento atteso del periodo come nella colonna «Rendimento atteso N anni» (totale lordo del modello delle previsioni):
-// è la percentuale che l'utente legge e usa nei suoi esempi per i tre indicatori qui sotto.
-const expRet = (i, y) => { const x = npShown(i, Math.round(y * 365))?.periodMove; return Number.isFinite(x) ? x : null; };
 const RN_COLS = [['rn365', 1, '1 anno', '1a'], ['rn730', 2, '2 anni', '2a'], ['rn1095', 3, '3 anni', '3a'], ['rn1825', 5, '5 anni', '5a']];
 function rnOf(i, r, y) {
   if (i.type === 'etf') return null; // solo azioni (richiesta dell'utente)
   const p = projOptParts(i, r, y);
-  const ex = expRet(i, y);
-  if (!p || ex == null || !Number.isFinite(p.vol) || p.vol < 0) return null;
+  if (!p || !Number.isFinite(p.vol) || p.vol < 0) return null;
   const amount = state.settings.mc.amount || 10000;
-  const grossGain = ex * amount; // rendimento netto atteso in euro
+  const grossGain = p.egain * amount; // rendimento netto atteso in euro
   const result = grossGain * (1 - p.vol); // haircut per volatilità
   return { ...p, grossGain, result };
 }
@@ -1225,12 +1221,11 @@ const RA_COLS = [['ra365', 1, '1 anno', '1a'], ['ra730', 2, '2 anni', '2a'], ['r
 function raOf(i, r, y) {
   if (i.type !== 'etf') return null; // solo ETF (richiesta dell'utente)
   const p = projOptParts(i, r, y);
-  const ex = expRet(i, y);
-  if (!p || ex == null) return null;
-  const b = boostedByExpected(p.adj, ex);
-  return { ...p, egain: ex, value: b ? b.ratio : null, boosted: b ? b.boosted : null };
+  if (!p) return null;
+  const b = boostedByExpected(p.adj, p.egain);
+  return { ...p, value: b ? b.ratio : null, boosted: b ? b.boosted : null };
 }
-const raTitle = ([, , period]) => `Rendimento netto corretto per il rischio a ${period}, in euro sul capitale impostato, aumentato della percentuale della colonna «Rendimento atteso» a ${period}; il risultato diviso per il corretto per il rischio, × 100. Esempio: corretto per il rischio 1.200 €, rendimento atteso 50% → 1.200 + 50% = 1.800 €; 1.800 ÷ 1.200 × 100 = 150. Sotto il valore: i due importi in euro e il rendimento atteso. Nel rapporto il corretto per il rischio si semplifica: il valore è sempre 100 + il rendimento atteso in punti percentuali, quindi ordina come il rendimento atteso; l’importo in euro dipende invece anche dal rischio. Non calcolato se il corretto per il rischio è sotto l’1% del capitale. Calcolato solo per gli ETF. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+const raTitle = ([, , period]) => `Rendimento netto corretto per il rischio a ${period}, in euro sul capitale impostato, aumentato della percentuale di rendimento netto atteso a ${period}; il risultato diviso per il corretto per il rischio, × 100. Esempio: corretto per il rischio 1.200 €, rendimento atteso 50% → 1.200 + 50% = 1.800 €; 1.800 ÷ 1.200 × 100 = 150. Sotto il valore: i due importi in euro e il rendimento atteso. Nel rapporto il corretto per il rischio si semplifica: il valore è sempre 100 + il rendimento atteso in punti percentuali, quindi ordina come il rendimento atteso; l’importo in euro dipende invece anche dal rischio. Non calcolato se il corretto per il rischio è sotto l’1% del capitale. Calcolato solo per gli ETF. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 function raCell(inst, col, extra = '') {
   if (inst.type !== 'etf') return `<td class="num pv-col${extra} muted" title="Indicatore calcolato solo per gli ETF">–</td>`;
   const x = raOf(inst, state.results[inst.symbol], col[1]);
@@ -1258,11 +1253,10 @@ const RC_COLS = [['rc365', 1, '1 anno', '1a'], ['rc730', 2, '2 anni', '2a'], ['r
 function rcOf(i, r, y) {
   if (i.type !== 'etf') return null; // solo ETF (richiesta dell'utente)
   const p = projOptParts(i, r, y);
-  const ex = expRet(i, y);
-  if (!p || ex == null) return null;
+  if (!p) return null;
   const cg = cgOf(i, r, y)?.value;
-  const b = Number.isFinite(cg) ? boostedPlusCagr(p.adj, ex, cg) : null;
-  return { ...p, egain: ex, cg: Number.isFinite(cg) ? cg : null, value: b ? b.ratio : null, boosted: b ? b.boosted : null, sum: b ? b.sum : null, base: b ? b.base : null };
+  const b = Number.isFinite(cg) ? boostedPlusCagr(p.adj, p.egain, cg) : null;
+  return { ...p, cg: Number.isFinite(cg) ? cg : null, value: b ? b.ratio : null, boosted: b ? b.boosted : null, sum: b ? b.sum : null, base: b ? b.base : null };
 }
 const rcTitle = ([, , period]) => `[Rendimento netto corretto per il rischio × (1 + rendimento atteso %) + CAGR netto atteso] ÷ (rendimento netto corretto per il rischio + CAGR netto atteso) × 100, a ${period}; importi in euro sul capitale impostato. Esempio: corretto per il rischio 1.765 €, rendimento atteso 53,2%, CAGR netto atteso 2.511 € → 1.765 × 1,532 = 2.703,98; + 2.511 = 5.214,98; ÷ (1.765 + 2.511) = 1,2196; × 100 = 122. Sta tra 100 e 100 + il rendimento atteso in punti percentuali: è più alto quando il rendimento atteso è alto e quando il corretto per il rischio pesa molto rispetto al CAGR netto atteso. Non calcolato se il corretto per il rischio è sotto l’1% del capitale o il CAGR netto atteso è negativo. Calcolato solo per gli ETF. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 function rcCell(inst, col, extra = '') {

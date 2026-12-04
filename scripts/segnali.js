@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { guard } from '../lib/guardiano.js';
 import { lsIdOf, freshQuotes, overlay } from '../lib/sentinella.js';
 import { generateVapidKeys, sendPush } from '../lib/webpush.js';
@@ -70,7 +71,8 @@ async function notifyAll(messages) {
         // La notifica resta in consegna fino all'inizio della prossima seduta di borsa; una più recente sullo stesso strumento
         // (stesso argomento) prende il posto di quella non ancora consegnata.
         const ttl = Math.max(3600, Math.round((nextSession() - Date.now()) / 1000));
-        const topic = (m.symbol ? `s-${m.symbol}` : String(m.tag || '').replace(/-\d{10,}/, '')).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 32) || null;
+        // argomento sempre di 24 caratteri base64url: Apple rifiuta (HTTP 400) quelli che non sono base64 valido
+        const topic = createHash('sha256').update(m.symbol ? `s-${m.symbol}` : String(m.tag || m.title)).digest('base64url').slice(0, 24);
         const r = await sendPush(s, { ...m, at: Date.now(), url: `${SITE}/segnali/` }, keys, { subject: `${SITE}/`, ttl, topic });
         if (r.ok) sent++;
         else {

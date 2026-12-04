@@ -110,6 +110,11 @@ export const INDICATORS = [
   { key: 'price', label: 'Prezzo attuale (€)', pct: false },
   { key: 'pxMed', label: 'Prezzo più probabile al periodo scelto (€)', pct: false },
   { key: 'pxDiff', label: 'Differenza: prezzo più probabile rispetto al prezzo attuale (%)', pct: true },
+  // primo indicatore per ETF con il max drawdown storico sottratto: subito dopo i prezzi, con minimo e massimo
+  { key: 'ra365', label: '(Corretto per il rischio + rendimento atteso %) ÷ corretto × 100 − max drawdown storico a 1 anno (solo ETF)', pct: false },
+  { key: 'ra730', label: '(Corretto per il rischio + rendimento atteso %) ÷ corretto × 100 − max drawdown storico a 2 anni (solo ETF)', pct: false },
+  { key: 'ra1095', label: '(Corretto per il rischio + rendimento atteso %) ÷ corretto × 100 − max drawdown storico a 3 anni (solo ETF)', pct: false },
+  { key: 'ra1825', label: '(Corretto per il rischio + rendimento atteso %) ÷ corretto × 100 − max drawdown storico a 5 anni (solo ETF)', pct: false },
   // tendenza e prospettive, probabilità di un guadagno netto alto rapportata alla volatilità realizzata
   { key: 'gConf', label: 'Crescita confermata: tendenza passata unita alla previsione del prezzo a 6 mesi', pct: true, strict: true },
   { key: 'meanRev', label: 'Momentum 6m/1y: (prezzo medio 6 mesi − prezzo medio 1 anno) ÷ prezzo attuale', pct: true, strict: true },
@@ -177,10 +182,6 @@ export const INDICATORS = [
   { key: 'rn730', label: 'Rendimento netto atteso − volatilità a 2 anni (solo azioni) in euro', pct: false },
   { key: 'rn1095', label: 'Rendimento netto atteso − volatilità a 3 anni (solo azioni) in euro', pct: false },
   { key: 'rn1825', label: 'Rendimento netto atteso − volatilità a 5 anni (solo azioni) in euro', pct: false },
-  { key: 'ra365', label: '(Corretto per il rischio + rendimento atteso %) ÷ corretto × 100 − max drawdown storico a 1 anno (solo ETF)', pct: false },
-  { key: 'ra730', label: '(Corretto per il rischio + rendimento atteso %) ÷ corretto × 100 − max drawdown storico a 2 anni (solo ETF)', pct: false },
-  { key: 'ra1095', label: '(Corretto per il rischio + rendimento atteso %) ÷ corretto × 100 − max drawdown storico a 3 anni (solo ETF)', pct: false },
-  { key: 'ra1825', label: '(Corretto per il rischio + rendimento atteso %) ÷ corretto × 100 − max drawdown storico a 5 anni (solo ETF)', pct: false },
   { key: 'projOpt365', label: 'Rendimento netto corretto per il rischio a 1 anno', pct: true, strict: true },
   { key: 'projOpt730', label: 'Rendimento netto corretto per il rischio a 2 anni', pct: true, strict: true },
   { key: 'projOpt1095', label: 'Rendimento netto corretto per il rischio a 3 anni', pct: true, strict: true },

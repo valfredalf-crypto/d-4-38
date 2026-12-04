@@ -94,6 +94,13 @@ export function falling(v, fromPrice = null, t = SIG) {
   return (fin(v.hM) && v.hM <= sellM) || (fin(sinceSignal) && sinceSignal <= t.sellFromSignal);
 }
 
+/** Calo atteso anche dal modello: rendimento atteso sotto il minimo del tipo o nessun guadagno netto più probabile. */
+export const fallExpected = (v) => !!SIG_TYPE[v?.type] && fin(v.expected) && fin(v.net) && (v.expected < SIG_TYPE[v.type].expected || v.net <= 0);
+/** Da vendere su tutto l'elenco: calo stabile e significativo, atteso dal modello. */
+export const sellCandidate = (v, t = SIG) => reliable(v, t) && falling(v, null, t) && fallExpected(v);
+/** Prezzo sconveniente: oltre il 20% sopra la media a 90 giorni, senza un segnale di acquisto o di calo. */
+export const priceyCandidate = (v, t = SIG) => reliable(v, t) && stretch(v) > t.stretch && !buyCandidate(v, t) && !falling(v, null, t);
+
 /**
  * Segnale del trend live di uno strumento e correzione del guadagno netto che ne deriva (frazione del capitale):
  *   'buy'     rialzo forte, stabile, atteso dal modello, prezzo conveniente → + persist × rialzo degli ultimi 3 mesi
@@ -197,18 +204,49 @@ export function evaluateSignals(views, state = {}, { now = Date.now(), watchlist
     }
     next.watch[v.symbol] = e;
   }
-  return { state: next, buys, sells, candidates };
+  // --- vendite su tutto l'elenco: calo atteso (netto più basso per primo) e prezzo sconveniente (il più caro per primo)
+  const own = new Set([...Object.keys(prev.track), ...Object.keys(next.track), ...sells.map((v) => v.symbol)]);
+  const market = (key, match, holds, order) => {
+    const was = state[key] || {};
+    const out = [];
+    const used = new Set();
+    const seenType = {};
+    next[key] = {};
+    const list = views.filter((v) => match(v)).sort((a, b) => order(a, b) || (a.symbol < b.symbol ? -1 : 1));
+    for (const v of list) {
+      if (used.has(company(v))) continue;
+      used.add(company(v));
+      const mine = watched.has(v.symbol) || (v.isin && watched.has(v.isin));
+      if (own.has(v.symbol) || (key === 'fall' && mine)) continue;
+      const pos = (seenType[v.type] = (seenType[v.type] || 0) + 1);
+      const p = was[v.symbol] || { n: 0, sent: false };
+      const e = { n: p.n + 1, sent: p.sent };
+      if (!e.sent && e.n >= t.confirm && (pos <= t.top || mine)) {
+        e.sent = true;
+        out.push({ ...v, rank: pos });
+      }
+      next[key][v.symbol] = e;
+    }
+    for (const [sym, p] of Object.entries(was)) if (p.sent && !next[key][sym] && holds(bySymbol.get(sym))) next[key][sym] = { n: 0, sent: true };
+    for (const v of sells) if (key === 'fall') next[key][v.symbol] = { n: 0, sent: true };
+    return out;
+  };
+  const falls = market('fall', (v) => sellCandidate(v, t), (v) => !!v && v.trend < 0, (a, b) => a.net - b.net);
+  const pricey = market('rich', (v) => priceyCandidate(v, t), (v) => !!v && stretch(v) > t.stretch - 0.05, (a, b) => stretch(b) - stretch(a));
+  return { state: next, buys, sells, falls, pricey, candidates };
 }
 
 const pc = (x, d = 1) => (fin(x) ? `${x >= 0 ? '+' : '−'}${Math.abs(x * 100).toFixed(d).replace('.', ',')}%` : 'n.d.');
 const eur = (x) => `${Math.round(x).toLocaleString('it-IT', { useGrouping: 'always' })} €`;
+
+const BUY_RULES = '✔ forte rialzo ✔ stabile ✔ atteso ✔ prezzo conveniente';
 
 /** Testo della notifica di acquisto. */
 export function buyMessage(v, amount = 10000) {
   return {
     kind: 'buy', symbol: v.symbol, isin: v.isin, tag: `buy-${v.symbol}`,
     title: `🟢 Da comprare (${v.type === 'etf' ? 'ETF' : 'azione'}): ${v.name}`,
-    body: `${v.isin || v.symbol} · rialzo ${pc(v.hM)} a 1 mese, ${pc(v.hM3)} a 3 mesi. Netto più probabile a 5 anni ${pc(v.net)} (${v.net >= 0 ? '+' : '−'}${eur(Math.abs(v.net) * amount)} su ${eur(amount)}), atteso ${pc(v.expected)}/anno. Probabilità di guadagno ${fin(v.probLoss) ? Math.round((1 - v.probLoss) * 100) : '–'}%, prezzo ${pc(stretch(v), 0)} sulla media a 90 giorni. Posizione ${v.rank} tra ${v.type === 'etf' ? 'gli ETF' : 'le azioni'} per guadagno netto. Stima del modello, non una garanzia.`,
+    body: `${v.isin || v.symbol} · ${BUY_RULES}: rialzo ${pc(v.hM)} a 1 mese, ${pc(v.hM3)} a 3 mesi. Netto più probabile a 5 anni ${pc(v.net)} (${v.net >= 0 ? '+' : '−'}${eur(Math.abs(v.net) * amount)} su ${eur(amount)}), atteso ${pc(v.expected)}/anno. Probabilità di guadagno ${fin(v.probLoss) ? Math.round((1 - v.probLoss) * 100) : '–'}%, prezzo ${pc(stretch(v), 0)} sulla media a 90 giorni. Posizione ${v.rank} tra ${v.type === 'etf' ? 'gli ETF' : 'le azioni'} per guadagno netto. Stima del modello, non una garanzia.`,
   };
 }
 
@@ -218,7 +256,7 @@ export function sellMessage(v) {
   return {
     kind: 'sell', symbol: v.symbol, isin: v.isin, tag: `sell-${v.symbol}`,
     title: `🔴 Da vendere: ${v.name}`,
-    body: `${v.isin || v.symbol} · calo stabile: ${pc(v.hW)} a 1 settimana, ${pc(v.hW2)} a 14 giorni, ${pc(v.hM)} a 1 mese.${since} Segnale del modello, non una garanzia.`,
+    body: `${v.isin || v.symbol} · ✔ calo significativo e stabile${fallExpected(v) ? ' ✔ calo atteso' : ''}: ${pc(v.hW)} a 1 settimana, ${pc(v.hW2)} a 14 giorni, ${pc(v.hM)} a 1 mese.${since} Segnale del modello, non una garanzia.`,
   };
 }
 
@@ -239,8 +277,24 @@ export function buyMessages(buys, amount = 10000, single = 3) {
     out.push({
       kind: 'buy', symbol: null, isin: null, tag: `buy-${type}`,
       title: `🟢 Da comprare: ${list.length} ${label}`,
-      body: `${list.map((v) => `${v.rank}. ${v.name} (${v.isin || v.symbol}): ${pc(v.hM3, 0)} a 3 mesi, netto 5 anni ${pc(v.net, 0)}`).join(' · ')}. In ordine di guadagno netto. Stime del modello, non una garanzia.`,
+      body: `${BUY_RULES}. ${list.map((v) => `${v.rank}. ${v.name} (${v.isin || v.symbol}): ${pc(v.hM3, 0)} a 3 mesi, netto 5 anni ${pc(v.net, 0)}`).join(' · ')}. In ordine di guadagno netto. Stime del modello, non una garanzia.`,
     });
+  }
+  return out;
+}
+
+const SELL_LISTS = {
+  fall: { icon: '🔴 Da vendere', rules: '✔ calo significativo e stabile ✔ calo atteso', line: (v) => `${pc(v.hM, 0)} a 1 mese, netto 5 anni ${pc(v.net, 0)}` },
+  pricey: { icon: '🟠 Prezzo sconveniente', rules: 'Non comprare ora; se lo hai, valuta di vendere', line: (v) => `${pc(stretch(v), 0)} sulla media a 90 giorni, ${pc(v.hW, 0)} a 1 settimana` },
+};
+/** Riepiloghi di vendita per tipo: `kind` = 'fall' (calo) o 'pricey' (prezzo sconveniente). */
+export function sellListMessages(list, kind) {
+  const k = SELL_LISTS[kind];
+  const out = [];
+  for (const [type, label] of [['stock', 'azioni'], ['etf', 'ETF']]) {
+    const own = list.filter((v) => v.type === type).slice(0, SIG.top);
+    if (!own.length) continue;
+    out.push({ kind: 'sell', symbol: null, isin: null, tag: `${kind}-${type}`, title: `${k.icon}: ${own.length} ${label}`, body: `${k.rules}. ${own.map((v, i) => `${i + 1}. ${v.name} (${v.isin || v.symbol}): ${k.line(v)}`).join(' · ')}. Stime del modello, non una garanzia.` });
   }
   return out;
 }

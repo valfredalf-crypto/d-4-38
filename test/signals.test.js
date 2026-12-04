@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { SIG, SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, liveSignals, evaluateSignals, buyMessage, buyMessages, sellMessage, signalView } from '../lib/signals.js';
+import { SIG, SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, liveSignals, evaluateSignals, buyMessage, buyMessages, sellMessage, sellListMessages, signalView } from '../lib/signals.js';
 import { generateVapidKeys, vapidHeader, encryptPayload, decryptPayload, sendPush } from '../lib/webpush.js';
 
 const good = (o = {}) => ({ symbol: 'AAA', isin: 'US0000000001', name: 'Alfa', type: 'stock', leveraged: false, price: 110, avg90: 100, hW: 0.02, hW2: 0.04, hM: 0.12, hM3: 0.3, hY: 0.4, trend: 0.003, expected: 0.09, net: 0.2, balanced: 0.1, probLoss: 0.38, vol: 0.25, vol1: 0.24, ...o });
@@ -163,4 +163,19 @@ test('molti segnali insieme: un riepilogo per tipo invece di una notifica per st
   assert.match(m[0].body, /1\. stock 1 \(US0000000001\)/);
   assert.ok(Buffer.byteLength(JSON.stringify(m[0])) < 3000);
   assert.equal(buyMessages([mk(1, 'stock'), mk(2, 'stock'), mk(3, 'stock'), mk(1, 'etf')])[1].title, '🟢 Da comprare (ETF): etf 1');
+});
+
+test('vendite su tutto l’elenco: calo atteso e prezzo sconveniente, confermati due volte e una volta sola', () => {
+  const drop = good({ symbol: 'D', name: 'Delta', hW: -0.03, hW2: -0.05, hM: -0.1, trend: -0.002, net: -0.05 });
+  const dear = good({ symbol: 'R', name: 'Rho', price: 130 });
+  const solid = good({ symbol: 'S', name: 'Sigma', hW: -0.03, hW2: -0.05, hM: -0.1, trend: -0.002 }); // calo non atteso dal modello
+  let r = evaluateSignals([drop, dear, solid], {});
+  assert.deepEqual([r.falls.length, r.pricey.length], [0, 0]);
+  r = evaluateSignals([drop, dear, solid], r.state);
+  assert.deepEqual([r.falls.map((v) => v.symbol), r.pricey.map((v) => v.symbol)], [['D'], ['R']]);
+  const again = evaluateSignals([drop, dear, solid], r.state);
+  assert.deepEqual([again.falls.length, again.pricey.length], [0, 0]);
+  assert.match(sellListMessages(r.falls, 'fall')[0].body, /calo significativo e stabile ✔ calo atteso. 1\. Delta/);
+  assert.match(sellListMessages(r.pricey, 'pricey')[0].title, /Prezzo sconveniente: 1 azioni/);
+  assert.match(buyMessage({ ...good(), rank: 1 }).body, /forte rialzo ✔ stabile ✔ atteso ✔ prezzo conveniente/);
 });

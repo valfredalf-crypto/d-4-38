@@ -25,7 +25,7 @@ import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
 import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
-import { project, mddAdjusted, boostedPlusCagr, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
+import { project, mddAdjusted, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
 // Rendimenti passati netti con le stesse regole del guadagno netto (costi ordine, spread, tasse).
 function netPerf(gross, inst) {
@@ -1260,19 +1260,24 @@ function rcOf(i, r, y) {
   if (i.type !== 'etf') return null; // solo ETF (richiesta dell'utente)
   const p = projOptParts(i, r, y);
   if (!p) return null;
+  // Come il primo indicatore, il denominatore è il capitale investito (precisazione dell'utente):
+  // [corretto per il rischio × (1 + rendimento netto atteso % del periodo) + CAGR netto atteso] ÷ capitale × 100.
+  // Il CAGR netto atteso contiene già la riduzione per il max drawdown storico.
   const cg = cgOf(i, r, y)?.value;
-  const b = Number.isFinite(cg) ? boostedPlusCagr(p.adj, p.egain, cg) : null;
-  return { ...p, cg: Number.isFinite(cg) ? cg : null, value: b ? b.ratio : null, boosted: b ? b.boosted : null, sum: b ? b.sum : null, base: b ? b.base : null };
+  const boosted = p.adj > 0 && Number.isFinite(p.egain) ? p.adj * (1 + p.egain) : null; // frazione del capitale
+  const ok = boosted != null && Number.isFinite(cg) && cg >= 0;
+  return { ...p, cg: Number.isFinite(cg) ? cg : null, boosted, value: ok ? boosted + cg : null };
 }
-const rcTitle = ([, , period]) => `[Rendimento netto corretto per il rischio × (1 + rendimento atteso %) + CAGR netto atteso] ÷ (rendimento netto corretto per il rischio + CAGR netto atteso) × 100, a ${period}; importi in euro sul capitale impostato. Esempio: corretto per il rischio 1.765 €, rendimento atteso 53,2%, CAGR netto atteso 2.511 € → 1.765 × 1,532 = 2.703,98; + 2.511 = 5.214,98; ÷ (1.765 + 2.511) = 1,2196; × 100 = 122. Sta tra 100 e 100 + il rendimento atteso in punti percentuali: è più alto quando il rendimento atteso è alto e quando il corretto per il rischio pesa molto rispetto al CAGR netto atteso. Non calcolato se il corretto per il rischio è sotto l’1% del capitale o il CAGR netto atteso è negativo. Calcolato solo per gli ETF. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+const rcTitle = ([, , period]) => `[Rendimento netto corretto per il rischio × (1 + rendimento netto atteso % a ${period}) + CAGR netto atteso a ${period}] ÷ capitale investito × 100; importi in euro sul capitale impostato. Esempio: corretto per il rischio 570 €, rendimento netto atteso 50%, CAGR netto atteso 2.511 € → 570 + 50% = 855 €; + 2.511 = 3.366 €; ÷ 10.000 × 100 = 33,7%. Il CAGR netto atteso è già ridotto del max drawdown storico. Non calcolato se il corretto per il rischio è nullo o negativo o il CAGR netto atteso è negativo. Calcolato solo per gli ETF. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 function rcCell(inst, col, extra = '') {
   if (inst.type !== 'etf') return `<td class="num pv-col${extra} muted" title="Indicatore calcolato solo per gli ETF">–</td>`;
   const x = rcOf(inst, state.results[inst.symbol], col[1]);
   if (!x) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca la previsione o la simulazione a ${col[2]} per questo strumento">–</td>`;
   const amount = state.settings.mc.amount || 10000;
   const e = (z) => `${z > 0 ? '+' : z < 0 ? '−' : ''}${Math.round(Math.abs(z) * amount).toLocaleString('it-IT')} €`;
-  if (x.value == null) return `<td class="num pv-col${extra} muted" title="Non calcolato: a ${col[2]} il rendimento netto corretto per il rischio è ${e(x.adj)} e il CAGR netto atteso ${x.cg == null ? 'non disponibile' : e(x.cg)}; servono un corretto per il rischio di almeno l’1% del capitale e un CAGR netto atteso non negativo">–</td>`;
-  return `<td class="num pv-col${extra}" title="${e(x.adj)} + ${pct(x.egain, false, 1)} (rendimento atteso) = ${e(x.boosted)}; + CAGR netto atteso ${e(x.cg)} = ${e(x.sum)}; ÷ (${e(x.adj)} + ${e(x.cg)} = ${e(x.base)}) × 100 = ${x.value.toFixed(1).replace('.', ',')}"><b class="big">${Math.round(x.value).toLocaleString('it-IT')}</b><span class="eur">${e(x.sum)} ÷ ${e(x.base)} · atteso ${pct(x.egain, true, 1)}</span></td>`;
+  if (x.value == null) return `<td class="num pv-col${extra} muted" title="Non calcolato: a ${col[2]} il rendimento netto corretto per il rischio è ${e(x.adj)} e il CAGR netto atteso ${x.cg == null ? 'non disponibile' : e(x.cg)}; servono un corretto per il rischio positivo e un CAGR netto atteso non negativo">–</td>`;
+  const cap = `${Math.round(amount).toLocaleString('it-IT')} €`;
+  return `<td class="num pv-col${extra}" title="${e(x.adj)} + ${pct(x.egain, false, 1)} (rendimento netto atteso a ${col[2]}) = ${e(x.boosted)}; + CAGR netto atteso ${e(x.cg)} = ${e(x.value)}; ÷ ${cap} × 100 = ${pct(x.value, false, 1)}"><b class="big">${pct(x.value, false, 1)}</b><span class="eur">${e(x.boosted)} + CAGR ${e(x.cg)} = ${e(x.value)}</span></td>`;
 }
 function rcHeads() {
   return RC_COLS.map((col) => {
@@ -1281,7 +1286,7 @@ function rcHeads() {
     th.className = 'num pv-col' + (on ? ' sorted' : '');
     th.dataset.sort = col[0];
     th.title = rcTitle(col);
-    th.innerHTML = `<span class="l">(Corretto per il rischio + atteso % + CAGR netto) ÷ (corretto + CAGR netto) × 100 · ${col[2]}</span><span class="s">Corr.+att.%+CAGR ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    th.innerHTML = `<span class="l">(Corretto per il rischio + rendimento atteso % + CAGR netto atteso) ÷ capitale × 100 · ${col[2]}</span><span class="s">(Corr.+att.%+CAGR)/capitale ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
     return th;
   });
 }

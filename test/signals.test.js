@@ -9,6 +9,7 @@ const good = (o = {}) => ({ symbol: 'AAA', isin: 'US0000000001', name: 'Alfa', t
 test('acquisto: servono rialzo forte, rendimento alto, probabilità e prezzo conveniente', () => {
   assert.equal(buyCandidate(good()), true);
   for (const o of [{ hM: 0.04 }, { hM3: 0.1 }, { hW: -0.01 }, { trend: 0 }, { expected: 0.05 }, { net: 0.05 }, { balanced: 0 }, { probLoss: 0.5 }, { price: 125 }, { avg90: null }, { leveraged: true }, { price: 0.4, avg90: 0.38 }, { type: 'crypto' }, { vol: 0.1 }, { vol1: null }]) assert.equal(buyCandidate(good(o)), false, JSON.stringify(o));
+  assert.equal(reliable(good({ hW: 0.96, hM: 0.96, hY: 0.96 })), false); // storico spezzato: un solo salto
   assert.equal(Math.round(stretch(good()) * 100), 10);
   assert.equal(reliable(good({ vol: 0.5 })), false); // modello molto più volatile del reale: dato non affidabile
   // soglie per tipo: a un ETF basta un rialzo più contenuto e un rendimento atteso del 5%

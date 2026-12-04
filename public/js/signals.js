@@ -46,10 +46,14 @@ export function signalView(inst, q, r) {
   };
 }
 
+/** Storico spezzato: la stessa grande variazione a 1 settimana, 1 mese e 1 anno vuol dire un solo salto di prezzo (es. BB Biotech). */
+export const brokenHistory = (v) => fin(v.hW) && Math.abs(v.hW) > 0.05 && v.hW === v.hM && v.hW === v.hY;
+
 /** Dati utilizzabili: azione o ETF senza leva, prezzo almeno 0,50 €, volatilità del modello coerente con quella reale. */
 export function reliable(v, t = SIG) {
   if (!v || (v.type !== 'stock' && v.type !== 'etf') || v.leveraged || !(v.price >= t.minPrice)) return false;
   if (!fin(v.vol) || !fin(v.vol1) || !(v.vol1 > 0)) return false;
+  if (brokenHistory(v)) return false;
   const ratio = v.vol / v.vol1;
   return ratio >= t.volRatio[0] && ratio <= t.volRatio[1];
 }

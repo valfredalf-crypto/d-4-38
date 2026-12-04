@@ -147,11 +147,20 @@ async function buildViews(live) {
 // Gli strumenti con un segnale passano in testa alla raccolta dei prezzi sul PC (stesso numero di richieste, ordine diverso)
 function writeHot(vs, ids, state, watchlist) {
   const watched = new Set(watchlist);
-  const syms = [...vs.filter((v) => watched.has(v.symbol) || watched.has(v.isin)).map((v) => v.symbol), ...Object.keys(state.track || {})];
-  // candidati dai dati pubblicati (senza la verifica): tutti quelli da comprare, poi i primi 15 di ogni gruppo di vendita
-  for (const [key, g] of Object.entries(GROUPS)) for (const l of Object.values(ranked(vs, key))) syms.push(...(g.side === 'buy' ? l : l.slice(0, 15)).map((v) => v.symbol));
-  const hot = [...new Set(syms.map((s) => ids.get(s)).filter(Boolean))];
-  writeJson(path.join(CACHE, 'segnali-caldi.json'), hot.slice(0, 150).map((id) => `LS:${id}`));
+  // Candidati dai dati pubblicati (senza la verifica), in ordine di precedenza: ETF da comprare, azioni da comprare, strumenti
+  // sotto osservazione, i primi 15 di ogni gruppo di vendita, infine gli ultimi 30 già segnalati (per l'avviso di vendita).
+  // Il 4/12/2026 gli strumenti già segnalati stavano in testa e riempivano l'elenco: gli ETF non venivano mai verificati.
+  const buys = { etf: [], stock: [] };
+  const sells = [];
+  for (const [key, g] of Object.entries(GROUPS)) {
+    const r = ranked(vs, key);
+    if (g.side === 'buy') for (const type of ['etf', 'stock']) buys[type].push(...r[type]);
+    else sells.push(...r.etf.slice(0, 15), ...r.stock.slice(0, 15));
+  }
+  const tracked = Object.entries(state.track || {}).sort((a, b) => b[1].at - a[1].at).slice(0, 30).map(([sym]) => sym);
+  const syms = [...[...buys.etf, ...buys.stock].map((v) => v.symbol), ...vs.filter((v) => watched.has(v.symbol) || watched.has(v.isin)).map((v) => v.symbol), ...sells.map((v) => v.symbol), ...tracked];
+  const hot = [...new Set(syms.map((s) => ids.get(s)).filter(Boolean))].slice(0, 200);
+  writeJson(path.join(CACHE, 'segnali-caldi.json'), hot.map((id) => `LS:${id}`));
   return Math.max(0, hot.length - vs.filter((v) => v.checked && hot.includes(ids.get(v.symbol))).length);
 }
 

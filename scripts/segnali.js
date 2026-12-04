@@ -98,6 +98,14 @@ async function instruments() {
   }
 }
 
+// Versione del codice: entra nell'impronta del quadro, così dopo un aggiornamento delle regole il quadro viene sempre ripubblicato
+let CODE = '';
+try {
+  CODE = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
+} catch {
+  /* senza git: impronta senza versione */
+}
+
 // Valori di tutti gli strumenti: dati pubblicati, corretti con le quotazioni di LS Exchange raccolte sul PC dopo la pubblicazione
 async function buildViews(live) {
   const list = await instruments();
@@ -133,7 +141,7 @@ async function buildViews(live) {
     }
     out.push(v);
   }
-  return { views: out, ids, updated, checked, c: { ...RULES, since }, stamp: `${live.generatedAt}|${updated}|${newest}|${checked}` };
+  return { views: out, ids, updated, checked, c: { ...RULES, since }, stamp: `${CODE}|${live.generatedAt}|${updated}|${newest}|${checked}` };
 }
 
 // Gli strumenti con un segnale passano in testa alla raccolta dei prezzi sul PC (stesso numero di richieste, ordine diverso)

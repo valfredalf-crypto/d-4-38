@@ -17,7 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { guard } from '../lib/guardiano.js';
 import { lsIdOf, freshQuotes, overlay } from '../lib/sentinella.js';
 import { generateVapidKeys, sendPush } from '../lib/webpush.js';
-import { signalView, evaluateLive, liveMessages, liveBoard, ranked, GROUPS, SECTIONS, DATA_LABELS, RULES_TEXT, LIVE as RULES } from '../lib/signals.js';
+import { signalView, evaluateLive, liveMessages, liveBoard, ranked, GROUPS, SECTIONS, DATA_LABELS, RULES_TEXT, nextSession, LIVE as RULES } from '../lib/signals.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(ROOT);
@@ -67,7 +67,11 @@ async function notifyAll(messages) {
   for (const m of messages) {
     for (const s of [...subs]) {
       try {
-        const r = await sendPush(s, { ...m, at: Date.now(), url: `${SITE}/segnali/` }, keys, { subject: `${SITE}/` });
+        // La notifica resta in consegna fino all'inizio della prossima seduta di borsa; una più recente sullo stesso strumento
+        // (stesso argomento) prende il posto di quella non ancora consegnata.
+        const ttl = Math.max(3600, Math.round((nextSession() - Date.now()) / 1000));
+        const topic = (m.symbol ? `s-${m.symbol}` : String(m.tag || '').replace(/-\d{10,}/, '')).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 32) || null;
+        const r = await sendPush(s, { ...m, at: Date.now(), url: `${SITE}/segnali/` }, keys, { subject: `${SITE}/`, ttl, topic });
         if (r.ok) sent++;
         else {
           failed++;

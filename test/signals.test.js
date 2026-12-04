@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, signalView, LIVE, surging, steady, dropping, declining, overpriced, whyOf, dataOf, DATA_LABELS, ranked, liveBoard, evaluateLive, liveMessages } from '../lib/signals.js';
+import { sessionStart, nextSession, SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, signalView, LIVE, surging, steady, dropping, declining, overpriced, whyOf, dataOf, DATA_LABELS, ranked, liveBoard, evaluateLive, liveMessages } from '../lib/signals.js';
 import { generateVapidKeys, vapidHeader, encryptPayload, decryptPayload, sendPush } from '../lib/webpush.js';
 
 const good = (o = {}) => ({ symbol: 'AAA', isin: 'US0000000001', name: 'Alfa', type: 'stock', leveraged: false, price: 110, avg90: 100, hW: 0.02, hW2: 0.04, hM: 0.12, hM3: 0.3, hY: 0.4, trend: 0.003, expected: 0.09, net: 0.2, balanced: 0.1, probLoss: 0.38, vol: 0.25, vol1: 0.24, ...o });
@@ -194,7 +194,7 @@ test('ogni suggerimento dice perché e porta tutti i dati; ordine per importanza
 });
 
 test('prezzo conveniente = margine di guadagno: senza, lo strumento in rialzo passa tra gli sconvenienti', () => {
-  for (const o of [{ net: 0 }, { net: -0.3 }, { net: null }, { net: 0.09 }, { probLoss: 0.46 }, { tgtUp: -0.05 }, { price: 125 }]) {
+  for (const o of [{ net: 0 }, { net: -0.3 }, { net: null }, { tgtUp: -0.05 }, { price: 125 }]) {
     assert.deepEqual([surging(up(o)), steady(up({ hM3: 0.15, ...o })), overpriced(up(o))], [false, false, true], JSON.stringify(o));
   }
   assert.equal(surging(up({ tgtUp: 0.1 })), true);
@@ -202,7 +202,7 @@ test('prezzo conveniente = margine di guadagno: senza, lo strumento in rialzo pa
   const why = whyOf(up({ tgtUp: -0.12, net: -0.3 }), 'pricey');
   assert.match(why[0], /In rialzo \(oggi \+4,0%.*non conviene comprare/);
   assert.match(why.join('|'), /sopra l'obiettivo degli analisti \(−12%\).*non prevede guadagno: netto più probabile a 5 anni −30,0%/);
-  assert.match(whyOf(up({ net: 0.05, probLoss: 0.5 }), 'pricey').join('|'), /Margine di guadagno insufficiente a questo prezzo: netto più probabile a 5 anni \+5,0% \(minimo \+10%\)\|🟠 Probabilità di guadagno a 5 anni 50% \(minimo 55%\)/);
+  assert.equal(surging(up({ net: 0.01, probLoss: 0.6 })), true); // basta un guadagno atteso sopra zero
   // tra gli sconvenienti, prima quelli che stanno salendo
   const list = [up({ symbol: 'Q', name: 'Q', day: 0, hW: -0.01, price: 150 }), up({ symbol: 'P', name: 'P', net: -0.1 })];
   assert.deepEqual(ranked(list, 'pricey').stock.map((v) => v.symbol), ['P', 'Q']);
@@ -220,4 +220,18 @@ test('con la verifica attiva un segnale vale solo con un prezzo di LS Exchange l
   assert.equal(b.surge.stock[0].data.at(-1), 'alle 11:00');
   assert.match(whyOf(down({ checked: now }), 'fall', c).at(-1), /verificato/);
   assert.match(whyOf(up({ price: 140, checked: now }), 'pricey', c).at(-1), /verificato/);
+});
+
+test('sedute di borsa: inizio di quella in corso o dell’ultima, e della prossima', () => {
+  const at = (x) => Date.parse(x);
+  const iso = (x) => new Date(x).toISOString().slice(0, 16);
+  assert.equal(iso(sessionStart(at('2026-12-04T21:00:00Z'))), '2026-12-04T06:00'); // venerdì sera
+  assert.equal(iso(nextSession(at('2026-12-04T21:00:00Z'))), '2026-12-07T06:00'); // lunedì
+  assert.equal(iso(sessionStart(at('2026-12-05T10:00:00Z'))), '2026-12-04T06:00'); // sabato: vale la seduta di venerdì
+  assert.equal(iso(sessionStart(at('2026-12-07T05:00:00Z'))), '2026-12-04T06:00'); // lunedì prima dell’apertura
+  assert.equal(iso(sessionStart(at('2026-12-07T06:00:00Z'))), '2026-12-07T06:00');
+  assert.equal(iso(nextSession(at('2026-12-07T12:00:00Z'))), '2026-12-08T06:00');
+  // un aggiornamento sullo stesso strumento sostituisce la notifica precedente: stessa etichetta in ogni gruppo
+  const tags = liveMessages({ surge: [up()], fall: [down()] }, [down({ change: -0.1 })], now).map((m) => m.tag);
+  assert.deepEqual(tags, ['strumento-AAA', 'strumento-AAA', 'strumento-AAA']);
 });

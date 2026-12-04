@@ -132,11 +132,26 @@ export function tradable(v, c = LIVE) {
 }
 /**
  * Prezzo conveniente, cioè che lascia margine di guadagno comprando adesso (regola dell'utente: obbligatoria per ogni acquisto):
- * non oltre il 20% sopra la media a 90 giorni, guadagno netto più probabile del modello di almeno il 10% a 5 anni a questo
- * prezzo, probabilità di guadagno di almeno il 55%, e prezzo non sopra l'obiettivo degli analisti quando almeno 3 lo seguono.
- * È il primo controllo di ogni acquisto: senza, il rialzo non basta.
+ * non oltre il 20% sopra la media a 90 giorni, guadagno netto più probabile del modello positivo a 5 anni a questo prezzo
+ * (soglia scelta dall'utente il 4/12/2026: con il minimo al 10% restavano troppo pochi strumenti), e prezzo non sopra
+ * l'obiettivo degli analisti quando almeno 3 lo seguono. È il primo controllo di ogni acquisto: senza, il rialzo non basta.
  */
-export const goodPrice = (v, t = SIG) => fairPrice(v, t) && v.net >= t.net && v.probLoss <= t.probLoss && !(v.tgtUp < 0);
+export const goodPrice = (v, t = SIG) => fairPrice(v, t) && v.net > 0 && !(v.tgtUp < 0);
+
+/** Inizio della seduta di borsa in corso o, a borsa chiusa, dell'ultima: lunedì–venerdì alle 06:00 UTC (come i dati live). */
+export function sessionStart(now = Date.now()) {
+  const d = new Date(now);
+  let t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 6);
+  if (t > now) t -= 86400e3;
+  while ([0, 6].includes(new Date(t).getUTCDay())) t -= 86400e3;
+  return t;
+}
+/** Inizio della prossima seduta di borsa. */
+export function nextSession(now = Date.now()) {
+  let t = sessionStart(now) + 86400e3;
+  while ([0, 6].includes(new Date(t).getUTCDay())) t += 86400e3;
+  return t;
+}
 /** Forte rialzo di oggi, in una settimana già positiva e non dentro un calo: mese non negativo e tendenza a 30 giorni positiva (solo il movimento). */
 const surgeMove = (v, c) => tradable(v, c) && v.day >= c[v.type].day && v.hW > 0 && v.hM >= 0 && v.trend > 0;
 /** Rialzo stabile e continuo (solo il movimento): non in calo oggi, su a 1 settimana, 14 giorni, 1 e 3 mesi (con guadagni anche prima dell'ultimo mese), tendenza positiva, oscillazione contenuta. */
@@ -209,8 +224,6 @@ export function whyOf(v, key, c = LIVE) {
   if (v.tgtUp < 0) out.push(`⚠ Prezzo sopra l'obiettivo degli analisti (${pc(v.tgtUp, 0)})`);
   else out.push(...target(v));
   if (!(v.net > 0)) out.push(`🟠 A questo prezzo il modello non prevede guadagno: netto più probabile a 5 anni ${pc(v.net)}`);
-  else if (v.net < SIG.net) out.push(`🟠 Margine di guadagno insufficiente a questo prezzo: netto più probabile a 5 anni ${pc(v.net)} (minimo ${pc(SIG.net, 0)})`);
-  if (v.probLoss > SIG.probLoss) out.push(`🟠 Probabilità di guadagno a 5 anni ${Math.round((1 - v.probLoss) * 100)}% (minimo ${Math.round((1 - SIG.probLoss) * 100)}%)`);
   return [...out, ...verified(v)];
 }
 function sellWhy(v, key, c) {
@@ -245,7 +258,7 @@ export function dataOf(v) {
 export const RULES_TEXT = [
   `🚀 Forte rialzo LIVE: oggi almeno ${pc(LIVE.stock.day, 0)} le azioni e ${pc(LIVE.etf.day)} gli ETF, in una settimana positiva, con il mese non in calo e la tendenza a 30 giorni positiva (non un rimbalzo dentro una discesa).`,
   `📈 Rialzo stabile e continuo: non in calo oggi, almeno ${pc(LIVE.stock.w, 0)} a 1 settimana, ${pc(LIVE.stock.m, 0)} a 1 mese e ${pc(LIVE.stock.m3, 0)} a 3 mesi (ETF ${pc(LIVE.etf.w, 0)}, ${pc(LIVE.etf.m, 0)} e ${pc(LIVE.etf.m3, 0)}), tendenza a 30 giorni positiva, oscillazioni contenute.`,
-  `✔ Prezzo conveniente, obbligatorio per comprare: non oltre il ${Math.round(SIG.stretch * 100)}% sopra la media a 90 giorni, guadagno netto più probabile a 5 anni di almeno il ${Math.round(SIG.net * 100)}% comprando ora, probabilità di guadagno di almeno il ${Math.round((1 - SIG.probLoss) * 100)}%, prezzo non sopra l'obiettivo degli analisti (quando almeno 3 lo seguono). Chi sale ma non lo rispetta sta in «prezzo sconveniente».`,
+  `✔ Prezzo conveniente, obbligatorio per comprare: non oltre il ${Math.round(SIG.stretch * 100)}% sopra la media a 90 giorni, guadagno netto più probabile a 5 anni positivo comprando ora, prezzo non sopra l'obiettivo degli analisti (quando almeno 3 lo seguono). Chi sale ma non lo rispetta sta in «prezzo sconveniente».`,
   `🔴 Calo significativo: oggi almeno ${pc(LIVE.stock.fallDay, 0)} (ETF ${pc(LIVE.etf.fallDay)}) in una settimana negativa, oppure calo stabile da 1 settimana a 1 mese.`,
   '🔻 Calo atteso: in discesa oggi, a 1 settimana e a 14 giorni, e il modello non prevede guadagno.',
   'Ordine: da comprare, dal guadagno netto atteso più alto; da vendere, dal calo in corso più grande (in euro su 10.000 €).',
@@ -341,13 +354,13 @@ export const card = (v, key, c = LIVE) => [v.isin || v.symbol, ...whyOf(v, key, 
 export function liveMessages(news, sells = [], now = Date.now(), c = LIVE) {
   const out = [];
   for (const v of sells) {
-    out.push({ kind: 'sell', cat: 'fall', symbol: v.symbol, isin: v.isin, tag: `sell-${v.symbol}`, title: `🔴 Da vendere: ${v.name}`, body: `${v.isin || v.symbol}\n🔴 In calo: oggi ${pc(v.day)}, ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese; ${pc(v.change)} dal segnale di acquisto\n${rows(v)}\n${END}` });
+    out.push({ kind: 'sell', cat: 'fall', symbol: v.symbol, isin: v.isin, tag: `strumento-${v.symbol}`, title: `🔴 Da vendere: ${v.name}`, body: `${v.isin || v.symbol}\n🔴 In calo: oggi ${pc(v.day)}, ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese; ${pc(v.change)} dal segnale di acquisto\n${rows(v)}\n${END}` });
   }
   for (const [key, g] of Object.entries(GROUPS)) {
     for (const [type, label] of [['etf', 'ETF'], ['stock', 'azioni']]) {
       const found = (news[key] || []).filter((v) => v.type === type);
       const solo = key === 'pricey' ? [] : found.slice(0, c.single);
-      for (const v of solo) out.push({ kind: g.side, cat: key, symbol: v.symbol, isin: v.isin, tag: `${key}-${v.symbol}`, title: `${g.icon} ${g.side === 'buy' ? 'Da comprare' : 'Da vendere'} (${type === 'etf' ? 'ETF' : 'azione'}): ${v.name}`, body: card(v, key, c) });
+      for (const v of solo) out.push({ kind: g.side, cat: key, symbol: v.symbol, isin: v.isin, tag: `strumento-${v.symbol}`, title: `${g.icon} ${g.side === 'buy' ? 'Da comprare' : 'Da vendere'} (${type === 'etf' ? 'ETF' : 'azione'}): ${v.name}`, body: card(v, key, c) });
       const all = found.slice(solo.length);
       if (!all.length) continue;
       const per = c.named[type];

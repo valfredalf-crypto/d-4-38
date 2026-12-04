@@ -16,7 +16,7 @@
     body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); }
     main { max-width: 620px; margin: 0 auto; }
     h1 { font-size: 1.5rem; margin: 0 0 2px; }
-    h2 { font-size: 1.05rem; margin: 24px 0 10px; }
+    h2 { font-size: 1.05rem; margin: 24px 0 10px; scroll-margin-top: 12px; }
     p { margin: 8px 0; }
     .muted { color: var(--muted); font-size: 0.9rem; }
     .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; margin-top: 14px; }
@@ -80,11 +80,13 @@
     <p id="live-when" class="muted" aria-live="polite">Carico i suggerimenti…</p>
     <button id="live-refresh" class="ghost">Aggiorna adesso</button>
     <p id="summary"></p>
+    <div id="board-index" class="index" role="navigation" aria-label="Indice dei suggerimenti"></div>
     <div id="board"></div>
   </section>
 
   <section id="sec-list" hidden>
     <h2>Notifiche ricevute, per categoria</h2>
+    <p class="muted">Ogni notifica resta qui fino all'inizio della prossima seduta di borsa, o finché non ne arriva una nuova sullo stesso strumento.</p>
     <div id="list-index" class="index" role="navigation" aria-label="Indice delle notifiche"></div>
     <div id="list"></div>
     <p id="empty" class="muted">Ancora nessun segnale ricevuto su questo telefono.</p>
@@ -107,13 +109,20 @@
       const r = await (await caches.open('tr-segnali')).match('storico.json');
       items = r ? await r.json() : [];
     } catch { /* archivio non disponibile: elenco vuoto */ }
+    // restano le notifiche della seduta in corso (o dell'ultima, a borsa chiusa) e, per ogni strumento, solo la più recente
+    const from = sessionStart();
+    const seen = new Set();
+    items = items.filter((i) => i.at >= from).sort((a, b) => b.at - a.at).filter((i) => {
+      const key = i.symbol || i.isin;
+      return !key || (!seen.has(key) && seen.add(key));
+    });
     const print = JSON.stringify(items.map((i) => [i.at, i.title]));
     if (print === shown) return; // niente di nuovo: le notifiche aperte restano aperte
     shown = print;
     $('empty').hidden = items.length > 0;
     const when = (at) => new Date(at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' });
     const groups = CATS.map(([key, icon, label, cls]) => ({ key, icon, label, cls, items: items.filter((i) => catOf(i) === key).sort((a, b) => b.at - a.at) })).filter((g) => g.items.length);
-    $('list-index').innerHTML = groups.map((g) => `<button class="ghost" data-cat="${g.key}">${g.icon} ${esc(g.label)} (${g.items.length})<small>ultima: ${when(g.items[0].at)}</small></button>`).join('');
+    $('list-index').innerHTML = groups.map((g) => `<button class="ghost" data-go="cat-${g.key}">${g.icon} ${esc(g.label)} (${g.items.length})<small>ultima: ${when(g.items[0].at)}</small></button>`).join('');
     $('list').innerHTML = groups.map((g) => `<h3 id="cat-${g.key}">${g.icon} ${esc(g.label)} (${g.items.length})</h3><ul>${g.items.map((i) => `<li class="${g.cls}"><details><summary><b>${esc(i.title)}</b><time>${when(i.at)}</time></summary><div class="body">${esc(i.body)}</div></details></li>`).join('')}</ul>`).join('');
   }
   // Categorie dell'indice, dalla più importante. Le notifiche portano la categoria (`cat`); per quelle arrivate prima vale il simbolo del titolo.
@@ -127,10 +136,20 @@
   ];
   const catOf = (i) => (CATS.some(([key]) => key === i.cat) ? i.cat : (CATS.find(([, icon]) => String(i.title).startsWith(icon)) || [i.kind === 'buy' ? 'steady' : i.kind === 'sell' ? 'fall' : 'info'])[0]);
   let shown = null;
-  $('list-index').onclick = (e) => {
-    const key = e.target.closest('[data-cat]')?.dataset.cat;
-    if (key) $(`cat-${key}`).scrollIntoView({ behavior: 'smooth', block: 'start' });
+  // Inizio della seduta di borsa in corso o dell'ultima: lunedì–venerdì alle 06:00 UTC (stessa regola di js/signals.js e di sw.js)
+  function sessionStart(now = Date.now()) {
+    const d = new Date(now);
+    let t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 6);
+    if (t > now) t -= 86400e3;
+    while ([0, 6].includes(new Date(t).getUTCDay())) t -= 86400e3;
+    return t;
+  }
+  const jump = (e) => {
+    const id = e.target.closest('[data-go]')?.dataset.go;
+    if (id) $(id).scrollIntoView({ block: 'start' });
   };
+  $('list-index').onclick = jump;
+  $('board-index').onclick = jump;
 
   let repo = null;
   let direct = 0;
@@ -153,11 +172,14 @@
       const row = (v, cls) => `<li class="${cls}"><b>${esc(v.name)}</b><small>${esc(v.isin || v.symbol)}</small><div class="why">${v.why.map((w) => `<span>${esc(w)}</span>`).join('')}</div><div class="data">${b.labels.map((l, k) => `<span>${esc(l)}</span><b>${esc(v.data[k])}</b>`).join('')}</div></li>`;
       const total = (cls, type) => b.sections.filter((s) => s.cls === cls).reduce((n, s) => n + b.lists[s.key].count[type], 0);
       $('summary').textContent = `Da comprare: ${total('buy', 'etf')} ETF e ${total('buy', 'stock')} azioni · Da vendere: ${total('sell', 'etf')} ETF e ${total('sell', 'stock')} azioni`;
-      $('board').innerHTML = b.sections.map((s) => [['etf', 'ETF'], ['stock', 'Azioni']].map(([type, name]) => {
+      // indice per categoria: una voce per ogni gruppo con almeno uno strumento, con il numero di ETF e di azioni
+      const kinds = [['etf', 'ETF'], ['stock', 'Azioni']];
+      $('board-index').innerHTML = b.sections.flatMap((s) => kinds.filter(([type]) => b.lists[s.key].count[type] > 0).map(([type, name]) => `<button class="ghost" data-go="go-${s.key}-${type}">${esc(s.icon)} ${name} ${esc(s.label)} (${b.lists[s.key].count[type]})</button>`)).join('');
+      $('board').innerHTML = b.sections.map((s) => kinds.map(([type, name]) => {
         const list = b.lists[s.key][type];
         const count = b.lists[s.key].count[type];
         if (!list.length) return `<h2>${esc(s.icon)} ${name} ${esc(s.label)} (0)</h2><p class="muted">Nessuno strumento soddisfa ora i criteri.</p>`;
-        return `<h2>${esc(s.icon)} ${name} ${esc(s.label)} (${count})</h2><ul>${list.map((v) => row(v, s.cls)).join('')}</ul>${count > list.length ? `<p class="muted">Mostrati i primi ${list.length} di ${count}, dal più importante.</p>` : ''}`;
+        return `<h2 id="go-${s.key}-${type}">${esc(s.icon)} ${name} ${esc(s.label)} (${count})</h2><ul>${list.map((v) => row(v, s.cls)).join('')}</ul>${count > list.length ? `<p class="muted">Mostrati i primi ${list.length} di ${count}, dal più importante.</p>` : ''}`;
       }).join('')).join('');
       $('rules').innerHTML = b.rules.map((r) => `<p>${esc(r)}</p>`).join('');
     } catch (e) {

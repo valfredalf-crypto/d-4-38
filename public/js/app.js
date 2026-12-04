@@ -1252,32 +1252,29 @@ function raHeads() {
     return th;
   });
 }
-// Secondo indicatore dell'utente (4/12/2026, formula in projection.js), a 1, 2, 3 e 5 anni:
-// [corretto per il rischio × (1 + rendimento atteso %) + CAGR netto atteso] ÷ (corretto per il rischio + CAGR netto atteso) × 100
+// Secondo indicatore dell'utente (4/12/2026), a 1, 2, 3 e 5 anni, per ETF e azioni:
+// CAGR netto atteso del periodo × (1 + 2 × crescita confermata) ÷ capitale × 100
 // [chiave, anni, periodo, etichetta breve]
 const RC_COLS = [['rc365', 1, '1 anno', '1a'], ['rc730', 2, '2 anni', '2a'], ['rc1095', 3, '3 anni', '3a'], ['rc1825', 5, '5 anni', '5a']];
 function rcOf(i, r, y) {
-  if (i.type !== 'etf') return null; // solo ETF (richiesta dell'utente)
-  const p = projOptParts(i, r, y);
-  if (!p) return null;
-  // Come il primo indicatore, il denominatore è il capitale investito (precisazione dell'utente):
-  // [corretto per il rischio × (1 + rendimento netto atteso % del periodo) + CAGR netto atteso] ÷ capitale × 100.
-  // Il CAGR netto atteso contiene già la riduzione per il max drawdown storico.
+  if (!r || r.error) return null; // per ETF e azioni (richiesta dell'utente)
+  // Formula dell'utente (4/12/2026): CAGR netto atteso del periodo aumentato di 2 × crescita confermata, ÷ capitale × 100.
+  // Esempio: CAGR netto 2.500 €, crescita confermata 8% → 2.500 + 16% = 2.900 €; ÷ 10.000 × 100 = 29%.
   const cg = cgOf(i, r, y)?.value;
-  const boosted = p.adj > 0 && Number.isFinite(p.egain) ? p.adj * (1 + p.egain) : null; // frazione del capitale
-  const ok = boosted != null && Number.isFinite(cg) && cg >= 0;
-  return { ...p, cg: Number.isFinite(cg) ? cg : null, boosted, value: ok ? boosted + cg : null };
+  const gc = gcOf(i).value;
+  if (!Number.isFinite(cg)) return null;
+  const ok = cg >= 0 && Number.isFinite(gc);
+  return { cg, gc: Number.isFinite(gc) ? gc : null, value: ok ? cg * (1 + 2 * gc) : null };
 }
-const rcTitle = ([, , period]) => `[Rendimento netto corretto per il rischio × (1 + rendimento netto atteso % a ${period}) + CAGR netto atteso a ${period}] ÷ capitale investito × 100; importi in euro sul capitale impostato. Esempio: corretto per il rischio 570 €, rendimento netto atteso 50%, CAGR netto atteso 2.511 € → 570 + 50% = 855 €; + 2.511 = 3.366 €; ÷ 10.000 × 100 = 33,7%. Il CAGR netto atteso è già ridotto del max drawdown storico. Non calcolato se il corretto per il rischio è nullo o negativo o il CAGR netto atteso è negativo. Calcolato solo per gli ETF. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+const rcTitle = ([, , period]) => `CAGR netto atteso a ${period}, in euro sul capitale impostato, aumentato di due volte la crescita confermata; il risultato diviso per il capitale investito, × 100. Esempio: CAGR netto atteso 2.500 €, crescita confermata 8% → 2 × 8% = 16%; 2.500 + 16% = 2.900 €; ÷ 10.000 × 100 = 29%. Con crescita confermata negativa il valore scende sotto il CAGR netto atteso. Il CAGR netto atteso è già ridotto del max drawdown storico. Non calcolato se il CAGR netto atteso è negativo o manca la crescita confermata. Calcolato per ETF e azioni. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 function rcCell(inst, col, extra = '') {
-  if (inst.type !== 'etf') return `<td class="num pv-col${extra} muted" title="Indicatore calcolato solo per gli ETF">–</td>`;
   const x = rcOf(inst, state.results[inst.symbol], col[1]);
-  if (!x) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca la previsione o la simulazione a ${col[2]} per questo strumento">–</td>`;
+  if (!x) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca il CAGR netto atteso a ${col[2]} per questo strumento">–</td>`;
   const amount = state.settings.mc.amount || 10000;
   const e = (z) => `${z > 0 ? '+' : z < 0 ? '−' : ''}${Math.round(Math.abs(z) * amount).toLocaleString('it-IT')} €`;
-  if (x.value == null) return `<td class="num pv-col${extra} muted" title="Non calcolato: a ${col[2]} il rendimento netto corretto per il rischio è ${e(x.adj)} e il CAGR netto atteso ${x.cg == null ? 'non disponibile' : e(x.cg)}; servono un corretto per il rischio positivo e un CAGR netto atteso non negativo">–</td>`;
+  if (x.value == null) return `<td class="num pv-col${extra} muted" title="Non calcolato: a ${col[2]} il CAGR netto atteso è ${e(x.cg)} e la crescita confermata ${x.gc == null ? 'non disponibile' : pct(x.gc, true, 1)}; servono un CAGR netto atteso non negativo e la crescita confermata">–</td>`;
   const cap = `${Math.round(amount).toLocaleString('it-IT')} €`;
-  return `<td class="num pv-col${extra}" title="${e(x.adj)} + ${pct(x.egain, false, 1)} (rendimento netto atteso a ${col[2]}) = ${e(x.boosted)}; + CAGR netto atteso ${e(x.cg)} = ${e(x.value)}; ÷ ${cap} × 100 = ${pct(x.value, false, 1)}"><b class="big">${pct(x.value, false, 1)}</b><span class="eur">${e(x.boosted)} + CAGR ${e(x.cg)} = ${e(x.value)}</span></td>`;
+  return `<td class="num pv-col${extra}" title="CAGR netto atteso a ${col[2]} ${e(x.cg)}; crescita confermata ${pct(x.gc, true, 1)} × 2 = ${pct(2 * x.gc, true, 1)}; ${e(x.cg)} ${x.gc < 0 ? '−' : '+'} ${pct(Math.abs(2 * x.gc), false, 1)} = ${e(x.value)}; ÷ ${cap} × 100 = ${pct(x.value, false, 1)}"><b class="big">${pct(x.value, false, 1)}</b><span class="eur">CAGR ${e(x.cg)} · cresc. ${pct(x.gc, true, 1)} × 2 → ${e(x.value)}</span></td>`;
 }
 function rcHeads() {
   return RC_COLS.map((col) => {
@@ -1286,7 +1283,7 @@ function rcHeads() {
     th.className = 'num pv-col' + (on ? ' sorted' : '');
     th.dataset.sort = col[0];
     th.title = rcTitle(col);
-    th.innerHTML = `<span class="l">(Corretto per il rischio + rendimento atteso % + CAGR netto atteso) ÷ capitale × 100 · ${col[2]}</span><span class="s">(Corr.+att.%+CAGR)/capitale ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    th.innerHTML = `<span class="l">(CAGR netto atteso + 2 × crescita confermata) ÷ capitale × 100 · ${col[2]}</span><span class="s">(CAGR+2×cresc.)/capitale ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
     return th;
   });
 }
@@ -2879,7 +2876,8 @@ function render() {
     if (shortMode()) {
       if (!evFront()) for (const th of evHeads()) { after.after(th); after = th; } // guadagno netto efficiente ÷ volatilità × 100 a 1, 2, 3 e 5 anni
       for (const th of poHeads()) { after.after(th); after = th; } // rendimento netto corretto per il rischio a 1, 2, 3 e 5 anni
-      if (etfIndOn()) for (const th of [...raHeads(), ...rcHeads()]) { after.after(th); after = th; } // i due indicatori solo per ETF
+      if (etfIndOn()) for (const th of raHeads()) { after.after(th); after = th; } // indicatore solo per ETF
+      for (const th of rcHeads()) { after.after(th); after = th; } // CAGR netto atteso + 2 × crescita confermata: ETF e azioni
       if (stockIndOn()) for (const th of rnHeads()) { after.after(th); after = th; } // indicatore solo per azioni
       const thMr = document.createElement('th');
       const onMr = state.view.sort.key === 'meanRev';
@@ -3031,7 +3029,8 @@ function render() {
         ${solidMode() ? (r.tScore == null ? '<td class="num trend-col muted" title="Crescita a 30 giorni non ancora disponibile per questo strumento">–</td>' : `<td class="num trend-col ${cls(r.tScore)}" title="Ultimi 30 giorni, per seduta: pendenza della curva del rendimento ${pct(r.tSl, true, 2)} · media ponderata degli incrementi (più peso alle sedute recenti) ${pct(r.tWm, true, 2)}"><b class="big">${pct(r.tScore, true, 2)}</b><span class="eur">pend. ${pct(r.tSl, true, 2)} · media ${pct(r.tWm, true, 2)}</span></td>`) : ''}
         ${shortMode() && !evFront() ? EV_COLS.map((col) => evCell(i, col)).join('') : ''}
         ${shortMode() ? PO_COLS.map((col) => poCell(r, col)).join('') : ''}
-        ${shortMode() && etfIndOn() ? RA_COLS.map((col) => raCell(i, col)).join('') + RC_COLS.map((col) => rcCell(i, col)).join('') : ''}
+        ${shortMode() && etfIndOn() ? RA_COLS.map((col) => raCell(i, col)).join('') : ''}
+        ${shortMode() ? RC_COLS.map((col) => rcCell(i, col)).join('') : ''}
         ${shortMode() && stockIndOn() ? RN_COLS.map((col) => rnCell(i, col)).join('') : ''}
         ${shortMode() ? (r.meanRev == null ? '<td class="num trend-col muted" title="Dato non disponibile (storico < 1 anno)">–</td>' : `<td class="num trend-col ${cls(r.meanRev)}" title="Momentum: prezzo medio 6m ${pct(r.meanRev, true, 2)} rispetto alla media annua diviso il prezzo attuale"><b class="big">${pct(r.meanRev, true, 2)}</b></td>`) : ''}
         ${shortMode() && !vmMode() ? gcCell(i, r) : ''}

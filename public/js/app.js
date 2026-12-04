@@ -1222,24 +1222,27 @@ function raOf(i, r, y) {
   if (i.type !== 'etf') return null; // solo ETF (richiesta dell'utente)
   const p = projOptParts(i, r, y);
   if (!p) return null;
-  // Formula dell'utente (4/12/2026): corretto per il rischio in euro aumentato del rendimento netto atteso % dello stesso
-  // periodo, diviso per il capitale investito, × 100; il risultato si riduce del max drawdown storico (× (1 − MDD)).
-  // Esempio: 570 € + 50% = 855 €; 855 ÷ 10.000 × 100 = 8,6%; con MDD 30%: 8,6% × (1 − 0,30) = 6,0%.
-  const base = p.adj > 0 && Number.isFinite(p.egain) ? p.adj * (1 + p.egain) : null; // frazione del capitale
+  // Formula dell'utente (4/12/2026): corretto per il rischio in euro aumentato di 2 × crescita confermata, diviso per il
+  // capitale investito, × 100; alla fine il risultato si riduce del max drawdown storico (× (1 − MDD)).
+  // Esempio: 570 € con crescita confermata 8% → 570 + 16% = 661 €; ÷ 10.000 × 100 = 6,6%; con MDD 30%: 6,6% × 0,70 = 4,6%.
+  const g = gcOf(i).value;
+  const gc = Number.isFinite(g) ? g : null;
+  const base = p.adj > 0 && gc != null ? p.adj * (1 + 2 * gc) : null; // frazione del capitale
   const mdd = Number.isFinite(r.sim?.histMdd) ? Math.min(1, Math.abs(r.sim.histMdd)) : null;
-  return { ...p, base, mdd, value: base != null && mdd != null ? base * (1 - mdd) : null };
+  return { ...p, gc, base, mdd, value: base != null && mdd != null ? base * (1 - mdd) : null };
 }
-const raTitle = ([, , period]) => `Rendimento netto corretto per il rischio a ${period}, in euro, aumentato della percentuale di rendimento netto atteso a ${period}; il risultato diviso per il capitale investito, × 100, e poi ridotto del max drawdown storico (× (1 − MDD)). Esempio: corretto per il rischio 570 €, rendimento netto atteso 50% → 570 + 50% = 855 €; 855 ÷ 10.000 × 100 = 8,6%; con max drawdown storico 30%: 8,6% × (1 − 0,30) = 6,0%. Sotto il valore: l’importo in euro, il valore prima del drawdown e il drawdown applicato. Non calcolato se il corretto per il rischio è nullo o negativo o se manca il max drawdown storico. Calcolato solo per gli ETF. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+const raTitle = ([, , period]) => `Rendimento netto corretto per il rischio a ${period}, in euro, aumentato di due volte la crescita confermata; il risultato diviso per il capitale investito, × 100, e alla fine ridotto del max drawdown storico (× (1 − MDD)). Esempio: corretto per il rischio 570 €, crescita confermata 8% → 2 × 8% = 16%; 570 + 16% = 661 €; 661 ÷ 10.000 × 100 = 6,6%; con max drawdown storico 30%: 6,6% × (1 − 0,30) = 4,6%. Sotto il valore: l’importo in euro, il valore prima del drawdown, la crescita confermata e il drawdown applicato. Non calcolato se il corretto per il rischio è nullo o negativo o se mancano la crescita confermata o il max drawdown storico. Calcolato solo per gli ETF. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 function raCell(inst, col, extra = '') {
   if (inst.type !== 'etf') return `<td class="num pv-col${extra} muted" title="Indicatore calcolato solo per gli ETF">–</td>`;
   const x = raOf(inst, state.results[inst.symbol], col[1]);
   if (!x) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca la previsione o la simulazione a ${col[2]} per questo strumento">–</td>`;
   const amount = state.settings.mc.amount || 10000;
   const e = (z) => `${z > 0 ? '+' : z < 0 ? '−' : ''}${Math.round(Math.abs(z) * amount).toLocaleString('it-IT')} €`;
-  if (x.base == null) return `<td class="num pv-col${extra} muted" title="Non calcolato: a ${col[2]} il rendimento netto corretto per il rischio è ${e(x.adj)} (${pct(x.adj, true, 1)}), nullo o negativo; aumentarlo del rendimento netto atteso (${pct(x.egain, true, 1)}) non avrebbe significato">–</td>`;
+  if (!(x.adj > 0)) return `<td class="num pv-col${extra} muted" title="Non calcolato: a ${col[2]} il rendimento netto corretto per il rischio è ${e(x.adj)} (${pct(x.adj, true, 1)}), nullo o negativo; aumentarlo della crescita confermata non avrebbe significato">–</td>`;
+  if (x.gc == null) return `<td class="num pv-col${extra} muted" title="Non calcolato: manca la crescita confermata di questo strumento">–</td>`;
   if (x.value == null) return `<td class="num pv-col${extra} muted" title="Non calcolato: manca il max drawdown storico di questo strumento">–</td>`;
   const cap = `${Math.round(amount).toLocaleString('it-IT')} €`;
-  return `<td class="num pv-col${extra}" title="Corretto per il rischio ${e(x.adj)} + ${pct(x.egain, false, 1)} (rendimento netto atteso a ${col[2]}) = ${e(x.base)}; ${e(x.base)} ÷ ${cap} × 100 = ${pct(x.base, false, 1)}; × (1 − max drawdown storico ${pct(x.mdd, false, 0)}) = ${pct(x.value, false, 1)}"><b class="big">${pct(x.value, false, 1)}</b><span class="eur">${e(x.base)} = ${pct(x.base, false, 1)} · MDD ${pct(x.mdd, false, 0)}</span></td>`;
+  return `<td class="num pv-col${extra}" title="Corretto per il rischio a ${col[2]} ${e(x.adj)}; crescita confermata ${pct(x.gc, true, 1)} × 2 = ${pct(2 * x.gc, true, 1)}; ${e(x.adj)} ${x.gc < 0 ? '−' : '+'} ${pct(Math.abs(2 * x.gc), false, 1)} = ${e(x.base)}; ÷ ${cap} × 100 = ${pct(x.base, false, 1)}; × (1 − max drawdown storico ${pct(x.mdd, false, 0)}) = ${pct(x.value, false, 1)}"><b class="big">${pct(x.value, false, 1)}</b><span class="eur">${e(x.base)} = ${pct(x.base, false, 1)} · cresc. ${pct(x.gc, true, 1)} × 2 · MDD ${pct(x.mdd, false, 0)}</span></td>`;
 }
 function raHeads() {
   return RA_COLS.map((col) => {
@@ -1248,7 +1251,7 @@ function raHeads() {
     th.className = 'num pv-col' + (on ? ' sorted' : '');
     th.dataset.sort = col[0];
     th.title = raTitle(col);
-    th.innerHTML = `<span class="l">(Corretto per il rischio + rendimento atteso %) ÷ capitale × 100, ridotto del max drawdown storico · ${col[2]}</span><span class="s">(Corr.+att.%)/capitale − MDD ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    th.innerHTML = `<span class="l">(Corretto per il rischio + 2 × crescita confermata) ÷ capitale × 100, ridotto del max drawdown storico · ${col[2]}</span><span class="s">(Corr.+2×cresc.)/capitale − MDD ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
     return th;
   });
 }

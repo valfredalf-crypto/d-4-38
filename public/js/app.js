@@ -1164,10 +1164,16 @@ function projOptParts(i, r, y) {
     egain = (wP * gp + wM * gm + wO * go) / (wP + wM + wO);
   }
   if (egain == null) return null;
+  const { vol, pen } = riskPenalty(r, y);
+  return { egain, adj: egain - pen, vol };
+}
+// Penalità di rischio a `y` anni, in frazione del capitale: volatilità (σ² × anni) più concentrazione (ETF con i primi 10
+// titoli oltre il 30% del fondo). La stessa del rendimento netto corretto per il rischio.
+function riskPenalty(r, y) {
   const vol = Number.isFinite(r.forward?.vol) ? r.forward.vol : 0.2;
   const top10 = Number.isFinite(r.forward?.top10) ? r.forward.top10 : null;
   const conc = top10 != null ? 0.5 * Math.max(0, top10 - 0.3) : 0;
-  return { egain, adj: egain - vol * vol * y - conc * (y / 5), vol };
+  return { vol, pen: vol * vol * y + conc * (y / 5) };
 }
 const projOptAt = (i, r, y) => projOptParts(i, r, y)?.adj ?? null;
 // Indicatore solo per le azioni: nelle sezioni che elencano solo ETF le colonne non compaiono
@@ -1589,15 +1595,27 @@ function cgHeads() {
     return th;
   });
 }
-// Guadagno finale (guadagno netto, algoritmo 019) a 1, 3 e 5 anni in tutte le sezioni (richiesta dell'utente il 4/12/2026):
-// capitale × (1 + CAGR atteso − TER)^anni − capitale, meno l'imposta sulla plusvalenza. A 5 anni coincide con la colonna
-// «Guadagno finale 5a» della classifica classica; è il valore di partenza del CAGR netto atteso, prima della riduzione per il MDD.
-const GF_COLS = [['gf365', 1, '1 anno', '1a'], ['gf1095', 3, '3 anni', '3a'], ['gf1825', 5, '5 anni', '5a']];
-const gfTitle = ([, , period]) => `Guadagno finale a ${period}, in euro sul capitale impostato e in percentuale: capitale × (1 + CAGR atteso − TER)^anni − capitale, meno l’imposta sulla plusvalenza. È il guadagno netto previsto senza riduzioni per il rischio; sotto il valore c’è il max drawdown storico (MDD), cioè la perdita massima dal picco nello storico: il CAGR netto atteso è questo stesso guadagno × (1 − MDD). Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+// Guadagno finale ridotto per il rischio, a 1, 2, 3 e 5 anni, in tutte le sezioni, per ETF e azioni (richieste dell'utente
+// il 4/12/2026). Guadagno finale = capitale × (1 + CAGR atteso − TER)^anni − capitale, meno l'imposta sulla plusvalenza (per
+// le azioni il TER è zero: è il guadagno finale dell'azione). Da questo si toglie la penalità di rischio (volatilità e
+// concentrazione, come nel rendimento netto corretto per il rischio) e il risultato si riduce del max drawdown storico.
+const GF_COLS = [['gf365', 1, '1 anno', '1a'], ['gf730', 2, '2 anni', '2a'], ['gf1095', 3, '3 anni', '3a'], ['gf1825', 5, '5 anni', '5a']];
+function gfOf(i, r, y) {
+  const x = cgOf(i, r, y);
+  if (!x || !Number.isFinite(x.net)) return null;
+  const { vol, pen } = riskPenalty(r, y);
+  const afterRisk = x.net - pen;
+  // il max drawdown riduce un guadagno; un risultato già negativo resta com'è (ridurlo lo farebbe sembrare migliore)
+  return { net: x.net, vol, pen, afterRisk, mdd: x.mdd, value: afterRisk > 0 ? mddAdjusted(afterRisk, r.sim?.histMdd) : afterRisk };
+}
+const gfTitle = ([, , period]) => `Guadagno finale a ${period} ridotto per il rischio, in euro sul capitale impostato e in percentuale. Guadagno finale = capitale × (1 + CAGR atteso − TER)^anni − capitale, meno l’imposta sulla plusvalenza (per le azioni il TER è zero). Si toglie la penalità di rischio (volatilità² × anni, più la concentrazione per gli ETF) e il risultato si riduce del max drawdown storico: × (1 − MDD). Esempio: guadagno finale +54,6%, penalità di rischio 8,0%, MDD 36% → (54,6 − 8,0) × (1 − 0,36) = +29,8%. Se dopo la penalità il risultato è zero o negativo resta com’è, senza la riduzione del drawdown. Sotto il valore: il guadagno finale di partenza, la penalità e il MDD. Per ETF e azioni. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 function gfCell(inst, col) {
-  const x = cgOf(inst, state.results[inst.symbol], col[1]);
-  if (!x || !Number.isFinite(x.net)) return `<td class="num pv-col muted" title="Non disponibile: manca la previsione per questo strumento">–</td>`;
-  return `<td class="num pv-col ${cls(x.net)}" title="Guadagno finale a ${col[2]}: guadagno netto previsto, dopo costi e imposta sulla plusvalenza. ${x.mdd != null ? `Max drawdown storico ${pct(x.mdd, false, 0)}: ridotto del drawdown diventa ${pct(x.value, true, 1)} (colonna «CAGR netto atteso»)` : 'Max drawdown storico non disponibile'}"><b class="big">${x.net > 0 ? '+' : ''}${Math.round(x.net * (state.settings.mc.amount || 10000)).toLocaleString('it-IT')} €</b><span class="eur">${pct(x.net, true, 1)}${x.mdd != null ? ` · MDD ${pct(x.mdd, false, 0)}` : ''}</span></td>`;
+  const x = gfOf(inst, state.results[inst.symbol], col[1]);
+  if (!x) return `<td class="num pv-col muted" title="Non disponibile: manca la previsione per questo strumento">–</td>`;
+  const amount = state.settings.mc.amount || 10000;
+  const e = (z) => `${z > 0 ? '+' : z < 0 ? '−' : ''}${Math.round(Math.abs(z) * amount).toLocaleString('it-IT')} €`;
+  const tip = `Guadagno finale a ${col[2]} ${e(x.net)} (${pct(x.net, true, 1)}) − penalità di rischio ${pct(x.pen, false, 1)} (volatilità ${pct(x.vol, false, 0)}) = ${pct(x.afterRisk, true, 1)}${!(x.afterRisk > 0) ? '; risultato non positivo: il max drawdown non si applica' : x.mdd != null ? `; × (1 − max drawdown storico ${pct(x.mdd, false, 0)}) = ${pct(x.value, true, 1)}` : '; max drawdown storico non disponibile: nessuna riduzione'}`;
+  return `<td class="num pv-col ${cls(x.value)}" title="${tip}"><b class="big">${e(x.value)}</b><span class="eur">${pct(x.value, true, 1)} · finale ${e(x.net)} − rischio ${pct(x.pen, false, 1)}${x.mdd != null ? ` · MDD ${pct(x.mdd, false, 0)}` : ''}</span></td>`;
 }
 function gfHeads() {
   return GF_COLS.map((col) => {
@@ -1606,7 +1624,7 @@ function gfHeads() {
     th.className = 'num pv-col' + (on ? ' sorted' : '');
     th.dataset.sort = col[0];
     th.title = gfTitle(col);
-    th.innerHTML = `<span class="l">Guadagno finale ${col[2]}</span><span class="s">Guad. finale ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    th.innerHTML = `<span class="l">Guadagno finale ridotto per il rischio ${col[2]}</span><span class="s">Guad. finale − rischio ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
     return th;
   });
 }
@@ -2689,7 +2707,7 @@ function rowValuesCalc(i) {
   Object.defineProperty(v, 'projOpt2555', { enumerable: false, configurable: true, get: () => projOptAt(i, r, 7) });
   for (const [k, y] of CG_COLS) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => cgOf(i, r, y)?.value ?? null });
   for (const [k, y] of [['rw1095', 3], ['rw1825', 5], ['rw2555', 7]]) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => growthWeighted(projOptAt(i, r, y), gcOf(i).value) });
-  for (const [k, y] of GF_COLS) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => cgOf(i, r, y)?.net ?? null });
+  for (const [k, y] of GF_COLS) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => gfOf(i, r, y)?.value ?? null });
   for (const [k, y] of RC_COLS) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => rcOf(i, r, y)?.value ?? null });
   for (const [k, y] of RN_COLS) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => rnOf(i, r, y)?.result ?? null });
   for (const [k, y] of RA_COLS) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => raOf(i, r, y)?.value ?? null });

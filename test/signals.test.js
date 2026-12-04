@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { sessionStart, nextSession, SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, signalView, LIVE, surging, steady, dropping, declining, overpriced, whyOf, dataOf, DATA_LABELS, ranked, liveBoard, evaluateLive, liveMessages } from '../lib/signals.js';
+import { sessionStart, nextSession, SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, signalView, LIVE, surging, steady, dropping, declining, overpriced, whyOf, dataOf, DATA_LABELS, ranked, liveBoard, evaluateLive, liveMessages, noteNotified, notifiedBoard, NOTIFIED } from '../lib/signals.js';
 import { generateVapidKeys, vapidHeader, encryptPayload, decryptPayload, sendPush } from '../lib/webpush.js';
 
 const good = (o = {}) => ({ symbol: 'AAA', isin: 'US0000000001', name: 'Alfa', type: 'stock', leveraged: false, price: 110, avg90: 100, hW: 0.02, hW2: 0.04, hM: 0.12, hM3: 0.3, hY: 0.4, trend: 0.003, expected: 0.09, net: 0.2, balanced: 0.1, probLoss: 0.38, vol: 0.25, vol1: 0.24, ...o });
@@ -216,8 +216,9 @@ test('con la verifica attiva un segnale vale solo con un prezzo di LS Exchange l
   assert.equal(dropping(down({ checked: now }), c), true);
   const b = liveBoard([up({ symbol: 'A', name: 'A' }), up({ symbol: 'B', name: 'B', checked: now })], 5, c);
   assert.deepEqual(b.surge.stock.map((v) => v.symbol), ['B']);
-  assert.match(b.surge.stock[0].why.at(-1), /Prezzo di LS Exchange verificato alle 11:00/);
-  assert.equal(b.surge.stock[0].data.at(-1), 'alle 11:00');
+  assert.match(b.surge.stock[0].why.at(-1), /Prezzo di LS Exchange verificato il \d\d\/\d\d alle 11:00/);
+  assert.match(b.surge.stock[0].data.at(-1), /^il \d\d\/\d\d alle 11:00$/);
+  assert.equal(b.surge.stock[0].checked, now);
   assert.match(whyOf(down({ checked: now }), 'fall', c).at(-1), /verificato/);
   assert.match(whyOf(up({ price: 140, checked: now }), 'pricey', c).at(-1), /verificato/);
 });
@@ -234,4 +235,33 @@ test('sedute di borsa: inizio di quella in corso o dell’ultima, e della prossi
   // un aggiornamento sullo stesso strumento sostituisce la notifica precedente: stessa etichetta in ogni gruppo
   const tags = liveMessages({ surge: [up()], fall: [down()] }, [down({ change: -0.1 })], now).map((m) => m.tag);
   assert.deepEqual(tags, ['strumento-AAA', 'strumento-AAA', 'strumento-AAA']);
+});
+
+test('strumenti notificati: restano nel quadro con lo stato di adesso e data e ora dell’ultima verifica', () => {
+  const c = { ...LIVE, since: now - 30 * 60e3 };
+  const a = up({ symbol: 'A', name: 'A', checked: now - 60e3 });
+  const b = down({ symbol: 'B', name: 'B', checked: now - 60e3 });
+  let log = noteNotified({}, [a, b], { surge: [a], fall: [b] }, [], now - 3600e3);
+  assert.deepEqual(Object.keys(log).sort(), ['A', 'B']);
+  assert.equal(log.A.checked, now - 60e3);
+  // un'ora dopo: A non sale più e non è stato riletto, B è ancora in calo; C è notificato adesso
+  const a2 = up({ symbol: 'A', name: 'A', day: 0, hW: -0.01 });
+  const c1 = up({ symbol: 'C', name: 'C', type: 'etf', checked: now });
+  log = noteNotified(log, [a2, b, c1], { steady: [c1] }, [a2], now);
+  assert.deepEqual(log.A.groups, ['surge', 'fall']);
+  const q = notifiedBoard([a2, { ...b, checked: now }, c1], log, c);
+  assert.deepEqual([q.stock.map((v) => v.symbol), q.etf.map((v) => v.symbol), q.count], [['A', 'B'], ['C'], { stock: 2, etf: 1 }]);
+  const [qa, qb] = q.stock;
+  assert.equal(qa.now, null);
+  assert.match(qa.status, /in attesa di una nuova verifica/);
+  assert.equal(qa.checked, now - 60e3); // resta l'ultima verifica nota, con la data
+  assert.match(qa.data.at(-1), /^il \d\d\/\d\d alle 10:59$/);
+  assert.match(qa.why.at(-1), /Notificato il \d\d\/\d\d alle 11:00/);
+  assert.equal(qb.now, 'fall');
+  assert.equal(qb.side, 'sell');
+  assert.match(qb.status, /da vendere/);
+  assert.equal(qb.notifiedAt, now - 3600e3);
+  // dopo tre giorni senza altre notifiche esce dal registro
+  assert.deepEqual(Object.keys(noteNotified(log, [], {}, [], now + NOTIFIED.days * 86400e3 - 1800e3)).sort(), ['A', 'C']);
+  assert.deepEqual(Object.keys(noteNotified(log, [], {}, [], now + NOTIFIED.days * 86400e3 + 1)), []);
 });

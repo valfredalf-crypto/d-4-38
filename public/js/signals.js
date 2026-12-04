@@ -204,7 +204,9 @@ export function ranked(views, key, c = LIVE) {
 }
 
 const clock = (ms) => new Date(ms).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Rome' });
-const verified = (v) => (v.checked ? [`✔ Prezzo di LS Exchange verificato alle ${clock(v.checked)}`] : []);
+/** Data e ora di una verifica, ora italiana: «il 04/12 alle 23:10». */
+export const stampOf = (ms) => `il ${new Date(ms).toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', timeZone: 'Europe/Rome' })} alle ${clock(ms)}`;
+const verified = (v) => (v.checked ? [`✔ Prezzo di LS Exchange verificato ${stampOf(v.checked)}`] : []);
 const target = (v) => (fin(v.tgtUp) ? [`${v.tgtUp >= 0 ? '🎯' : '⚠'} Obiettivo degli analisti ${pc(v.tgtUp, 0)} rispetto al prezzo attuale`] : []);
 /** Perché lo strumento è nel gruppo: frasi complete, con i numeri e le soglie. */
 export function whyOf(v, key, c = LIVE) {
@@ -251,7 +253,7 @@ export function dataOf(v) {
     fin(v.expected) ? `${pc(v.expected)} l'anno` : 'n.d.',
     pc(v.net),
     fin(v.probLoss) ? `${Math.round((1 - v.probLoss) * 100)}%` : 'n.d.',
-    v.checked ? `alle ${clock(v.checked)}` : 'n.d.',
+    v.checked ? stampOf(v.checked) : 'n.d.',
   ];
 }
 
@@ -271,8 +273,56 @@ export function liveBoard(views, n = LIVE.board, c = LIVE) {
   const out = {};
   for (const [key, g] of Object.entries(GROUPS)) {
     const r = ranked(views, key, c);
-    const slim = (v) => ({ symbol: v.symbol, isin: v.isin, name: v.name, price: v.price, day: v.day, hW: v.hW, hW2: v.hW2, hM: v.hM, hM3: v.hM3, net: v.net, expected: v.expected, stretch: stretch(v), tgtUp: v.tgtUp, why: whyOf(v, key, c), data: dataOf(v) });
+    const slim = (v) => ({ symbol: v.symbol, isin: v.isin, name: v.name, checked: v.checked ?? null, price: v.price, day: v.day, hW: v.hW, hW2: v.hW2, hM: v.hM, hM3: v.hM3, net: v.net, expected: v.expected, stretch: stretch(v), tgtUp: v.tgtUp, why: whyOf(v, key, c), data: dataOf(v) });
     out[key] = { stock: r.stock.slice(0, g.side === 'buy' ? n : Math.min(n, c.boardSell)).map(slim), etf: r.etf.slice(0, n).map(slim), count: { stock: r.stock.length, etf: r.etf.length } };
+  }
+  return out;
+}
+
+/** Strumenti notificati che restano nel registro: 3 giorni (un fine settimana intero), al massimo 150 per tipo nel quadro. */
+export const NOTIFIED = { days: 3, board: 150 };
+/**
+ * Registro degli strumenti interessati dalle notifiche live: { simbolo: { at, last, groups: [gruppi], checked, type } }.
+ * Aggiunge quelli appena notificati (`news` per gruppo, `sells` = vendite di strumenti segnalati), aggiorna l'ultima verifica
+ * del prezzo su LS Exchange con quella dei valori attuali e toglie quelli notificati più di NOTIFIED.days giorni fa.
+ */
+export function noteNotified(log = {}, views = [], news = {}, sells = [], now = Date.now()) {
+  const out = {};
+  for (const [sym, e] of Object.entries(log)) if (now - e.last < NOTIFIED.days * 86400e3) out[sym] = { ...e };
+  const add = (v, key) => {
+    const e = (out[v.symbol] ||= { at: now, last: now, groups: [], type: v.type, checked: null });
+    e.last = now;
+    if (!e.groups.includes(key)) e.groups.push(key);
+  };
+  for (const [key, list] of Object.entries(news)) for (const v of list) add(v, key);
+  for (const v of sells) add(v, 'fall');
+  for (const v of views) if (out[v.symbol] && v.checked > (out[v.symbol].checked || 0)) out[v.symbol].checked = v.checked;
+  return out;
+}
+/**
+ * Quadro degli strumenti notificati, con i valori di adesso: per tipo, dal più recente. Ogni voce ha i dati del quadro
+ * «Suggerimenti live» e in più: `now` = gruppo in cui si trova adesso (null se nessuno), `status` = stato di adesso già scritto,
+ * `notifiedAt`, `notified` = per che cosa è stato notificato, `checked` = ultima verifica del prezzo su LS Exchange (anche se
+ * più vecchia del limite: in quel caso lo stato dice che la verifica è in attesa e lo strumento non ha un segnale).
+ */
+export function notifiedBoard(views, log = {}, c = LIVE, n = NOTIFIED.board) {
+  const out = { stock: [], etf: [], count: { stock: 0, etf: 0 } };
+  const by = new Map(views.map((v) => [v.symbol, v]));
+  for (const [sym, e] of Object.entries(log).sort((a, b) => b[1].last - a[1].last || (a[0] < b[0] ? -1 : 1))) {
+    const v = by.get(sym);
+    if (!v || !out[v.type]) continue;
+    out.count[v.type]++;
+    if (out[v.type].length >= n) continue;
+    const key = Object.keys(GROUPS).find((k) => GROUPS[k].match(v, c)) || null;
+    const checked = v.checked ?? e.checked ?? null;
+    const fresh = !c.since || v.checked >= c.since;
+    const status = key ? `${GROUPS[key].icon} ${GROUPS[key].label}` : fresh ? '⚪ nessun segnale ora' : '⏳ in attesa di una nuova verifica del prezzo';
+    const why = key ? whyOf(v, key, c) : [fresh ? `⚪ Nessun segnale ora: oggi ${pc(v.day)}, ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese` : `⏳ Prezzo di LS Exchange non letto negli ultimi ${c.verifyMin} minuti: nessun segnale finché non è verificato di nuovo${checked ? ` (ultima verifica ${stampOf(checked)})` : ''}`];
+    out[v.type].push({
+      symbol: v.symbol, isin: v.isin, name: v.name, checked, price: v.price, day: v.day, hW: v.hW, hW2: v.hW2, hM: v.hM, hM3: v.hM3, net: v.net, expected: v.expected, stretch: stretch(v), tgtUp: v.tgtUp,
+      now: key, side: key ? GROUPS[key].cls : null, status, notifiedAt: e.last, notified: e.groups.map((k) => `${GROUPS[k]?.icon || ''} ${GROUPS[k]?.title || k}`.trim()),
+      why: [...why, `🔔 Notificato ${stampOf(e.last)}`], data: dataOf({ ...v, checked }),
+    });
   }
   return out;
 }

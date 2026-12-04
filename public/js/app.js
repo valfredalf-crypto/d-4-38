@@ -568,10 +568,12 @@ function filtered() {
   const { q, onlyComputed, allEtf, distFilter } = state.view;
   const vm = vmMode();
   const day = dayMode();
+  const live = liveMode();
+  const liveSet = live ? lvData() : null;
   const etfSel = etfTopMode();
   const stockSel = stockTopMode();
   const valid = validMode();
-  const type = vm || day || etfSel || stockSel || valid ? 'all' : state.view.type; // le sezioni del vademecum e del rendimento di oggi scelgono da sole azioni o ETF
+  const type = vm || day || live || etfSel || stockSel || valid ? 'all' : state.view.type; // le sezioni del vademecum e del rendimento di oggi scelgono da sole azioni o ETF
   const needle = q.trim().toLowerCase();
   const code = needle.replace(/[\s-]/g, ''); // ISIN o ticker anche scritti con spazi/trattini
   const active = activeFilters(state.view.filters);
@@ -588,6 +590,7 @@ function filtered() {
     if (stockSel && (i.type !== 'stock' || (!needle && !stockTopIncluded(i)))) return false;
     if (etfSel && (i.type !== 'etf' || i.leveraged || (!needle && !etfTopIncluded(i)))) return false;
     if (day && (i.type !== day || i.leveraged || (!needle && !Number.isFinite(todayOf(i))))) return false;
+    if (live && (i.type !== live || !liveSet.has(i.symbol))) return false;
     if (valid && (i.type !== valid || (!needle && !validOf(i)?.pass))) return false; // cercando per nome si vede anche chi è fuori, con il motivo
     // breve orizzonte: azioni ed ETF a leva; le altre sezioni del vademecum: azioni oppure ETF, senza leva
     if (vm && ((vm.side === 'short' ? !(i.type === 'stock' || (i.type === 'etf' && i.leveraged)) : i.type !== vm.type || i.leveraged) || (!needle && !vmIncluded(i, vm.side)))) return false;
@@ -919,7 +922,7 @@ const HIST_COLS = [
 const HIST_KEYS = HIST_COLS.map(([k]) => k);
 const simYears = () => state.settings.mc.years || 5;
 const simCount = () => eur0(state.settings.mc.sims || 2000).slice(0, -2);
-const npViewSort = (key) => key === 'vmScore' || key === 'vdScore' || /^vd[BM]\d+$/.test(key) || /^np\d+$/.test(key) || HIST_KEYS.includes(key) || key === 'tScore' || key === SIM_KEY || key === SIM_P_KEY || /^pG\d+$/.test(key) || P90_KEYS.includes(key) || AN_KEYS.includes(key) || PX_KEYS.includes(key) || RANGE_KEYS.includes(key) || key === 'expected' || key === 'mgScore' || RISK_KEYS.includes(key) || QUALITY_KEYS.includes(key) || PD_KEYS.includes(key) || SIM_ADJ_KEYS.includes(key) || BAL_PERIODS.some(([d]) => balKey(d) === key) || SIM_MID.some(([d]) => simMidKey(d) === key);
+const npViewSort = (key) => /^lv(Score|Day|Price)$/.test(key) || key === 'vmScore' || key === 'vdScore' || /^vd[BM]\d+$/.test(key) || /^np\d+$/.test(key) || HIST_KEYS.includes(key) || key === 'tScore' || key === SIM_KEY || key === SIM_P_KEY || /^pG\d+$/.test(key) || P90_KEYS.includes(key) || AN_KEYS.includes(key) || PX_KEYS.includes(key) || RANGE_KEYS.includes(key) || key === 'expected' || key === 'mgScore' || RISK_KEYS.includes(key) || QUALITY_KEYS.includes(key) || PD_KEYS.includes(key) || SIM_ADJ_KEYS.includes(key) || BAL_PERIODS.some(([d]) => balKey(d) === key) || SIM_MID.some(([d]) => simMidKey(d) === key);
 const npSortKey = () => (/^np\d+$/.test(state.view.sort.key) ? state.view.sort.key : 'np' + state.view.np);
 // Titoli a centesimi (prezzo sotto 0,50 €): spread e liquidità rendono inaffidabile ogni previsione, quindi nessun netto più probabile
 const PENNY_MIN_EUR = 0.5;
@@ -1181,7 +1184,7 @@ function riskPenalty(r, y) {
 const projOptAt = (i, r, y) => projOptParts(i, r, y)?.adj ?? null;
 // Indicatore solo per le azioni: nelle sezioni che elencano solo ETF le colonne non compaiono
 const stockIndOn = () => {
-  if (etfTopMode() || validMode() === 'etf' || dayMode() === 'etf') return false;
+  if (etfTopMode() || validMode() === 'etf' || dayMode() === 'etf' || liveMode() === 'etf') return false;
   const vm = vmMode();
   return !(vm && vm.side !== 'short' && vm.type === 'etf');
 };
@@ -1978,6 +1981,66 @@ function vmCells(r) {
 // Senza prodotti a leva o short, che hanno la loro scheda. Restituisce il tipo di strumento della sezione aperta, o null.
 const DAY_SECTIONS = { dayStock: 'stock', dayEtf: 'etf' };
 const dayMode = () => DAY_SECTIONS[state.view.funnel] || null;
+// Sezioni «Azioni in crescita live» ed «ETF in crescita live» (chieste dall'utente il 4/12/2026): gli strumenti da comprare dei
+// segnali live, cioè gli stessi di «Suggerimenti live» (prezzo di LS Exchange verificato, prezzo conveniente), pubblicati dal PC.
+// Ordine: punteggio che unisce rialzo di oggi, convenienza del prezzo e netto più probabile a 1 mese, 3 mesi, 1 anno e 3 anni.
+const LIVE_SECTIONS = { liveStock: 'stock', liveEtf: 'etf' };
+const liveMode = () => LIVE_SECTIONS[state.view.funnel] || null;
+const LV_PERIODS = [30, 90, 365, 1095];
+const LV_KEYS = ['lvScore', 'lvDay', 'lvPrice'];
+// Colonne dei periodi: nelle sezioni live prima i quattro del punteggio (1 mese, 3 mesi, 1 anno, 3 anni), poi gli altri
+const npCols = () => (liveMode() ? [...NP_PERIODS.filter(([d]) => LV_PERIODS.includes(d)), ...NP_PERIODS.filter(([d]) => !LV_PERIODS.includes(d))] : NP_PERIODS);
+let lvMemo = { key: null, map: new Map() };
+function lvData() {
+  const b = state.sigBoard;
+  const key = `${b?.checkedAt}|${state.liveVersion}|${state.dataVersion}|${state.instruments.length}|${npCfgKey()}`;
+  if (lvMemo.key === key) return lvMemo.map;
+  const map = new Map();
+  const inst = new Map(state.instruments.map((i) => [i.symbol, i]));
+  for (const type of b?.lists ? ['stock', 'etf'] : []) {
+    // forte rialzo di oggi e rialzo stabile insieme: ogni strumento una volta, con tutti i suoi motivi
+    const items = new Map();
+    for (const k of ['surge', 'steady']) {
+      for (const v of b.lists[k]?.[type] || []) {
+        if (inst.has(v.symbol)) items.set(v.symbol, { ...v, why: [...new Set([...(items.get(v.symbol)?.why || []), ...v.why])] });
+      }
+    }
+    const rows = [...items.values()].map((v) => ({ v, pts: 0, x: [v.day, Number.isFinite(v.stretch) ? -v.stretch : null, ...LV_PERIODS.map((d) => npCached(inst.get(v.symbol), d)?.median ?? null)] }));
+    // punteggio: media delle posizioni nei sei criteri (100 = primo in tutti; un dato mancante vale zero)
+    for (let c = 0; c < 6; c++) {
+      const order = rows.filter((r) => Number.isFinite(r.x[c])).sort((p, q) => q.x[c] - p.x[c]);
+      order.forEach((r, k) => { r.pts += rows.length > 1 ? 1 - k / (rows.length - 1) : 1; });
+    }
+    for (const r of rows) map.set(r.v.symbol, { ...r.v, score: (r.pts / 6) * 100 });
+  }
+  lvMemo = { key, map };
+  return map;
+}
+function lvHeads() {
+  const defs = [
+    ['lvScore', 'Punteggio crescita live', 'Punteggio', 'Punteggio da 0 a 100: media delle posizioni dello strumento, tra quelli della sezione, in sei criteri: rialzo di oggi, convenienza del prezzo (distanza dalla media a 90 giorni: più basso è meglio), netto più probabile a 30 giorni, 90 giorni, 1 anno e 3 anni. 100 = primo in tutti. Tocca per ordinare; tocca le altre intestazioni per ordinare per un solo criterio.'],
+    ['lvDay', 'Rialzo di oggi (LS Exchange)', 'Oggi LS', 'Variazione di oggi sul prezzo di LS Exchange, la borsa di Trade Republic, verificato dal PC negli ultimi 30 minuti. Tocca per ordinare dal rialzo più alto.'],
+    ['lvPrice', 'Prezzo rispetto alla media a 90 giorni', 'Prezzo/media', 'Convenienza del prezzo: distanza del prezzo attuale dalla media degli ultimi 90 giorni (limite per comprare: +20%). Tocca per ordinare dal prezzo più conveniente.'],
+  ];
+  return defs.map(([key, long, short, tip]) => {
+    const th = document.createElement('th');
+    const on = state.view.sort.key === key;
+    th.className = 'num trend-col' + (on ? ' sorted' : '');
+    th.dataset.sort = key;
+    th.title = tip;
+    th.innerHTML = `<span class="l">${long}</span><span class="s">${short}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    return th;
+  });
+}
+function lvCells(r) {
+  const x = r.lv;
+  if (!x) return '<td class="num trend-col muted">–</td>'.repeat(3);
+  const kind = x.why.some((w) => w.startsWith('🚀')) ? '🚀 forte rialzo oggi' : '📈 rialzo stabile';
+  const at = x.data?.at(-1);
+  return `<td class="num trend-col" title="${esc(x.why.join(' · '))}"><b class="big">${Math.round(x.score)}</b><span class="eur">su 100 · ${kind}</span></td>`
+    + `<td class="num trend-col ${cls(x.day)}"><b class="big">${pct(x.day, true, 2)}</b><span class="eur">${at && at !== 'n.d.' ? `verificato ${esc(at)}` : 'prezzo di LS Exchange'}</span></td>`
+    + `<td class="num trend-col"><b class="big">${pct(x.stretch, true, 0)}</b><span class="eur">sulla media a 90 gg</span></td>`;
+}
 const todayOf = (i) => histValues(i, state.quotes[i.symbol]).hD;
 function dayHead() {
   const th = document.createElement('th');
@@ -2059,7 +2122,7 @@ function vdCells(inst) {
 // Diagnostica: esito dei controlli per tutte le azioni e gli ETF
 window.trmcValid = () => state.instruments.filter((i) => i.type === 'stock' || i.type === 'etf').map((i) => { const x = validOf(i); return x ? { symbol: i.symbol, isin: i.isin, name: i.name, type: i.type, pass: x.pass, score: x.score, failed: x.failed.map((c) => c.key), ...x.v } : null; }).filter(Boolean);
 const evFront = () => state.view.funnel === 'short'; // in «Netto più probabile» il rapporto guadagno efficiente ÷ volatilità sta subito dopo il nome
-const shortMode = () => !!validMode() || state.view.funnel === 'stockTop' || state.view.funnel === 'etfTop' || !!dayMode() || !!vmMode() || state.view.funnel === 'short' || state.view.funnel === 'solid' || state.view.funnel === 'analyst' || state.view.funnel === 'watch' || state.view.funnel === 'quality';
+const shortMode = () => !!validMode() || state.view.funnel === 'stockTop' || state.view.funnel === 'etfTop' || !!dayMode() || !!liveMode() || !!vmMode() || state.view.funnel === 'short' || state.view.funnel === 'solid' || state.view.funnel === 'analyst' || state.view.funnel === 'watch' || state.view.funnel === 'quality';
 // Sezione «Qualità»: stesse colonne di «Netto più probabile», con davanti punteggio, qualità della crescita, asimmetria del
 // rischio e rendimento atteso a 1, 3 e 5 anni; entra solo chi supera i tre controlli in tutti i periodi (quality.js).
 const qualityMode = () => state.view.funnel === 'quality';
@@ -2806,6 +2869,11 @@ function rowValuesCalc(i) {
     Object.defineProperty(v, 'pdx' + d, { enumerable: false, configurable: true, get: () => probDiff(i, d, sim) });
     Object.defineProperty(v, pdKey(d), { enumerable: false, configurable: true, get: () => probDiff(i, d, sim)?.diff ?? null });
   }
+  // sezioni «in crescita live»: dati del segnale, punteggio, rialzo di oggi, convenienza del prezzo (più alto = più conveniente)
+  Object.defineProperty(v, 'lv', { enumerable: false, configurable: true, get: () => (liveMode() ? lvData().get(i.symbol) ?? null : null) });
+  Object.defineProperty(v, 'lvScore', { enumerable: false, configurable: true, get: () => v.lv?.score ?? null });
+  Object.defineProperty(v, 'lvDay', { enumerable: false, configurable: true, get: () => v.lv?.day ?? null });
+  Object.defineProperty(v, 'lvPrice', { enumerable: false, configurable: true, get: () => (Number.isFinite(v.lv?.stretch) ? -v.lv.stretch : null) });
   // sezioni del vademecum: aderenza (acquisto) o segnali (vendita) secondo la sezione aperta
   Object.defineProperty(v, 'vm', { enumerable: false, configurable: true, get: () => { const m = vmMode(); return m ? vmCached(i)?.[m.side] ?? null : null; } });
   // nelle sezioni «da comprare» chi supera i controlli di ingresso sta davanti a chi completa l'elenco (crescita moderata)
@@ -2887,6 +2955,7 @@ function render() {
     const nameTh = $('#table thead th[data-sort="name"]');
     let after = nameTh;
     if (dayMode()) { const th = dayHead(); after.after(th); after = th; }
+    if (liveMode()) for (const th of lvHeads()) { after.after(th); after = th; }
     if (validMode()) for (const th of vdHeads()) { after.after(th); after = th; }
     if (etfTopMode()) for (const th of [...etHeads(0, ET_FIRST), etScoreHead(), ...etHeads(ET_FIRST)]) { after.after(th); after = th; }
     if (stockTopMode()) for (const th of [stScoreHead(), ...stHeads()]) { after.after(th); after = th; }
@@ -2894,8 +2963,8 @@ function render() {
     if (analystMode()) for (const th of anHeads()) { after.after(th); after = th; }
     if (qualityMode()) for (const th of qHeads()) { after.after(th); after = th; }
     if (vmMode()) for (const th of vmHeads()) { after.after(th); after = th; }
-    if (!evFront()) for (const th of [...cgHeads(), ...gfHeads()]) { after.after(th); after = th; } // CAGR netto atteso a 1, 3, 5 e 7 anni
-    for (const [d, l] of NP_PERIODS) {
+    if (!evFront() && !liveMode()) for (const th of [...cgHeads(), ...gfHeads()]) { after.after(th); after = th; } // CAGR netto atteso a 1, 3, 5 e 7 anni
+    for (const [d, l] of npCols()) {
       const th = document.createElement('th');
       th.className = 'num np-col' + (state.view.sort.key === 'np' + d ? ' sorted' : '');
       th.dataset.sort = 'np' + d;
@@ -2904,6 +2973,7 @@ function render() {
       after.after(th);
       after = th;
     }
+    if (liveMode()) for (const th of [...cgHeads(), ...gfHeads()]) { after.after(th); after = th; } // nelle sezioni live dopo i periodi
     // prezzo attuale, prezzo più probabile al periodo scelto e differenza
     for (const th of pxHeads()) { after.after(th); after = th; }
     for (const th of rangeHeads()) { after.after(th); after = th; }
@@ -2989,7 +3059,7 @@ function render() {
   if (vmWrap) vmWrap.hidden = !vmMode();
   const sn = $('#solid-note');
   if (sn) {
-    sn.hidden = !solidMode() && !analystMode() && !watchMode() && !qualityMode() && !vmMode() && !dayMode() && !etfTopMode() && !stockTopMode() && !validMode() && state.view.funnel !== 'short';
+    sn.hidden = !solidMode() && !analystMode() && !watchMode() && !qualityMode() && !vmMode() && !dayMode() && !liveMode() && !etfTopMode() && !stockTopMode() && !validMode() && state.view.funnel !== 'short';
     if (vmMode()) {
       const m = vmMode();
       const n = all.length.toLocaleString('it-IT');
@@ -3026,6 +3096,11 @@ function render() {
       const etf = validMode() === 'etf';
       const when = dataWhen() ? ` · dati aggiornati al ${dataWhen()}, la sezione si ricalcola a ogni aggiornamento` : '';
       sn.innerHTML = `<b>${etf ? 'ETF verificati' : 'Azioni verificate'}: ${all.length.toLocaleString('it-IT')} ${etf ? 'ETF' : 'azioni'}</b> che superano tutti i controlli sui dati, in ordine di ${etf ? '<b>guadagno più probabile</b> a 1, 3 e 5 anni sommati (esito mediano della simulazione): per gli ETF è l’indicatore che sul passato ha ordinato meglio i risultati reali (correlazione 0,43 a 1 anno, 0,59 a 3, 0,49 a 5), mentre il guadagno prudente a 1 anno ha ordinato al contrario; il prudente resta sotto ogni valore' : '<b>guadagno prudente</b> a 1, 3 e 5 anni sommati (guadagno atteso credibile meno 2,25 volte la perdita attesa): per le azioni ordina come il più probabile (correlazione con i risultati reali 0,14 a 1 anno, 0,19 a 3, 0,20 a 5: debole) e in più pesa il rischio'} · controlli: almeno ${VALID.years} anni di storico reale · tendenza passata di almeno il ${Math.round(VALID.trend * 100)}% · volatilità del modello tra il ${Math.round(VALID.volRatio[0] * 100)}% e il ${Math.round(VALID.volRatio[1] * 100)}% di quella realizzata · storico senza salti anomali (volatilità a 3 anni coerente con quella a 1 anno, perdita massima non oltre ${String(VALID.mddVol).replace('.', ',')} volte la volatilità) · niente ${etf ? 'prodotti a leva' : 'titoli a centesimi'} · cercando per nome o ISIN compare anche chi è fuori, con il motivo nella colonna «Verifica»${when} · <b>stime con ampio margine di errore; i numeri aggiornati del confronto con il passato sono nel pulsante «Verifica». Non una raccomandazione di investimento</b>`;
+    }
+    if (liveMode()) {
+      const etf = liveMode() === 'etf';
+      const at = state.sigBoard?.checkedAt;
+      sn.innerHTML = `<b>${etf ? 'ETF' : 'Azioni'} in crescita live: ${all.length.toLocaleString('it-IT')} ${etf ? 'ETF' : 'azioni'}</b> · sono gli strumenti da comprare dei segnali live, gli stessi di «Suggerimenti live»: in forte rialzo oggi o in rialzo stabile e continuo, con prezzo di LS Exchange verificato negli ultimi 30 minuti e prezzo conveniente${at ? ` · ultimo controllo alle ${hm(at)}` : ' · segnali live non ancora caricati'} · <b>ordine per punteggio</b>: media delle posizioni in sei criteri, cioè rialzo di oggi, convenienza del prezzo (distanza dalla media a 90 giorni) e netto più probabile a 30 giorni, 90 giorni, 1 anno e 3 anni · tocca un’intestazione per ordinare per un solo criterio (rialzo di oggi, prezzo, 30 gg, 90 gg, 1 anno, 3 anni) · la sezione si aggiorna con i segnali live · stime del modello, non una garanzia`;
     }
     if (dayMode()) {
       const etf = dayMode() === 'etf';
@@ -3072,6 +3147,7 @@ function render() {
           return fc.pass ? `<span class="growth-tag" title="Imbuto superato: indice globale puro, accumulazione, ${esc(fc.reason)}">✅ imbuto</span> · ` : '';
         })()}${esc(i.symbol)}${i.isin ? ' · ' + esc(i.isin) : ''}</span>${shortMode() ? mInd(r) : ''}</td>
         ${dayMode() ? dayCell(r) : ''}
+        ${liveMode() ? lvCells(r) : ''}
         ${validMode() ? vdCells(i) : ''}
         ${etfTopMode() ? etCells(i, 0, ET_FIRST) + etScoreCell(i) + etCells(i, ET_FIRST) : ''}
         ${stockTopMode() ? stScoreCell(i) + stCells(i) : ''}
@@ -3079,8 +3155,9 @@ function render() {
         ${analystMode() ? anCells(r) : ''}
         ${qualityMode() ? qCells(r) : ''}
         ${vmMode() ? vmCells(r) + gcCell(i, r) + vmEffCells(r) : ''}
-        ${shortMode() && !evFront() ? CG_COLS.map((col) => cgCell(i, col)).join('') + GF_COLS.map((col) => gfCell(i, col)).join('') : ''}
-        ${shortMode() ? NP_PERIODS.map(([d, l]) => { const x = r.npShow?.(d); if (!x) return '<td class="num muted">–</td>'; const tip = `${x.penny ? 'Titolo a centesimi (prezzo sotto 0,50 €): previsione poco affidabile, fuori dalla classifica. ' : ''}${l}: più probabile ${Math.round(x.medianEur)} € · atteso (media) ${Math.round(x.meanEur)} € · probabilità di guadagno ${x.p != null ? Math.round(x.p * 100) + '%' : 'n.d.'} · previsione ${pct(x.rate, true, 1)}/anno${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''}`; return `<td class="num ${cls(x.median)}" title="${tip}"><b class="big">${x.medianEur > 0 ? '+' : ''}${Math.round(x.medianEur).toLocaleString('it-IT')} €</b><span class="eur">${pct(x.median, true, 1)}${x.p != null ? ` · P ${pct(x.p, false, 0)}` : ''}</span></td>`; }).join('') : ''}
+        ${shortMode() && !evFront() && !liveMode() ? CG_COLS.map((col) => cgCell(i, col)).join('') + GF_COLS.map((col) => gfCell(i, col)).join('') : ''}
+        ${shortMode() ? npCols().map(([d, l]) => { const x = r.npShow?.(d); if (!x) return '<td class="num muted">–</td>'; const tip = `${x.penny ? 'Titolo a centesimi (prezzo sotto 0,50 €): previsione poco affidabile, fuori dalla classifica. ' : ''}${l}: più probabile ${Math.round(x.medianEur)} € · atteso (media) ${Math.round(x.meanEur)} € · probabilità di guadagno ${x.p != null ? Math.round(x.p * 100) + '%' : 'n.d.'} · previsione ${pct(x.rate, true, 1)}/anno${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''}`; return `<td class="num ${cls(x.median)}" title="${tip}"><b class="big">${x.medianEur > 0 ? '+' : ''}${Math.round(x.medianEur).toLocaleString('it-IT')} €</b><span class="eur">${pct(x.median, true, 1)}${x.p != null ? ` · P ${pct(x.p, false, 0)}` : ''}</span></td>`; }).join('') : ''}
+        ${liveMode() ? CG_COLS.map((col) => cgCell(i, col)).join('') + GF_COLS.map((col) => gfCell(i, col)).join('') : ''}
         ${shortMode() ? pxCells(r) : ''}
         ${shortMode() ? rangeCells(r) : ''}
         ${shortMode() ? mgCell(r) : ''}
@@ -5825,6 +5902,7 @@ function bind() {
     else if (etfTopMode()) state.view.sort = { key: 'etScore', dir: -1 };
     else if (stockTopMode()) state.view.sort = { key: 'stScore', dir: -1 };
     else if (dayMode()) state.view.sort = { key: 'hD', dir: -1 };
+    else if (liveMode()) state.view.sort = { key: 'lvScore', dir: -1 };
     else if (vmMode()) state.view.sort = { key: 'vmScore', dir: -1 };
     else if (analystMode()) state.view.sort = { key: 'anUp', dir: -1 };
     else if (solidMode()) state.view.sort = { key: 'tScore', dir: -1 };
@@ -5834,7 +5912,7 @@ function bind() {
       state.view.funnel = e.target.value;
       state.view.limit = PAGE;
       if (shortMode()) {
-        state.view.sort = validMode() ? { key: 'vdScore', dir: -1 } : stockTopMode() ? { key: 'stScore', dir: -1 } : etfTopMode() ? { key: 'etScore', dir: -1 } : dayMode() ? { key: 'hD', dir: -1 } : vmMode() ? { key: 'vmScore', dir: -1 } : analystMode() ? { key: 'anUp', dir: -1 } : solidMode() ? { key: 'tScore', dir: -1 } : qualityMode() ? { key: 'qScore', dir: -1 } : { key: 'np' + state.view.np, dir: -1 };
+        state.view.sort = validMode() ? { key: 'vdScore', dir: -1 } : stockTopMode() ? { key: 'stScore', dir: -1 } : etfTopMode() ? { key: 'etScore', dir: -1 } : dayMode() ? { key: 'hD', dir: -1 } : liveMode() ? { key: 'lvScore', dir: -1 } : vmMode() ? { key: 'vmScore', dir: -1 } : analystMode() ? { key: 'anUp', dir: -1 } : solidMode() ? { key: 'tScore', dir: -1 } : qualityMode() ? { key: 'qScore', dir: -1 } : { key: 'np' + state.view.np, dir: -1 };
         if (window.matchMedia?.('(max-width: 700px)').matches) setMview('short');
       } else if (mgMode()) state.view.sort = { key: 'maxGrowth', dir: -1 };
       else if (npViewSort(state.view.sort.key) || state.view.sort.key === 'maxGrowth') state.view.sort = { key: 'projOpt', dir: -1 };
@@ -5895,7 +5973,7 @@ function bind() {
       if (s.key === key) s.dir = -s.dir;
       else {
         s.key = key;
-        s.dir = [...NP_KEYS, ...HIST_KEYS, 'tScore', 'vmScore', 'meanRev', 'gConf', 'stScore', 'etScore', ...RA_COLS.map((c) => c[0]), ...RC_COLS.map((c) => c[0]), ...RN_COLS.map((c) => c[0]), ...GF_COLS.map((c) => c[0]), 'vdScore', ...VD_COLS.map((c) => c[0]), ...VD_COLS.map((c) => c[0].replace('vdB', 'vdM')), ...CG_COLS.map((c) => c[0]), 'rw1095', 'rw1825', 'rw2555', 'ev2555', ...EV_COLS.map((c) => c[0]), 'projOpt2555', ...PO_COLS.map((c) => c[0]), ...PV_COLS.map((c) => c[0]), 'bol365', 'bol730', 'bol1095', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
+        s.dir = [...NP_KEYS, ...HIST_KEYS, ...LV_KEYS, 'tScore', 'vmScore', 'meanRev', 'gConf', 'stScore', 'etScore', ...RA_COLS.map((c) => c[0]), ...RC_COLS.map((c) => c[0]), ...RN_COLS.map((c) => c[0]), ...GF_COLS.map((c) => c[0]), 'vdScore', ...VD_COLS.map((c) => c[0]), ...VD_COLS.map((c) => c[0].replace('vdB', 'vdM')), ...CG_COLS.map((c) => c[0]), 'rw1095', 'rw1825', 'rw2555', 'ev2555', ...EV_COLS.map((c) => c[0]), 'projOpt2555', ...PO_COLS.map((c) => c[0]), ...PV_COLS.map((c) => c[0]), 'bol365', 'bol730', 'bol1095', SIM_KEY, ...SIM_MID.map(([d]) => simMidKey(d)), SIM_P_KEY, ...P_GAIN_PERIODS.map(([d]) => pGainKey(d)), ...P90_KEYS, ...AN_KEYS, 'pxMed', 'pxDiff', ...RANGE_KEYS, ...RISK_KEYS.filter((k) => k !== 'stress' && !k.startsWith('asym')), ...QUALITY_KEYS, ...PD_KEYS, ...SIM_ADJ_KEYS, 'mgScore', 'maxGrowth', 'proj', 'proj019', 'projOpt', 'cagr', 'netGain', 'netMean', 'netP25', 'riskAdj', 'balanced', 'plausible', 'overall', 'sharpe', 'sortino', 'balancedOverLoss', 'meanOverLoss', 'net019OverLoss', 'prob50', 'prob25', 'expected', 'growthExp', 'change', 'varM', 'varM3', 'varY', 'price', 'growth'].includes(key) ? -1 : 1;
       }
       render();
     }

@@ -135,7 +135,7 @@ export function liveSignals(views, n = SIG.top, t = SIG) {
     }
   };
   pick(views.filter((v) => buyCandidate(v, t)).sort((a, b) => b.net - a.net || (a.symbol < b.symbol ? -1 : 1)), 'buy');
-  pick(views.filter((v) => reliable(v, t) && falling(v, null, t) && fin(v.net)).sort((a, b) => a.net - b.net || (a.symbol < b.symbol ? -1 : 1)), 'sell');
+  pick(views.filter((v) => sellCandidate(v, t)).sort((a, b) => a.net - b.net || (a.symbol < b.symbol ? -1 : 1)), 'sell');
   return out;
 }
 
@@ -297,4 +297,18 @@ export function sellListMessages(list, kind) {
     out.push({ kind: 'sell', symbol: null, isin: null, tag: `${kind}-${type}`, title: `${k.icon}: ${own.length} ${label}`, body: `${k.rules}. ${own.map((v, i) => `${i + 1}. ${v.name} (${v.isin || v.symbol}): ${k.line(v)}`).join(' · ')}. Stime del modello, non una garanzia.` });
   }
   return out;
+}
+
+/** Quadro «Suggerimenti live» pubblicato per il telefono: compra, vendi e prezzo sconveniente, per tipo, con i soli valori mostrati. */
+export function liveBoard(views, n = SIG.top, t = SIG) {
+  const s = liveSignals(views, n, t);
+  const dear = views.filter((v) => priceyCandidate(v, t)).sort((a, b) => stretch(b) - stretch(a) || (a.symbol < b.symbol ? -1 : 1));
+  const pricey = {};
+  for (const type of ['stock', 'etf']) {
+    const seen = new Set();
+    pricey[type] = dear.filter((v) => v.type === type && !seen.has(company(v)) && seen.add(company(v))).slice(0, n);
+  }
+  const slim = (v) => ({ symbol: v.symbol, isin: v.isin, name: v.name, price: v.price, hW: v.hW, hW2: v.hW2, hM: v.hM, hM3: v.hM3, net: v.net, expected: v.expected, probLoss: v.probLoss, stretch: stretch(v) });
+  const map = (g) => ({ stock: g.stock.map(slim), etf: g.etf.map(slim) });
+  return { buy: map(s.buy), sell: map(s.sell), pricey: map(pricey) };
 }

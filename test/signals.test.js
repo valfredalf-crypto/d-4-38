@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { SIG, SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, liveSignals, evaluateSignals, buyMessage, buyMessages, sellMessage, sellListMessages, signalView } from '../lib/signals.js';
+import { SIG, SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, liveSignals, evaluateSignals, buyMessage, buyMessages, sellMessage, sellListMessages, liveBoard, signalView } from '../lib/signals.js';
 import { generateVapidKeys, vapidHeader, encryptPayload, decryptPayload, sendPush } from '../lib/webpush.js';
 
 const good = (o = {}) => ({ symbol: 'AAA', isin: 'US0000000001', name: 'Alfa', type: 'stock', leveraged: false, price: 110, avg90: 100, hW: 0.02, hW2: 0.04, hM: 0.12, hM3: 0.3, hY: 0.4, trend: 0.003, expected: 0.09, net: 0.2, balanced: 0.1, probLoss: 0.38, vol: 0.25, vol1: 0.24, ...o });
@@ -63,7 +63,7 @@ test('segnale del trend live e correzione del guadagno netto', () => {
 });
 
 test('suggerimenti di adesso: primi per tipo, comprare per netto più alto e vendere per netto più basso', () => {
-  const vs = [good({ symbol: 'A', name: 'A', net: 0.2 }), good({ symbol: 'B', name: 'B', net: 0.3 }), good({ symbol: 'E', name: 'E', type: 'etf', net: 0.15 }), good({ symbol: 'X', name: 'X', hW: -0.03, hW2: -0.05, hM: -0.09, trend: -0.002, net: -0.1 }), good({ symbol: 'Y', name: 'Y', hW: -0.03, hW2: -0.05, hM: -0.2, trend: -0.002, net: 0.05 }), good({ symbol: 'Z', name: 'Z', type: 'etf', hW: -0.01, hW2: -0.02, hM: -0.05, trend: -0.001, net: 0.02 })];
+  const vs = [good({ symbol: 'A', name: 'A', net: 0.2 }), good({ symbol: 'B', name: 'B', net: 0.3 }), good({ symbol: 'E', name: 'E', type: 'etf', net: 0.15 }), good({ symbol: 'X', name: 'X', hW: -0.03, hW2: -0.05, hM: -0.09, trend: -0.002, net: -0.1 }), good({ symbol: 'Y', name: 'Y', hW: -0.03, hW2: -0.05, hM: -0.2, trend: -0.002, net: 0.05, expected: 0.03 }), good({ symbol: 'Z', name: 'Z', type: 'etf', hW: -0.01, hW2: -0.02, hM: -0.05, trend: -0.001, net: 0.02, expected: 0.03 })];
   const s = liveSignals(vs, 1);
   assert.deepEqual([s.buy.stock.map((v) => v.symbol), s.buy.etf.map((v) => v.symbol)], [['B'], ['E']]);
   assert.deepEqual([s.sell.stock.map((v) => v.symbol), s.sell.etf.map((v) => v.symbol)], [['X'], ['Z']]);
@@ -178,4 +178,10 @@ test('vendite su tutto l’elenco: calo atteso e prezzo sconveniente, confermati
   assert.match(sellListMessages(r.falls, 'fall')[0].body, /calo significativo e stabile ✔ calo atteso. 1\. Delta/);
   assert.match(sellListMessages(r.pricey, 'pricey')[0].title, /Prezzo sconveniente: 1 azioni/);
   assert.match(buyMessage({ ...good(), rank: 1 }).body, /forte rialzo ✔ stabile ✔ atteso ✔ prezzo conveniente/);
+});
+
+test('quadro dei suggerimenti live: tre liste per tipo con i valori mostrati', () => {
+  const b = liveBoard([good({ symbol: 'A', name: 'A' }), good({ symbol: 'R', name: 'R', price: 130 }), good({ symbol: 'D', name: 'D', type: 'etf', hW: -0.03, hW2: -0.05, hM: -0.1, trend: -0.002, net: -0.05 })]);
+  assert.deepEqual([b.buy.stock.map((v) => v.symbol), b.sell.etf.map((v) => v.symbol), b.pricey.stock.map((v) => v.symbol)], [['A'], ['D'], ['R']]);
+  assert.ok(Math.abs(b.pricey.stock[0].stretch - 0.3) < 1e-9);
 });

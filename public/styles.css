@@ -396,3 +396,4 @@ table.mini .num { white-space: nowrap; }
 
 /* Indicatori probabilità ÷ volatilità: nelle sezioni stanno tra le colonne aggiunte dall'app, quelle in fondo alla tabella si nascondono */
 body.np-mode .pv-static { display: none !important; }
+.live-link { display: inline-block; padding: 8px 12px; border-radius: 8px; border: 1px solid #22c55e; color: inherit; font-weight: 600; text-decoration: none; }

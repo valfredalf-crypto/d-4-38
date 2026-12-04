@@ -35,6 +35,11 @@
     li b { display: block; }
     li time { color: var(--muted); font-size: 0.8rem; }
     a { color: var(--accent); }
+    nav { display: flex; gap: 8px; margin-top: 14px; }
+    nav button { margin: 0 !important; background: transparent; color: var(--text); border: 1px solid var(--line); padding: 10px; }
+    nav button.on { background: var(--accent); color: #082f49; border-color: var(--accent); }
+    li.pricey { border-left-color: #f59e0b; }
+    li small { display: block; color: var(--muted); }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -54,9 +59,22 @@
     </div>
   </section>
 
-  <h2>Segnali ricevuti</h2>
-  <ul id="list"></ul>
-  <p id="empty" class="muted">Ancora nessun segnale ricevuto su questo telefono.</p>
+  <nav>
+    <button id="tab-live" class="on">📈 Suggerimenti live</button>
+    <button id="tab-list">🔔 Notifiche ricevute</button>
+  </nav>
+
+  <section id="sec-live">
+    <p id="live-when" class="muted" aria-live="polite">Carico i suggerimenti…</p>
+    <button id="live-refresh" class="ghost">Aggiorna adesso</button>
+    <div id="board"></div>
+  </section>
+
+  <section id="sec-list" hidden>
+    <h2>Segnali ricevuti</h2>
+    <ul id="list"></ul>
+    <p id="empty" class="muted">Ancora nessun segnale ricevuto su questo telefono.</p>
+  </section>
 
   <p class="muted">Un segnale parte quando la condizione è confermata su due aggiornamenti di fila. Comprare: rialzo forte e stabile, rendimento atteso alto, prezzo non troppo sopra la media a 90 giorni; tra questi, i primi per guadagno netto più probabile. Vendere: calo stabile e significativo, atteso anche dal modello (i primi 5 per tipo), e sempre per gli strumenti già segnalati o sotto osservazione. Prezzo sconveniente: oltre il 20% sopra la media a 90 giorni (i primi 5 per tipo).</p>
   <p class="muted">Sono stime di un modello statistico, non una garanzia e non una consulenza finanziaria. L'app non compra e non vende nulla.</p>
@@ -78,6 +96,41 @@
     $('empty').hidden = items.length > 0;
     $('list').innerHTML = items.map((i) => `<li class="${esc(i.kind)}"><b>${esc(i.title)}</b>${esc(i.body)}<br><time>${new Date(i.at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' })}</time></li>`).join('');
   }
+
+  const pc = (x, d = 1) => (Number.isFinite(x) ? `${x >= 0 ? '+' : '−'}${Math.abs(x * 100).toFixed(d).replace('.', ',')}%` : 'n.d.');
+  const KINDS = [
+    ['buy', 'buy', '🟢', 'da comprare', (v) => `${pc(v.hM)} a 1 mese · ${pc(v.hM3)} a 3 mesi · netto 5 anni ${pc(v.net)} · atteso ${pc(v.expected)}/anno · prezzo ${pc(v.stretch, 0)} sulla media a 90 giorni`],
+    ['sell', 'sell', '🔴', 'da vendere', (v) => `${pc(v.hW)} a 1 settimana · ${pc(v.hW2)} a 14 giorni · ${pc(v.hM)} a 1 mese · netto 5 anni ${pc(v.net)}`],
+    ['pricey', 'pricey', '🟠', 'a prezzo sconveniente', (v) => `${pc(v.stretch, 0)} sulla media a 90 giorni · ${pc(v.hW)} a 1 settimana · netto 5 anni ${pc(v.net)}`],
+  ];
+  let repo = null;
+  async function showBoard() {
+    try {
+      repo ||= (await fetch('../data/meta.json', { cache: 'no-store' }).then((r) => r.json()).catch(() => null))?.repo || 'valfredalf-crypto/d-4-38';
+      const res = await fetch(`https://raw.githubusercontent.com/${repo}/segnali-data/segnali.json?t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const b = await res.json();
+      const min = Math.max(0, Math.round((Date.now() - Date.parse(b.generatedAt)) / 60e3));
+      $('live-when').textContent = `Prezzi delle ${new Date(b.generatedAt).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' })} (${min} minuti fa). La pagina si aggiorna da sola.`;
+      $('board').innerHTML = KINDS.map(([key, cls, icon, label, detail]) => [['stock', 'Azioni'], ['etf', 'ETF']].map(([type, name]) => `<h2>${icon} ${name} ${label}</h2>` + (b[key][type].length
+        ? `<ul>${b[key][type].map((v) => `<li class="${cls}"><b>${esc(v.name)}</b><small>${esc(v.isin || v.symbol)}</small>${esc(detail(v))}</li>`).join('')}</ul>`
+        : '<p class="muted">Nessuno strumento soddisfa ora i criteri.</p>')).join('')).join('');
+    } catch (e) {
+      $('live-when').textContent = `Suggerimenti non raggiungibili (${e.message}): controlla la connessione e tocca «Aggiorna adesso».`;
+    }
+  }
+  function tab(name) {
+    for (const n of ['live', 'list']) { $(`sec-${n}`).hidden = n !== name; $(`tab-${n}`).className = n === name ? 'on' : ''; }
+    (name === 'live' ? showBoard : showList)();
+  }
+  $('tab-live').onclick = () => tab('live');
+  $('tab-list').onclick = () => tab('list');
+  $('live-refresh').onclick = showBoard;
+  const refresh = () => { if (!document.hidden) { showBoard(); showList(); } };
+  document.addEventListener('visibilitychange', refresh);
+  addEventListener('pageshow', (e) => { if (e.persisted) refresh(); });
+  setInterval(refresh, 60e3);
+  showBoard();
 
   function showCode(sub) {
     const j = sub.toJSON();

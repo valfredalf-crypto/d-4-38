@@ -5995,6 +5995,7 @@ function bind() {
   });
   $('#import-file').addEventListener('change', (e) => e.target.files[0] && doImport(e.target.files[0]));
   setInterval(liveTick, 900e3);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) liveTick(); }); // tornando sull'app i dati si rileggono subito
   setInterval(backgroundAlerts, 120e3);
   setInterval(() => checkDigest({ force: true }), DIGEST_MS); // primi 5 di ogni sezione ogni 15 minuti
 }

@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { guard } from '../lib/guardiano.js';
 import { generateVapidKeys, sendPush } from '../lib/webpush.js';
-import { signalView, evaluateSignals, buyMessages, sellMessage, sellListMessages, SIG } from '../lib/signals.js';
+import { signalView, evaluateSignals, buyMessages, sellMessage, sellListMessages, liveBoard, SIG } from '../lib/signals.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(ROOT);
@@ -127,6 +127,22 @@ async function watchLive(generatedAt) {
   writeJson(GUARDSTATE, g.state);
 }
 
+// «Suggerimenti live» dell'app: un file piccolo su un ramo a sé (un solo commit, senza storia), rifatto a ogni nuovo dato
+function publishBoard(live, vs) {
+  const done = path.join(CACHE, 'segnali-quadro.json');
+  if (readJson(done, {}).data === live.generatedAt) return;
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'TR Segnali', GIT_AUTHOR_EMAIL: 'segnali@users.noreply.github.com', GIT_COMMITTER_NAME: 'TR Segnali', GIT_COMMITTER_EMAIL: 'segnali@users.noreply.github.com', GIT_TERMINAL_PROMPT: '0' };
+  const git = (args, input) => execFileSync('git', args, { input, encoding: 'utf8', env, timeout: 90e3 }).trim();
+  try {
+    const blob = git(['hash-object', '-w', '--stdin'], JSON.stringify({ generatedAt: live.generatedAt, ...liveBoard(vs) }));
+    const tree = git(['mktree'], `100644 blob ${blob}\tsegnali.json\n`);
+    git(['push', '--force', '--quiet', 'origin', `${git(['commit-tree', tree, '-m', 'Suggerimenti live'], '')}:refs/heads/segnali-data`]);
+    writeJson(done, { data: live.generatedAt });
+  } catch (e) {
+    log(`suggerimenti live non pubblicati: ${String(e.message).split('\n')[0]}`);
+  }
+}
+
 const arg = (name) => process.argv.includes(name);
 try {
   if (arg('--chiavi')) {
@@ -151,7 +167,10 @@ try {
     log(`prova: ${r.sent} spedite, ${r.failed} non riuscite, telefoni ${r.phones}${r.missing ? ` (mancano: ${r.missing})` : ''}`);
   } else {
     const { live, views: vs } = await views();
-    if (!arg('--elenco')) await watchLive(live.generatedAt);
+    if (!arg('--elenco')) {
+      publishBoard(live, vs);
+      await watchLive(live.generatedAt);
+    }
     const age = Date.now() - Date.parse(live.generatedAt);
     const state = readJson(STATE, {});
     if (arg('--elenco')) {

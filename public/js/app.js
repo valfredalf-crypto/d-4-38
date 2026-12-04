@@ -25,7 +25,7 @@ import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
 import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
-import { project, mddAdjusted, boostedByExpected, boostedPlusCagr, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
+import { project, mddAdjusted, boostedPlusCagr, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
 // Rendimenti passati netti con le stesse regole del guadagno netto (costi ordine, spread, tasse).
 function netPerf(gross, inst) {
@@ -1222,23 +1222,24 @@ function raOf(i, r, y) {
   if (i.type !== 'etf') return null; // solo ETF (richiesta dell'utente)
   const p = projOptParts(i, r, y);
   if (!p) return null;
-  const b = boostedByExpected(p.adj, p.egain);
-  // al rapporto si sottrae il max drawdown storico in punti (richiesta dell'utente: 140 − 30 = 110): lo stesso MDD storico
-  // del CAGR netto atteso
-  const vr = Number.isFinite(r.sim?.histMdd) ? Math.abs(r.sim.histMdd) : null;
-  return { ...p, ratio: b ? b.ratio : null, volRec: vr, value: b && vr != null ? b.ratio - vr * 100 : null, boosted: b ? b.boosted : null };
+  // Formula dell'utente (4/12/2026): corretto per il rischio in euro aumentato del rendimento netto atteso % dello stesso
+  // periodo, diviso per il capitale investito, × 100; il risultato si riduce del max drawdown storico (× (1 − MDD)).
+  // Esempio: 570 € + 50% = 855 €; 855 ÷ 10.000 × 100 = 8,6%; con MDD 30%: 8,6% × (1 − 0,30) = 6,0%.
+  const base = p.adj > 0 && Number.isFinite(p.egain) ? p.adj * (1 + p.egain) : null; // frazione del capitale
+  const mdd = Number.isFinite(r.sim?.histMdd) ? Math.min(1, Math.abs(r.sim.histMdd)) : null;
+  return { ...p, base, mdd, value: base != null && mdd != null ? base * (1 - mdd) : null };
 }
-const raTitle = ([, , period]) => `Rendimento netto corretto per il rischio a ${period}, in euro sul capitale impostato, aumentato della percentuale di rendimento netto atteso a ${period}; il risultato diviso per il corretto per il rischio, × 100. Esempio: corretto per il rischio 1.200 €, rendimento atteso 50% → 1.200 + 50% = 1.800 €; 1.800 ÷ 1.200 × 100 = 150. Al risultato si sottrae il max drawdown storico in punti percentuali (lo stesso del CAGR netto atteso): 150 − 30 = 120. Sotto il valore: il rapporto, il max drawdown sottratto e il rendimento netto atteso. Il valore è quindi 100 + rendimento netto atteso − max drawdown storico, in punti. Non calcolato se il corretto per il rischio è sotto l’1% del capitale. Calcolato solo per gli ETF. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+const raTitle = ([, , period]) => `Rendimento netto corretto per il rischio a ${period}, in euro, aumentato della percentuale di rendimento netto atteso a ${period}; il risultato diviso per il capitale investito, × 100, e poi ridotto del max drawdown storico (× (1 − MDD)). Esempio: corretto per il rischio 570 €, rendimento netto atteso 50% → 570 + 50% = 855 €; 855 ÷ 10.000 × 100 = 8,6%; con max drawdown storico 30%: 8,6% × (1 − 0,30) = 6,0%. Sotto il valore: l’importo in euro, il valore prima del drawdown e il drawdown applicato. Non calcolato se il corretto per il rischio è nullo o negativo o se manca il max drawdown storico. Calcolato solo per gli ETF. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 function raCell(inst, col, extra = '') {
   if (inst.type !== 'etf') return `<td class="num pv-col${extra} muted" title="Indicatore calcolato solo per gli ETF">–</td>`;
   const x = raOf(inst, state.results[inst.symbol], col[1]);
   if (!x) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca la previsione o la simulazione a ${col[2]} per questo strumento">–</td>`;
   const amount = state.settings.mc.amount || 10000;
   const e = (z) => `${z > 0 ? '+' : z < 0 ? '−' : ''}${Math.round(Math.abs(z) * amount).toLocaleString('it-IT')} €`;
-  if (x.ratio == null) return `<td class="num pv-col${extra} muted" title="Non calcolato: a ${col[2]} il rendimento netto corretto per il rischio è ${e(x.adj)} (${pct(x.adj, true, 1)}), sotto l’1% del capitale; aumentarlo del rendimento atteso (${pct(x.egain, true, 1)}) non avrebbe significato">–</td>`;
+  if (x.base == null) return `<td class="num pv-col${extra} muted" title="Non calcolato: a ${col[2]} il rendimento netto corretto per il rischio è ${e(x.adj)} (${pct(x.adj, true, 1)}), nullo o negativo; aumentarlo del rendimento netto atteso (${pct(x.egain, true, 1)}) non avrebbe significato">–</td>`;
   if (x.value == null) return `<td class="num pv-col${extra} muted" title="Non calcolato: manca il max drawdown storico di questo strumento">–</td>`;
-  const vp = Math.round(x.volRec * 100);
-  return `<td class="num pv-col${extra}" title="Corretto per il rischio ${e(x.adj)} + ${pct(x.egain, false, 1)} (rendimento netto atteso a ${col[2]}) = ${e(x.boosted)}; ${e(x.boosted)} ÷ ${e(x.adj)} × 100 = ${Math.round(x.ratio)}; − max drawdown storico ${vp} = ${Math.round(x.value)}"><b class="big">${Math.round(x.value).toLocaleString('it-IT')}</b><span class="eur">${Math.round(x.ratio)} − MDD ${vp} · atteso ${pct(x.egain, true, 1)}</span></td>`;
+  const cap = `${Math.round(amount).toLocaleString('it-IT')} €`;
+  return `<td class="num pv-col${extra}" title="Corretto per il rischio ${e(x.adj)} + ${pct(x.egain, false, 1)} (rendimento netto atteso a ${col[2]}) = ${e(x.base)}; ${e(x.base)} ÷ ${cap} × 100 = ${pct(x.base, false, 1)}; × (1 − max drawdown storico ${pct(x.mdd, false, 0)}) = ${pct(x.value, false, 1)}"><b class="big">${pct(x.value, false, 1)}</b><span class="eur">${e(x.base)} = ${pct(x.base, false, 1)} · MDD ${pct(x.mdd, false, 0)}</span></td>`;
 }
 function raHeads() {
   return RA_COLS.map((col) => {
@@ -1247,7 +1248,7 @@ function raHeads() {
     th.className = 'num pv-col' + (on ? ' sorted' : '');
     th.dataset.sort = col[0];
     th.title = raTitle(col);
-    th.innerHTML = `<span class="l">(Corretto per il rischio + rendimento atteso %) ÷ corretto × 100 − max drawdown storico · ${col[2]}</span><span class="s">(Corr.+att.%)/corr. − MDD ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    th.innerHTML = `<span class="l">(Corretto per il rischio + rendimento atteso %) ÷ capitale × 100, ridotto del max drawdown storico · ${col[2]}</span><span class="s">(Corr.+att.%)/capitale − MDD ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
     return th;
   });
 }

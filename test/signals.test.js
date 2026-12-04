@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { SIG, SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, liveSignals, evaluateSignals, buyMessage, sellMessage, signalView } from '../lib/signals.js';
+import { SIG, SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, liveSignals, evaluateSignals, buyMessage, buyMessages, sellMessage, signalView } from '../lib/signals.js';
 import { generateVapidKeys, vapidHeader, encryptPayload, decryptPayload, sendPush } from '../lib/webpush.js';
 
 const good = (o = {}) => ({ symbol: 'AAA', isin: 'US0000000001', name: 'Alfa', type: 'stock', leveraged: false, price: 110, avg90: 100, hW: 0.02, hW2: 0.04, hM: 0.12, hM3: 0.3, hY: 0.4, trend: 0.003, expected: 0.09, net: 0.2, balanced: 0.1, probLoss: 0.38, vol: 0.25, vol1: 0.24, ...o });
@@ -150,4 +150,17 @@ test('push: il telefono decifra ciò che viene spedito e la firma VAPID è valid
   assert.equal(seen.o.headers['Content-Encoding'], 'aes128gcm');
   assert.equal(JSON.parse(decryptPayload(seen.o.body, { privateKey: phone.getPrivateKey().toString('base64url'), auth })).title, 'x');
   await assert.rejects(sendPush(sub, 'x'.repeat(3001), keys, { subject: 's', fetchImpl: async () => ({ ok: true, status: 201 }) }));
+});
+
+test('molti segnali insieme: un riepilogo per tipo invece di una notifica per strumento', () => {
+  const mk = (k, type) => ({ ...good({ symbol: `${type}${k}`, name: `${type} ${k}`, type }), rank: k });
+  const few = [mk(1, 'stock'), mk(1, 'etf')];
+  assert.equal(buyMessages(few).length, 2);
+  assert.match(buyMessages(few)[0].title, /Da comprare \(azione\)/);
+  const many = [mk(1, 'stock'), mk(2, 'stock'), mk(3, 'stock'), mk(1, 'etf'), mk(2, 'etf')];
+  const m = buyMessages(many);
+  assert.deepEqual(m.map((x) => x.title), ['🟢 Da comprare: 3 azioni', '🟢 Da comprare: 2 ETF']);
+  assert.match(m[0].body, /1\. stock 1 \(US0000000001\)/);
+  assert.ok(Buffer.byteLength(JSON.stringify(m[0])) < 3000);
+  assert.equal(buyMessages([mk(1, 'stock'), mk(2, 'stock'), mk(3, 'stock'), mk(1, 'etf')])[1].title, '🟢 Da comprare (ETF): etf 1');
 });

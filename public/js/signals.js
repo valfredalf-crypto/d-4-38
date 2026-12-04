@@ -221,3 +221,26 @@ export function sellMessage(v) {
     body: `${v.isin || v.symbol} · calo stabile: ${pc(v.hW)} a 1 settimana, ${pc(v.hW2)} a 14 giorni, ${pc(v.hM)} a 1 mese.${since} Segnale del modello, non una garanzia.`,
   };
 }
+
+/**
+ * Notifiche di un giro: una per segnale quando sono poche; da quattro in su, un riepilogo per tipo (azioni, ETF), così sul
+ * telefono non arrivano dieci notifiche insieme. I dettagli di ogni strumento restano nel riquadro «Segnali live» dell'app.
+ */
+export function buyMessages(buys, amount = 10000, single = 3) {
+  if (buys.length <= single) return buys.map((v) => buyMessage(v, amount));
+  const out = [];
+  for (const [type, label] of [['stock', 'azioni'], ['etf', 'ETF']]) {
+    const list = buys.filter((v) => v.type === type);
+    if (!list.length) continue;
+    if (list.length === 1) {
+      out.push(buyMessage(list[0], amount));
+      continue;
+    }
+    out.push({
+      kind: 'buy', symbol: null, isin: null, tag: `buy-${type}`,
+      title: `🟢 Da comprare: ${list.length} ${label}`,
+      body: `${list.map((v) => `${v.rank}. ${v.name} (${v.isin || v.symbol}): ${pc(v.hM3, 0)} a 3 mesi, netto 5 anni ${pc(v.net, 0)}`).join(' · ')}. In ordine di guadagno netto. Stime del modello, non una garanzia.`,
+    });
+  }
+  return out;
+}

@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateVapidKeys, sendPush } from '../lib/webpush.js';
-import { signalView, evaluateSignals, buyMessage, sellMessage } from '../lib/signals.js';
+import { signalView, evaluateSignals, buyMessages, sellMessage } from '../lib/signals.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(ROOT);
@@ -136,7 +136,7 @@ try {
     else if (state.data === live.generatedAt) log('dati live invariati dal giro precedente: nessuna valutazione');
     else {
       const r = evaluateSignals(vs, state, { watchlist: readJson(WATCH, []) });
-      const messages = [...r.buys.map((v) => buyMessage(v)), ...r.sells.map((v) => sellMessage(v))];
+      const messages = [...buyMessages(r.buys), ...r.sells.map((v) => sellMessage(v))];
       const sent = messages.length ? await notifyAll(messages) : { sent: 0, failed: 0, phones: readJson(SUBS, []).length };
       // se nessuna notifica è arrivata a destinazione il giro non conta: al prossimo si riprova con gli stessi segnali
       if (!messages.length || sent.sent > 0) writeJson(STATE, { ...r.state, data: live.generatedAt, at: Date.now() });

@@ -1,0 +1,123 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { SIG, buyCandidate, falling, reliable, stretch, evaluateSignals, buyMessage, sellMessage, signalView } from '../lib/signals.js';
+import { generateVapidKeys, vapidHeader, encryptPayload, decryptPayload, sendPush } from '../lib/webpush.js';
+
+const good = (o = {}) => ({ symbol: 'AAA', isin: 'US0000000001', name: 'Alfa', type: 'stock', leveraged: false, price: 110, avg90: 100, hW: 0.02, hW2: 0.04, hM: 0.12, hM3: 0.3, hY: 0.4, trend: 0.003, expected: 0.09, net: 0.2, balanced: 0.1, probLoss: 0.38, vol: 0.25, vol1: 0.24, ...o });
+
+test('acquisto: servono rialzo forte, rendimento alto, probabilità e prezzo conveniente', () => {
+  assert.equal(buyCandidate(good()), true);
+  for (const o of [{ hM: 0.09 }, { hM3: 0.2 }, { hW: -0.01 }, { trend: 0 }, { expected: 0.05 }, { net: 0.05 }, { balanced: 0 }, { probLoss: 0.5 }, { price: 125 }, { avg90: null }, { leveraged: true }, { price: 0.4, avg90: 0.38 }, { type: 'crypto' }, { vol: 0.1 }, { vol1: null }]) assert.equal(buyCandidate(good(o)), false, JSON.stringify(o));
+  assert.equal(Math.round(stretch(good()) * 100), 10);
+  assert.equal(reliable(good({ vol: 0.5 })), false); // modello molto più volatile del reale: dato non affidabile
+});
+
+test('vendita: calo a 1 settimana e 14 giorni con tendenza negativa, e −8% a 1 mese o −10% dal segnale', () => {
+  const v = good({ hW: -0.03, hW2: -0.05, hM: -0.09, trend: -0.002 });
+  assert.equal(falling(v), true);
+  assert.equal(falling({ ...v, hM: -0.05 }), false);
+  assert.equal(falling({ ...v, hM: -0.05, price: 89 }, 100), true); // −11% dal prezzo del segnale
+  assert.equal(falling({ ...v, hW: 0.01 }), false);
+  assert.equal(falling({ ...v, trend: 0.001 }), false);
+  assert.equal(falling(null), false);
+});
+
+test('un segnale parte solo se confermato due volte, una volta sola, e solo per i primi per guadagno netto', () => {
+  const many = Array.from({ length: 7 }, (_, k) => good({ symbol: `S${k}`, name: `Società ${k}`, net: 0.5 - k * 0.05 }));
+  let r = evaluateSignals(many, {}, { now: 1e12 });
+  assert.equal(r.buys.length, 0); // primo giro: niente
+  r = evaluateSignals(many, r.state, { now: 1e12 + 9e5 });
+  assert.deepEqual(r.buys.map((v) => v.symbol), ['S0', 'S1', 'S2', 'S3', 'S4']); // i primi 5 per netto
+  assert.deepEqual(r.buys.map((v) => v.rank), [1, 2, 3, 4, 5]);
+  const again = evaluateSignals(many, r.state, { now: 1e12 + 18e5 });
+  assert.equal(again.buys.length, 0); // già segnalati
+  // un candidato che sparisce per un giro e torna non viene segnalato di nuovo finché il rialzo non decade
+  const dip = many.map((v) => (v.symbol === 'S0' ? { ...v, hW: -0.001 } : v));
+  const r3 = evaluateSignals(dip, again.state, { now: 1e12 + 27e5 });
+  const r4 = evaluateSignals(many, r3.state, { now: 1e12 + 36e5 });
+  const r5 = evaluateSignals(many, r4.state, { now: 1e12 + 45e5 });
+  assert.equal(r4.buys.length + r5.buys.length, 0);
+});
+
+test('la stessa società con due quotazioni conta una volta sola', () => {
+  const two = [good({ symbol: 'D1', name: 'Walt Disney', net: 0.2 }), good({ symbol: 'D2', name: 'Walt Disney (CDR)', net: 0.16 })];
+  assert.deepEqual(evaluateSignals(two, {}).candidates.map((v) => v.symbol), ['D1']);
+});
+
+test('vendita di uno strumento segnalato: confermata due volte, poi può ripartire un nuovo acquisto', () => {
+  let r = evaluateSignals([good()], {}, { now: 1e12 });
+  r = evaluateSignals([good()], r.state, { now: 1e12 + 9e5 });
+  assert.equal(r.buys.length, 1);
+  assert.equal(r.state.track.AAA.price, 110);
+  const down = good({ price: 97, hW: -0.04, hW2: -0.06, hM: -0.03, trend: -0.004 }); // −11,8% dal segnale
+  let s = evaluateSignals([down], r.state, { now: 1e12 + 18e5 });
+  assert.equal(s.sells.length, 0);
+  s = evaluateSignals([down], s.state, { now: 1e12 + 27e5 });
+  assert.equal(s.sells.length, 1);
+  assert.equal(s.sells[0].source, 'segnalato');
+  assert.ok(Math.abs(s.sells[0].change - (97 / 110 - 1)) < 1e-9);
+  assert.equal(s.state.track.AAA, undefined);
+  assert.equal(s.state.buy.AAA, undefined);
+  // dopo 90 giorni uno strumento segnalato non è più seguito
+  const old = evaluateSignals([down], r.state, { now: 1e12 + 9e5 + (SIG.trackDays + 1) * 86400e3 });
+  assert.equal(old.state.track.AAA, undefined);
+  assert.equal(old.sells.length, 0);
+});
+
+test('strumenti sotto osservazione: una notifica per calo, per simbolo o ISIN', () => {
+  const down = good({ hW: -0.03, hW2: -0.05, hM: -0.1, trend: -0.002 });
+  let r = evaluateSignals([down], {}, { watchlist: ['US0000000001'] });
+  r = evaluateSignals([down], r.state, { watchlist: ['US0000000001'] });
+  assert.equal(r.sells.length, 1);
+  assert.equal(r.sells[0].source, 'osservato');
+  assert.equal(evaluateSignals([down], r.state, { watchlist: ['US0000000001'] }).sells.length, 0);
+  assert.equal(evaluateSignals([down], {}, { watchlist: [] }).state.watch.AAA, undefined);
+});
+
+test('testi delle notifiche e lettura dei dati pubblicati', () => {
+  const b = buyMessage({ ...good(), rank: 1 });
+  assert.match(b.title, /Da comprare: Alfa/);
+  assert.match(b.body, /US0000000001/);
+  assert.match(b.body, /\+2\.000 € su 10\.000 €/);
+  assert.match(b.body, /non una garanzia/);
+  const s = sellMessage({ ...good({ hW: -0.03, hW2: -0.05, hM: -0.09 }), change: -0.12 });
+  assert.match(s.title, /Da vendere: Alfa/);
+  assert.match(s.body, /−12,0% dal segnale di acquisto/);
+  const v = signalView({ symbol: 'X', isin: 'I', name: 'N', type: 'etf' }, { priceEur: 10, perf: { w: 0.01, w2: 0.02, m: 0.1, m3: 0.3, y: 0.2, sl: 0.002, wm: 0.004, a90: 9 } }, { sim: { netMedian: 0.2, balanced: 0.1, probLoss: 0.3, vol1y: 0.2 }, forward: { expected: 0.08, vol: 0.21 } });
+  assert.equal(v.trend, 0.003);
+  assert.equal(v.avg90, 9);
+  assert.equal(signalView({ symbol: 'X', name: 'N', type: 'etf' }, null, { error: 'x' }).net, null);
+});
+
+test('push: il telefono decifra ciò che viene spedito e la firma VAPID è valida', async () => {
+  const phone = crypto.createECDH('prime256v1');
+  phone.generateKeys();
+  const auth = crypto.randomBytes(16).toString('base64url');
+  const sub = { endpoint: 'https://push.example.test/abc', keys: { p256dh: phone.getPublicKey().toString('base64url'), auth } };
+  const text = JSON.stringify({ title: '🟢 Da comprare: Alfa', body: 'città, più, €' });
+  const body = encryptPayload(text, sub);
+  assert.equal(body.readUInt32BE(16), 4096);
+  assert.equal(body[20], 65);
+  assert.equal(decryptPayload(body, { privateKey: phone.getPrivateKey().toString('base64url'), auth }), text);
+  assert.throws(() => decryptPayload(body, { privateKey: phone.getPrivateKey().toString('base64url'), auth: crypto.randomBytes(16).toString('base64url') }));
+
+  const keys = generateVapidKeys();
+  const header = vapidHeader(sub.endpoint, keys, 'https://sito.example.test/', 1e12);
+  const [, jwt, k] = header.match(/^vapid t=([^,]+), k=(.+)$/);
+  assert.equal(k, keys.publicKey);
+  const [h, p, sig] = jwt.split('.');
+  const claims = JSON.parse(Buffer.from(p, 'base64url'));
+  assert.deepEqual(claims, { aud: 'https://push.example.test', exp: 1e9 + 12 * 3600, sub: 'https://sito.example.test/' });
+  const pub = Buffer.from(keys.publicKey, 'base64url');
+  const key = crypto.createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: pub.subarray(1, 33).toString('base64url'), y: pub.subarray(33).toString('base64url') } });
+  assert.equal(crypto.verify('sha256', Buffer.from(`${h}.${p}`), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url')), true);
+
+  let seen = null;
+  const r = await sendPush(sub, { title: 'x' }, keys, { subject: 'https://sito.example.test/', fetchImpl: async (url, o) => ((seen = { url, o }), { ok: false, status: 410 }) });
+  assert.deepEqual(r, { ok: false, status: 410, gone: true });
+  assert.equal(seen.url, sub.endpoint);
+  assert.equal(seen.o.headers['Content-Encoding'], 'aes128gcm');
+  assert.equal(JSON.parse(decryptPayload(seen.o.body, { privateKey: phone.getPrivateKey().toString('base64url'), auth })).title, 'x');
+  await assert.rejects(sendPush(sub, 'x'.repeat(3001), keys, { subject: 's', fetchImpl: async () => ({ ok: true, status: 201 }) }));
+});

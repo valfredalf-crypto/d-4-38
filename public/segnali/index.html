@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>TR Segnali</title>
+  <meta name="theme-color" content="#0f172a">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icona-192.png">
+  <link rel="apple-touch-icon" href="icona-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="TR Segnali">
+  <style>
+    :root { color-scheme: dark; --bg: #0f172a; --card: #1e293b; --line: #334155; --text: #e2e8f0; --muted: #94a3b8; --buy: #22c55e; --sell: #ef4444; --accent: #38bdf8; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); }
+    main { max-width: 620px; margin: 0 auto; }
+    h1 { font-size: 1.5rem; margin: 0 0 2px; }
+    h2 { font-size: 1.05rem; margin: 24px 0 10px; }
+    p { margin: 8px 0; }
+    .muted { color: var(--muted); font-size: 0.9rem; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; margin-top: 14px; }
+    button { font: inherit; font-weight: 600; border: 0; border-radius: 12px; padding: 14px 16px; min-height: 48px; width: 100%; background: var(--accent); color: #082f49; cursor: pointer; }
+    button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+    button:disabled { opacity: 0.5; cursor: default; }
+    button + button { margin-top: 10px; }
+    #status { font-weight: 600; }
+    #status.ok { color: var(--buy); }
+    #status.warn { color: #fbbf24; }
+    textarea { width: 100%; min-height: 96px; margin-top: 10px; background: #0b1220; color: var(--muted); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font: 12px/1.4 ui-monospace, Consolas, monospace; word-break: break-all; }
+    ul { list-style: none; margin: 0; padding: 0; }
+    li { border-left: 4px solid var(--line); background: var(--card); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; overflow-wrap: anywhere; }
+    li.buy { border-left-color: var(--buy); }
+    li.sell { border-left-color: var(--sell); }
+    li b { display: block; }
+    li time { color: var(--muted); font-size: 0.8rem; }
+    a { color: var(--accent); }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>TR Segnali</h1>
+  <p class="muted">Notifiche di acquisto e di vendita di TR Monte Carlo, dai prezzi di LS Exchange.</p>
+
+  <section class="card" aria-live="polite">
+    <p id="status">Controllo in corso…</p>
+    <p id="hint" class="muted"></p>
+    <button id="enable" hidden>Attiva le notifiche</button>
+    <div id="code-box" hidden>
+      <p class="muted">Copia questo codice e incollalo nella chat con Claude: serve a registrare questo telefono sul PC che spedisce i segnali. Va fatto una volta sola.</p>
+      <textarea id="code" readonly aria-label="Codice di registrazione del telefono"></textarea>
+      <button id="copy">Copia il codice</button>
+    </div>
+  </section>
+
+  <h2>Segnali ricevuti</h2>
+  <ul id="list"></ul>
+  <p id="empty" class="muted">Ancora nessun segnale ricevuto su questo telefono.</p>
+
+  <p class="muted">Un segnale parte quando la condizione è confermata su due aggiornamenti di fila. Comprare: rialzo forte e stabile, rendimento atteso alto, prezzo non troppo sopra la media a 90 giorni; tra questi, i primi per guadagno netto più probabile. Vendere: calo stabile e significativo di uno strumento già segnalato o sotto osservazione.</p>
+  <p class="muted">Sono stime di un modello statistico, non una garanzia e non una consulenza finanziaria. L'app non compra e non vende nulla.</p>
+  <p><a href="../">Apri TR Monte Carlo</a></p>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const status = (text, cls = '') => { $('status').textContent = text; $('status').className = cls; };
+  const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const fromB64u = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+  async function showList() {
+    let items = [];
+    try {
+      const r = await (await caches.open('tr-segnali')).match('storico.json');
+      items = r ? await r.json() : [];
+    } catch { /* archivio non disponibile: elenco vuoto */ }
+    $('empty').hidden = items.length > 0;
+    $('list').innerHTML = items.map((i) => `<li class="${esc(i.kind)}"><b>${esc(i.title)}</b>${esc(i.body)}<br><time>${new Date(i.at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' })}</time></li>`).join('');
+  }
+
+  function showCode(sub) {
+    const j = sub.toJSON();
+    $('code').value = b64u(new TextEncoder().encode(JSON.stringify({ endpoint: j.endpoint, keys: j.keys })));
+    $('code-box').hidden = false;
+  }
+
+  async function init() {
+    showList();
+    const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    const ios = /iPad|iPhone|iPod/.test(navigator.userAgent);
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+      status('Notifiche non disponibili qui', 'warn');
+      $('hint').textContent = ios && !standalone
+        ? 'Su iPhone le notifiche funzionano solo dall\'app installata: tocca Condividi, poi «Aggiungi alla schermata Home», e apri TR Segnali da lì.'
+        : 'Questo browser non supporta le notifiche push. Prova con Chrome su Android o installa l\'app sulla schermata Home.';
+      return;
+    }
+    const reg = await navigator.serviceWorker.register('sw.js');
+    await navigator.serviceWorker.ready;
+    navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.type === 'segnale') showList(); });
+    const sub = await reg.pushManager.getSubscription();
+    if (sub && Notification.permission === 'granted') {
+      status('Notifiche attive su questo telefono', 'ok');
+      $('hint').textContent = 'Se non hai ancora dato il codice a Claude, copialo qui sotto.';
+      showCode(sub);
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      status('Notifiche bloccate', 'warn');
+      $('hint').textContent = 'Consentile dalle impostazioni del sito nel browser, poi riapri questa pagina.';
+      return;
+    }
+    status('Notifiche non ancora attive');
+    $('hint').textContent = ios && !standalone ? 'Su iPhone installa prima l\'app: Condividi → «Aggiungi alla schermata Home», poi aprila da lì.' : 'Tocca il pulsante e consenti le notifiche.';
+    $('enable').hidden = false;
+    $('enable').onclick = async () => {
+      $('enable').disabled = true;
+      try {
+        if ((await Notification.requestPermission()) !== 'granted') throw new Error('permesso negato');
+        const { publicKey } = await (await fetch('chiave.json', { cache: 'no-store' })).json();
+        const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64u(publicKey) });
+        status('Notifiche attive su questo telefono', 'ok');
+        $('hint').textContent = 'Ultimo passo: copia il codice e incollalo nella chat con Claude.';
+        $('enable').hidden = true;
+        showCode(s);
+      } catch (e) {
+        status('Attivazione non riuscita', 'warn');
+        $('hint').textContent = e.message === 'permesso negato' ? 'Hai negato il permesso: consentilo dalle impostazioni del sito e riprova.' : `Errore: ${e.message}. Riprova tra poco.`;
+        $('enable').disabled = false;
+      }
+    };
+  }
+
+  $('copy').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText($('code').value);
+    } catch {
+      $('code').select();
+      document.execCommand('copy');
+    }
+    $('copy').textContent = 'Codice copiato';
+    setTimeout(() => { $('copy').textContent = 'Copia il codice'; }, 2500);
+  };
+  init().catch((e) => { status('Errore', 'warn'); $('hint').textContent = e.message; });
+</script>
+</body>
+</html>

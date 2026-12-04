@@ -1593,11 +1593,11 @@ function cgHeads() {
 // capitale × (1 + CAGR atteso − TER)^anni − capitale, meno l'imposta sulla plusvalenza. A 5 anni coincide con la colonna
 // «Guadagno finale 5a» della classifica classica; è il valore di partenza del CAGR netto atteso, prima della riduzione per il MDD.
 const GF_COLS = [['gf365', 1, '1 anno', '1a'], ['gf1095', 3, '3 anni', '3a'], ['gf1825', 5, '5 anni', '5a']];
-const gfTitle = ([, , period]) => `Guadagno finale a ${period}, in euro sul capitale impostato e in percentuale: capitale × (1 + CAGR atteso − TER)^anni − capitale, meno l’imposta sulla plusvalenza. È il guadagno netto previsto senza riduzioni per il rischio (il CAGR netto atteso è lo stesso valore × (1 − MDD storico)). Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
+const gfTitle = ([, , period]) => `Guadagno finale a ${period}, in euro sul capitale impostato e in percentuale: capitale × (1 + CAGR atteso − TER)^anni − capitale, meno l’imposta sulla plusvalenza. È il guadagno netto previsto senza riduzioni per il rischio; sotto il valore c’è il max drawdown storico (MDD), cioè la perdita massima dal picco nello storico: il CAGR netto atteso è questo stesso guadagno × (1 − MDD). Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 function gfCell(inst, col) {
   const x = cgOf(inst, state.results[inst.symbol], col[1]);
   if (!x || !Number.isFinite(x.net)) return `<td class="num pv-col muted" title="Non disponibile: manca la previsione per questo strumento">–</td>`;
-  return `<td class="num pv-col ${cls(x.net)}" title="Guadagno finale a ${col[2]}: guadagno netto previsto, dopo costi e imposta sulla plusvalenza"><b class="big">${x.net > 0 ? '+' : ''}${Math.round(x.net * (state.settings.mc.amount || 10000)).toLocaleString('it-IT')} €</b><span class="eur">${pct(x.net, true, 1)}</span></td>`;
+  return `<td class="num pv-col ${cls(x.net)}" title="Guadagno finale a ${col[2]}: guadagno netto previsto, dopo costi e imposta sulla plusvalenza. ${x.mdd != null ? `Max drawdown storico ${pct(x.mdd, false, 0)}: ridotto del drawdown diventa ${pct(x.value, true, 1)} (colonna «CAGR netto atteso»)` : 'Max drawdown storico non disponibile'}"><b class="big">${x.net > 0 ? '+' : ''}${Math.round(x.net * (state.settings.mc.amount || 10000)).toLocaleString('it-IT')} €</b><span class="eur">${pct(x.net, true, 1)}${x.mdd != null ? ` · MDD ${pct(x.mdd, false, 0)}` : ''}</span></td>`;
 }
 function gfHeads() {
   return GF_COLS.map((col) => {

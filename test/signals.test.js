@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { sessionStart, nextSession, SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, signalView, LIVE, surging, steady, dropping, declining, overpriced, whyOf, dataOf, DATA_LABELS, ranked, liveBoard, evaluateLive, liveMessages, noteNotified, notifiedBoard, NOTIFIED } from '../lib/signals.js';
+import { realGain, sessionStart, nextSession, SIG_TYPE, buyCandidate, falling, reliable, stretch, rising, veryStrong, liveTrend, signalView, LIVE, surging, steady, dropping, declining, overpriced, whyOf, dataOf, DATA_LABELS, ranked, liveBoard, evaluateLive, liveMessages, noteNotified, notifiedBoard, NOTIFIED } from '../lib/signals.js';
 import { generateVapidKeys, vapidHeader, encryptPayload, decryptPayload, sendPush } from '../lib/webpush.js';
 
-const good = (o = {}) => ({ symbol: 'AAA', isin: 'US0000000001', name: 'Alfa', type: 'stock', leveraged: false, price: 110, avg90: 100, hW: 0.02, hW2: 0.04, hM: 0.12, hM3: 0.3, hY: 0.4, trend: 0.003, expected: 0.09, net: 0.2, balanced: 0.1, probLoss: 0.38, vol: 0.25, vol1: 0.24, ...o });
+const good = (o = {}) => ({ symbol: 'AAA', isin: 'US0000000001', name: 'Alfa', type: 'stock', leveraged: false, price: 110, avg90: 100, hW: 0.02, hW2: 0.04, hM: 0.12, hM3: 0.3, hY: 0.4, trend: 0.003, expected: 0.09, net: 0.2, expLoss: 0.1, real1: 0.02, real3: 0.05, real5: 0.1, balanced: 0.1, probLoss: 0.38, vol: 0.25, vol1: 0.24, ...o });
 
 test('acquisto: servono rialzo forte, rendimento alto, probabilità e prezzo conveniente', () => {
   assert.equal(buyCandidate(good()), true);
@@ -72,8 +72,8 @@ test('gruppi live: contano i movimenti di adesso, non le stime a 5 anni', () => 
 });
 
 test('ordine per gruppo, una società una volta sola, quadro con i quattro gruppi', () => {
-  const list = [up({ symbol: 'A', name: 'A', day: 0.09 }), up({ symbol: 'B', name: 'B', net: 0.3 }), up({ symbol: 'C', name: 'B (CDR)', net: 0.25 }), down({ symbol: 'D', name: 'D', type: 'etf' })];
-  assert.deepEqual(ranked(list, 'surge').stock.map((v) => v.symbol), ['B', 'A']); // prima chi ha il guadagno netto atteso più alto
+  const list = [up({ symbol: 'A', name: 'A', day: 0.09 }), up({ symbol: 'B', name: 'B', real5: 0.3 }), up({ symbol: 'C', name: 'B (CDR)', real5: 0.25 }), down({ symbol: 'D', name: 'D', type: 'etf' })];
+  assert.deepEqual(ranked(list, 'surge').stock.map((v) => v.symbol), ['B', 'A']); // prima chi ha il guadagno netto reale più alto
   const b = liveBoard(list);
   assert.deepEqual(Object.keys(b), ['surge', 'steady', 'fall', 'expected', 'pricey']);
   assert.deepEqual(b.fall.etf.map((v) => v.symbol), ['D']);
@@ -175,7 +175,7 @@ test('si propone di comprare solo a prezzo conveniente; oltre il 20% sopra la me
 
 test('ogni suggerimento dice perché e porta tutti i dati; ordine per importanza economica', () => {
   const etf = (o) => up({ type: 'etf', mcap: null, hM: 0.06, hM3: 0.16, tgtUp: null, ...o });
-  const list = [etf({ symbol: 'A', name: 'MSCI World Health Care', day: 0.016 }), etf({ symbol: 'B', name: 'S&P US Health Care', day: 0.025, net: 0.3 }), etf({ symbol: 'C', name: 'STOXX Europe Healthcare', day: 0.03, price: 140 })];
+  const list = [etf({ symbol: 'A', name: 'MSCI World Health Care', day: 0.016 }), etf({ symbol: 'B', name: 'S&P US Health Care', day: 0.025, real5: 0.2 }), etf({ symbol: 'C', name: 'STOXX Europe Healthcare', day: 0.03, price: 140 })];
   assert.deepEqual(ranked(list, 'surge').etf.map((v) => v.symbol), ['B', 'A']); // prima quello che può rendere di più; C è troppo caro
   const b = liveBoard(list);
   assert.deepEqual(b.pricey.etf.map((v) => v.symbol), ['C']);
@@ -185,7 +185,7 @@ test('ogni suggerimento dice perché e porta tutti i dati; ordine per importanza
   assert.equal(first.data.length, DATA_LABELS.length);
   assert.deepEqual([first.data[0], first.data[1], first.data[8]], ['110,00 €', '+2,5%', '100,00 € (prezzo +10%)']);
   assert.match(whyOf(down(), 'fall')[0], /Forte calo oggi: −7,0% \(−700 € su 10\.000 €/);
-  assert.match(first.why.join('|'), /comprando ora il guadagno netto più probabile a 5 anni è \+30,0% \(\+3\.000 € su 10\.000 €\)/);
+  assert.match(first.why.join('|'), /comprando ora il guadagno netto reale a 5 anni è \+20,0% \(\+2\.000 € su 10\.000 €\)/);
   assert.equal(dataOf(up({ avg90: null }))[8], 'n.d.');
   // nelle notifiche: ETF prima delle azioni, una scheda per strumento
   const m = liveMessages({ surge: [up({ name: 'Alfa' }), ...ranked(list, 'surge').etf] }, [], now);
@@ -194,19 +194,19 @@ test('ogni suggerimento dice perché e porta tutti i dati; ordine per importanza
 });
 
 test('prezzo conveniente = margine di guadagno: senza, lo strumento in rialzo passa tra gli sconvenienti', () => {
-  for (const o of [{ net: 0 }, { net: -0.3 }, { net: null }, { tgtUp: -0.05 }, { price: 125 }]) {
+  for (const o of [{ real5: 0 }, { real5: -0.3 }, { real5: null }, { tgtUp: -0.05 }, { price: 125 }]) {
     assert.deepEqual([surging(up(o)), steady(up({ hM3: 0.15, ...o })), overpriced(up(o))], [false, false, true], JSON.stringify(o));
   }
   assert.equal(surging(up({ tgtUp: 0.1 })), true);
   assert.equal(overpriced(up({ day: 0, hW: -0.01, net: -0.3 })), false); // non sale: non è una tentazione di acquisto
-  const why = whyOf(up({ tgtUp: -0.12, net: -0.3 }), 'pricey');
+  const why = whyOf(up({ tgtUp: -0.12, net: -0.2, expLoss: 0.1, real5: -0.3 }), 'pricey');
   assert.match(why[0], /In rialzo \(oggi \+4,0%.*non conviene comprare/);
-  assert.match(why.join('|'), /sopra l'obiettivo degli analisti \(−12%\).*non prevede guadagno: netto più probabile a 5 anni −30,0%/);
+  assert.match(why.join('|'), /sopra l'obiettivo degli analisti \(−12%\).*guadagno netto reale a 5 anni non è positivo: −30,0% \(scenario centrale −20,0%, perdite attese −10,0%\)/);
   assert.equal(surging(up({ net: 0.01, probLoss: 0.6 })), true); // basta un guadagno atteso sopra zero
   // tra gli sconvenienti, prima quelli che stanno salendo
-  const list = [up({ symbol: 'Q', name: 'Q', day: 0, hW: -0.01, price: 150 }), up({ symbol: 'P', name: 'P', net: -0.1 })];
+  const list = [up({ symbol: 'Q', name: 'Q', day: 0, hW: -0.01, price: 150 }), up({ symbol: 'P', name: 'P', net: -0.1, real5: -0.1 })];
   assert.deepEqual(ranked(list, 'pricey').stock.map((v) => v.symbol), ['P', 'Q']);
-  assert.match(liveMessages({ pricey: [list[1]] }, [], now)[0].body, /netto atteso a 5 anni −10%/);
+  assert.match(liveMessages({ pricey: [list[1]] }, [], now)[0].body, /guadagno netto reale a 5 anni −10%/);
 });
 
 test('con la verifica attiva un segnale vale solo con un prezzo di LS Exchange letto da poco', () => {
@@ -264,4 +264,21 @@ test('strumenti notificati: restano nel quadro con lo stato di adesso e data e o
   // dopo tre giorni senza altre notifiche esce dal registro
   assert.deepEqual(Object.keys(noteNotified(log, [], {}, [], now + NOTIFIED.days * 86400e3 - 1800e3)).sort(), ['A', 'C']);
   assert.deepEqual(Object.keys(noteNotified(log, [], {}, [], now + NOTIFIED.days * 86400e3 + 1)), []);
+});
+
+test('guadagno netto reale: scenario centrale meno perdite attese più il trend, lo stesso numero dell’app, e vale da soglia', () => {
+  // dati pubblicati come per Cybersecurity USD (Acc), IE00072RHT03: centrale +6,1%, perdite attese 17,9%
+  const v = signalView({ symbol: 'X', isin: 'I', name: 'N', type: 'etf' }, { priceEur: 10, changePct: 0.02, perf: { w: 0.1, w2: 0.2, m: 0.18, m3: 0.29, y: 0.6, sl: 0.005, wm: 0.016, a90: 9 } }, { sim: { netMedian: 0.0608, expLoss: 0.1794, probLoss: 0.456, vol1y: 0.36, mid: { 1: { m: 0.0144, e: 0.1035 }, 3: { netMedian: 0.0254, expLoss: 0.1556 } } }, forward: { expected: 0.0775, vol: 0.34 } });
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} ≠ ${b}`);
+  near(v.real5, 0.0608 - 0.1794);
+  near(v.real1, 0.0144 - 0.1035);
+  near(v.real3, 0.0254 - 0.1556);
+  assert.equal(surging(v), false); // sale forte, ma il guadagno netto reale è negativo: non è da comprare
+  assert.equal(overpriced(v), true);
+  assert.match(whyOf(v, 'pricey').join('|'), /guadagno netto reale a 5 anni non è positivo: −11,9% \(scenario centrale \+6,1%, perdite attese −17,9%\)/);
+  // con il segnale di acquisto del trend live si aggiunge la stessa correzione usata dall'app
+  near(realGain(good()), 0.1 + 0.25 * 0.3);
+  assert.equal(realGain(good({ real5: null })), null);
+  const d = dataOf(good());
+  assert.deepEqual(d.slice(12, 17), ['+20,0%', '−10,0%', '+9,5%', '+12,5%', '+17,5%']);
 });

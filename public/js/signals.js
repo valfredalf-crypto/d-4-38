@@ -30,10 +30,12 @@ export function signalView(inst, q, r) {
   const s = r && !r.error ? r.sim || {} : {};
   const f = r && !r.error ? r.forward || {} : {};
   const num = (x) => (fin(x) ? x : null);
+  // scenario centrale meno perdite attese (nomi brevi nei dati pubblicati, estesi nei calcoli fatti nel browser)
+  const real = (x) => (x && fin(x.netMedian ?? x.m) && fin(x.expLoss ?? x.e) ? (x.netMedian ?? x.m) - (x.expLoss ?? x.e) : null);
   return {
     symbol: inst.symbol, isin: inst.isin || null, name: inst.name, type: inst.type, leveraged: !!inst.leveraged,
     price: num(q?.priceEur), day: num(q?.changePct), mcap: num(f.mcap), tgtUp: f.tgtN >= 3 ? num(f.tgtUp) : null, avg90: num(p.a90), hW: num(p.w), hW2: num(p.w2), hM: num(p.m), hM3: num(p.m3), hY: num(p.y), trend: trendScore(p),
-    expected: num(f.expected), net: num(s.netMedian), balanced: num(s.balanced), probLoss: num(s.probLoss), vol: num(f.vol), vol1: num(s.vol1y),
+    expected: num(f.expected), net: num(s.netMedian), expLoss: num(s.expLoss), real1: real(s.mid?.[1]), real3: real(s.mid?.[3]), real5: real({ m: s.netMedian, e: s.expLoss }), balanced: num(s.balanced), probLoss: num(s.probLoss), vol: num(f.vol), vol1: num(s.vol1y),
   };
 }
 
@@ -132,11 +134,19 @@ export function tradable(v, c = LIVE) {
 }
 /**
  * Prezzo conveniente, cioè che lascia margine di guadagno comprando adesso (regola dell'utente: obbligatoria per ogni acquisto):
- * non oltre il 20% sopra la media a 90 giorni, guadagno netto più probabile del modello positivo a 5 anni a questo prezzo
- * (soglia scelta dall'utente il 4/12/2026: con il minimo al 10% restavano troppo pochi strumenti), e prezzo non sopra
+ * non oltre il 20% sopra la media a 90 giorni, guadagno netto reale a 5 anni positivo a questo prezzo, cioè scenario centrale meno
+ * perdite attese (dal 5/12/2026: con il solo scenario centrale un acquisto poteva risultare in perdita nella sezione dell'app), e prezzo non sopra
  * l'obiettivo degli analisti quando almeno 3 lo seguono. È il primo controllo di ogni acquisto: senza, il rialzo non basta.
  */
-export const goodPrice = (v, t = SIG) => fairPrice(v, t) && v.net > 0 && !(v.tgtUp < 0);
+export const goodPrice = (v, t = SIG) => fairPrice(v, t) && v.real5 > 0 && !(v.tgtUp < 0);
+/**
+ * Guadagno netto reale a 1, 3 o 5 anni: scenario centrale meno perdite attese, più la correzione del trend live. È lo stesso
+ * calcolo della colonna «Guadagno netto reale» dell'app: notifiche, suggerimenti e sezioni mostrano lo stesso numero.
+ */
+export function realGain(v, years = 5) {
+  const base = v?.[`real${years}`];
+  return fin(base) ? base + (liveTrend(v)?.adj ?? 0) : null;
+}
 
 /** Inizio della seduta di borsa in corso o, a borsa chiusa, dell'ultima: lunedì–venerdì alle 06:00 UTC (come i dati live). */
 export function sessionStart(now = Date.now()) {
@@ -181,8 +191,8 @@ const money = (x) => `${x.toLocaleString('it-IT', { useGrouping: 'always', minim
 // netto atteso (si propone prima ciò che può rendere di più), per le vendite il calo in corso.
 // Elenchi e notifiche sono in ordine decrescente di questo importo.
 export const GROUPS = {
-  surge: { side: 'buy', cls: 'buy', match: surging, impact: (v) => v.net, icon: '🚀', title: 'Forte rialzo LIVE', label: 'in forte rialzo LIVE: da comprare' },
-  steady: { side: 'buy', cls: 'buy', match: steady, impact: (v) => v.net, icon: '📈', title: 'Rialzo stabile e continuo', label: 'in rialzo stabile e continuo: da comprare' },
+  surge: { side: 'buy', cls: 'buy', match: surging, impact: (v) => realGain(v), icon: '🚀', title: 'Forte rialzo LIVE', label: 'in forte rialzo LIVE: da comprare' },
+  steady: { side: 'buy', cls: 'buy', match: steady, impact: (v) => realGain(v), icon: '📈', title: 'Rialzo stabile e continuo', label: 'in rialzo stabile e continuo: da comprare' },
   fall: { side: 'sell', cls: 'sell', match: dropping, impact: (v) => Math.min(v.day ?? 0, v.hW ?? 0), icon: '🔴', title: 'Da vendere, calo significativo', label: 'da vendere: calo significativo' },
   expected: { side: 'sell', cls: 'sell', match: declining, impact: (v) => v.hW, icon: '🔻', title: 'Da vendere, calo atteso', label: 'da vendere: calo atteso' },
   pricey: { side: 'sell', cls: 'pricey', match: overpriced, impact: (v, c) => (risingNow(v, c) ? 10 : 0) + Math.max(0, stretch(v) ?? 0), icon: '🟠', title: 'Prezzo sconveniente, non comprare', label: 'a prezzo sconveniente: non comprare' },
@@ -217,7 +227,7 @@ export function whyOf(v, key, c = LIVE) {
     const out = [];
     if (surging(v, c)) out.push(`🚀 Forte rialzo oggi: ${pc(v.day)} (${euro(v.day, c)} ${amount}; soglia ${pc(k.day)}), in una settimana a ${pc(v.hW)}`);
     if (steady(v, c)) out.push(`📈 Rialzo stabile e continuo: ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese (${euro(v.hM, c)} ${amount}), ${pc(v.hM3)} a 3 mesi, tendenza a 30 giorni positiva`);
-    out.push(`✔ Prezzo conveniente: ${st} rispetto alla media a 90 giorni (limite +20%); comprando ora il guadagno netto più probabile a 5 anni è ${pc(v.net)} (${euro(v.net, c)} ${amount})`);
+    out.push(`✔ Prezzo conveniente: ${st} rispetto alla media a 90 giorni (limite +20%); comprando ora il guadagno netto reale a 5 anni è ${pc(realGain(v))} (${euro(realGain(v), c)} ${amount})`);
     return [...out, ...target(v), ...verified(v)];
   }
   if (key !== 'pricey') return [...sellWhy(v, key, c), ...verified(v)];
@@ -225,7 +235,7 @@ export function whyOf(v, key, c = LIVE) {
   if (stretch(v) > SIG.stretch) out.push(`🟠 Prezzo ${st} rispetto alla media a 90 giorni (limite +20%)`);
   if (v.tgtUp < 0) out.push(`⚠ Prezzo sopra l'obiettivo degli analisti (${pc(v.tgtUp, 0)})`);
   else out.push(...target(v));
-  if (!(v.net > 0)) out.push(`🟠 A questo prezzo il modello non prevede guadagno: netto più probabile a 5 anni ${pc(v.net)}`);
+  if (!(v.real5 > 0)) out.push(`🟠 A questo prezzo il guadagno netto reale a 5 anni non è positivo: ${pc(realGain(v))} (scenario centrale ${pc(v.net)}, perdite attese ${fin(v.expLoss) ? pc(-v.expLoss) : 'n.d.'})`);
   return [...out, ...verified(v)];
 }
 function sellWhy(v, key, c) {
@@ -241,7 +251,7 @@ function sellWhy(v, key, c) {
   return [];
 }
 
-export const DATA_LABELS = ['Prezzo attuale', 'Oggi', '1 settimana', '14 giorni', '1 mese', '3 mesi', '1 anno', 'Tendenza a 30 giorni', 'Media a 90 giorni', 'Oscillazione in 1 anno', 'Obiettivo degli analisti', 'Rendimento atteso (modello)', 'Netto più probabile a 5 anni (modello)', 'Probabilità di guadagno a 5 anni (modello)', 'Prezzo verificato su LS Exchange'];
+export const DATA_LABELS = ['Prezzo attuale', 'Oggi', '1 settimana', '14 giorni', '1 mese', '3 mesi', '1 anno', 'Tendenza a 30 giorni', 'Media a 90 giorni', 'Oscillazione in 1 anno', 'Obiettivo degli analisti', 'Rendimento atteso (modello)', 'Scenario centrale a 5 anni (modello)', 'Perdite attese a 5 anni (modello)', 'Guadagno netto reale a 1 anno', 'Guadagno netto reale a 3 anni', 'Guadagno netto reale a 5 anni', 'Probabilità di guadagno a 5 anni (modello)', 'Prezzo verificato su LS Exchange'];
 /** Tutti i dati di uno strumento, già scritti, nell'ordine di DATA_LABELS. */
 export function dataOf(v) {
   return [
@@ -251,7 +261,7 @@ export function dataOf(v) {
     fin(v.vol1) ? `${Math.round(v.vol1 * 100)}%` : 'n.d.',
     pc(v.tgtUp, 0),
     fin(v.expected) ? `${pc(v.expected)} l'anno` : 'n.d.',
-    pc(v.net),
+    pc(v.net), fin(v.expLoss) ? pc(-v.expLoss) : 'n.d.', pc(realGain(v, 1)), pc(realGain(v, 3)), pc(realGain(v, 5)),
     fin(v.probLoss) ? `${Math.round((1 - v.probLoss) * 100)}%` : 'n.d.',
     v.checked ? stampOf(v.checked) : 'n.d.',
   ];
@@ -260,10 +270,10 @@ export function dataOf(v) {
 export const RULES_TEXT = [
   `🚀 Forte rialzo LIVE: oggi almeno ${pc(LIVE.stock.day, 0)} le azioni e ${pc(LIVE.etf.day)} gli ETF, in una settimana positiva, con il mese non in calo e la tendenza a 30 giorni positiva (non un rimbalzo dentro una discesa).`,
   `📈 Rialzo stabile e continuo: non in calo oggi, almeno ${pc(LIVE.stock.w, 0)} a 1 settimana, ${pc(LIVE.stock.m, 0)} a 1 mese e ${pc(LIVE.stock.m3, 0)} a 3 mesi (ETF ${pc(LIVE.etf.w, 0)}, ${pc(LIVE.etf.m, 0)} e ${pc(LIVE.etf.m3, 0)}), tendenza a 30 giorni positiva, oscillazioni contenute.`,
-  `✔ Prezzo conveniente, obbligatorio per comprare: non oltre il ${Math.round(SIG.stretch * 100)}% sopra la media a 90 giorni, guadagno netto più probabile a 5 anni positivo comprando ora, prezzo non sopra l'obiettivo degli analisti (quando almeno 3 lo seguono). Chi sale ma non lo rispetta sta in «prezzo sconveniente».`,
+  `✔ Prezzo conveniente, obbligatorio per comprare: non oltre il ${Math.round(SIG.stretch * 100)}% sopra la media a 90 giorni, guadagno netto reale a 5 anni positivo comprando ora (scenario centrale meno perdite attese: lo stesso «Guadagno netto reale» dell’app), prezzo non sopra l'obiettivo degli analisti (quando almeno 3 lo seguono). Chi sale ma non lo rispetta sta in «prezzo sconveniente».`,
   `🔴 Calo significativo: oggi almeno ${pc(LIVE.stock.fallDay, 0)} (ETF ${pc(LIVE.etf.fallDay)}) in una settimana negativa, oppure calo stabile da 1 settimana a 1 mese.`,
   '🔻 Calo atteso: in discesa oggi, a 1 settimana e a 14 giorni, e il modello non prevede guadagno.',
-  'Ordine: da comprare, dal guadagno netto atteso più alto; da vendere, dal calo in corso più grande (in euro su 10.000 €).',
+  'Ordine: da comprare, dal guadagno netto reale a 5 anni più alto; da vendere, dal calo in corso più grande (in euro su 10.000 €).',
   `Vale solo il prezzo di LS Exchange, la borsa di Trade Republic: ogni segnale richiede un prezzo letto dal PC negli ultimi ${LIVE.verifyMin} minuti su uno scambio di oggi. Gli strumenti senza quotazione su LS Exchange non sono segnalati.`,
   'Azioni con almeno 500 milioni di capitalizzazione, prezzo di almeno 1 €, senza leva. Il PC controlla in continuo; ogni nuovo segnale è notificato una volta al giorno.',
 ];
@@ -378,8 +388,8 @@ export function evaluateLive(views, state = {}, { now = Date.now(), watchlist = 
   return { state: next, news, sells };
 }
 
-const fair = (v) => `prezzo conveniente (${pc(stretch(v), 0)} sulla media a 90 gg), netto atteso a 5 anni ${pc(v.net, 0)}`;
-const dear = (v) => (stretch(v) > SIG.stretch ? `prezzo ${pc(stretch(v), 0)} sulla media a 90 gg` : v.tgtUp < 0 ? `prezzo sopra l'obiettivo degli analisti (${pc(v.tgtUp, 0)})` : `netto atteso a 5 anni ${pc(v.net, 0)}`);
+const fair = (v) => `prezzo conveniente (${pc(stretch(v), 0)} sulla media a 90 gg), guadagno netto reale a 5 anni ${pc(realGain(v), 0)}`;
+const dear = (v) => (stretch(v) > SIG.stretch ? `prezzo ${pc(stretch(v), 0)} sulla media a 90 gg` : v.tgtUp < 0 ? `prezzo sopra l'obiettivo degli analisti (${pc(v.tgtUp, 0)})` : `guadagno netto reale a 5 anni ${pc(realGain(v), 0)}`);
 const BRIEF = {
   surge: (v, c) => `oggi ${pc(v.day)} (${euro(v.day, c)}), 1 sett. ${pc(v.hW)}, 1 mese ${pc(v.hM)}, ${fair(v)}`,
   steady: (v, c) => `1 mese ${pc(v.hM)} (${euro(v.hM, c)}), oggi ${pc(v.day)}, 1 sett. ${pc(v.hW)}, 3 mesi ${pc(v.hM3)}, ${fair(v)}`,

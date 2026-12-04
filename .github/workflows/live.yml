@@ -36,14 +36,26 @@ jobs:
             market-cache-
             import-cache-
             universe-cache-
-      - uses: actions/cache@v4
+      # I dati dell'ultimo job live viaggiano in un solo archivio: il salvataggio della cartella con decine di migliaia di
+      # file falliva («Maximum call stack size exceeded») e ogni job ripartiva da dati vecchi, senza più finire un giro.
+      - uses: actions/cache/restore@v4
         with:
-          path: data/cache
-          key: live-cache-${{ github.run_id }}
+          path: /tmp/live-cache.tar
+          key: live-tar-none
           restore-keys: |
-            live-cache-
+            live-tar-
+      - name: Ripristino dei dati dell'ultimo job
+        run: if [ -f /tmp/live-cache.tar ]; then tar -xf /tmp/live-cache.tar -C data && rm /tmp/live-cache.tar; fi
       - id: loop
         run: node scripts/live-loop.js
+      - name: Archivio dei dati per il prossimo job
+        if: always()
+        run: tar -cf /tmp/live-cache.tar --exclude='cache/ls-feed' -C data cache && ls -la /tmp/live-cache.tar
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: /tmp/live-cache.tar
+          key: live-tar-${{ github.run_id }}
       - name: Rilancio
         if: steps.loop.outputs.restart == 'true'
         env:

@@ -18,7 +18,8 @@ import { createHash } from 'node:crypto';
 import { guard } from '../lib/guardiano.js';
 import { lsIdOf, freshQuotes, overlay } from '../lib/sentinella.js';
 import { generateVapidKeys, sendPush } from '../lib/webpush.js';
-import { signalView, evaluateLive, liveMessages, liveBoard, ranked, GROUPS, SECTIONS, DATA_LABELS, RULES_TEXT, nextSession, LIVE as RULES } from '../lib/signals.js';
+import { signalView, evaluateLive, liveMessages, liveBoard, ranked, GROUPS, SECTIONS, DATA_LABELS, RULES_TEXT, nextSession, sessionStart, LIVE as RULES } from '../lib/signals.js';
+import { isMarketHours } from './live-loop.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(ROOT);
@@ -116,8 +117,13 @@ try {
 async function buildViews(live) {
   const list = await instruments();
   const map = { ...readJson('data/ls-map.json', {}), ...readJson(path.join(CACHE, 'ls-map.json'), {}) };
-  const since = Date.now() - RULES.verifyMin * 60e3;
-  const today = new Date().toISOString().slice(0, 10);
+  // A borsa chiusa vale la fotografia della chiusura dell'ultima seduta (22:00 UTC): prezzi letti nell'ultima mezz'ora o dopo,
+  // su scambi di quel giorno. Così elenchi e sezioni restano pieni fino alla seduta successiva invece di svuotarsi (5/12/2026).
+  const open = isMarketHours();
+  const session = sessionStart();
+  const closedAt = open ? null : session + 16 * 3600e3;
+  const since = (closedAt ?? Date.now()) - RULES.verifyMin * 60e3;
+  const today = new Date(session).toISOString().slice(0, 10);
   const fresh = freshQuotes(CACHE, since);
   let checked = 0;
   const out = [];
@@ -147,7 +153,7 @@ async function buildViews(live) {
     }
     out.push(v);
   }
-  return { views: out, ids, updated, checked, c: { ...RULES, since }, stamp: `${CODE}|${live.generatedAt}|${updated}|${newest}|${checked}` };
+  return { views: out, ids, updated, checked, open, c: { ...RULES, since, closedAt }, stamp: `${CODE}|${live.generatedAt}|${updated}|${newest}|${checked}` };
 }
 
 // Gli strumenti con un segnale passano in testa alla raccolta dei prezzi sul PC (stesso numero di richieste, ordine diverso)
@@ -205,7 +211,8 @@ async function oldPageOnline() {
 }
 async function boardFile(live, vs, c, waiting) {
   const lists = liveBoard(vs, undefined, c);
-  const rules = [...RULES_TEXT, `In attesa della verifica del prezzo su LS Exchange: ${waiting} strumenti (di norma entro 15 minuti).`];
+  const closed = c.closedAt ? new Date(c.closedAt).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/Rome' }) : null;
+  const rules = [...RULES_TEXT, closed ? `Borsa chiusa: questi sono gli elenchi alla chiusura della seduta di ${closed}, con i prezzi di LS Exchange letti alla chiusura. Restano fino all'apertura della prossima seduta, poi tornano ad aggiornarsi.` : `In attesa della verifica del prezzo su LS Exchange: ${waiting} strumenti (di norma entro 15 minuti).`];
   const file = { generatedAt: live.generatedAt, checkedAt: new Date().toISOString(), sections: SECTIONS, labels: DATA_LABELS, rules, lists };
   if (!(await oldPageOnline())) return file;
   const old = (v) => ({ ...v, why: undefined, data: undefined, isin: `${v.isin || v.symbol} · ${v.why.join(' · ')}` });
@@ -252,11 +259,12 @@ function list(live, vs, c) {
 }
 
 // Un controllo: quadro dei suggerimenti, valutazione dei segnali e notifiche
-async function round(live, { views: vs, ids, updated, checked, c, stamp }) {
+async function round(live, { views: vs, ids, updated, checked, open, c, stamp }) {
   const state = readJson(STATE, {});
   const watchlist = readJson(WATCH, []);
   const waiting = writeHot(vs, ids, state, watchlist);
   await publishBoard(live, vs, stamp, c, waiting);
+  if (!open && !arg('--adesso')) return null; // a borsa chiusa niente nuove notifiche: i prezzi sono fermi
   if (arg('--adesso')) {
     // situazione di adesso, subito, senza attendere conferme né intervalli; memorizzata per non ripeterla
     const res = evaluateLive(vs, { track: state.track }, { watchlist, c: { ...c, confirm: 1 } });

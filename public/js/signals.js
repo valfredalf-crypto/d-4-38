@@ -111,6 +111,7 @@ export const LIVE = {
   minPrice: 1, // sotto 1 € i movimenti percentuali non dicono nulla
   minCap: 5e8, // azioni: capitalizzazione di almeno 500 milioni, per non segnalare titoli minuscoli e poco scambiati
   amount: 10000, // capitale di riferimento per gli importi in euro
+  single: 12, // strumenti per gruppo e tipo che ricevono ciascuno la propria notifica con la scheda completa
   named: { etf: 10, stock: 8 }, // strumenti per notifica; un gruppo lungo è spedito in più notifiche
   parts: { etf: 4, buy: 2, sell: 1 }, // notifiche al massimo per gruppo: ETF, azioni da comprare, azioni da vendere
   board: 80, // per gruppo e tipo nel quadro «Suggerimenti live» (gli ETF ci stanno tutti)
@@ -131,10 +132,11 @@ export function tradable(v, c = LIVE) {
 }
 /**
  * Prezzo conveniente, cioè che lascia margine di guadagno comprando adesso (regola dell'utente: obbligatoria per ogni acquisto):
- * non oltre il 20% sopra la media a 90 giorni, guadagno netto più probabile del modello positivo a questo prezzo, e prezzo non
- * sopra l'obiettivo degli analisti quando almeno 3 lo seguono.
+ * non oltre il 20% sopra la media a 90 giorni, guadagno netto più probabile del modello di almeno il 10% a 5 anni a questo
+ * prezzo, probabilità di guadagno di almeno il 55%, e prezzo non sopra l'obiettivo degli analisti quando almeno 3 lo seguono.
+ * È il primo controllo di ogni acquisto: senza, il rialzo non basta.
  */
-export const goodPrice = (v, t = SIG) => fairPrice(v, t) && v.net > 0 && !(v.tgtUp < 0);
+export const goodPrice = (v, t = SIG) => fairPrice(v, t) && v.net >= t.net && v.probLoss <= t.probLoss && !(v.tgtUp < 0);
 /** Forte rialzo di oggi, in una settimana già positiva (solo il movimento). */
 const surgeMove = (v, c) => tradable(v, c) && v.day >= c[v.type].day && v.hW > 0;
 /** Rialzo stabile e continuo (solo il movimento): non in calo oggi, su a 1 settimana, 14 giorni, 1 e 3 mesi (con guadagni anche prima dell'ultimo mese), tendenza positiva, oscillazione contenuta. */
@@ -160,11 +162,12 @@ const pc = (x, d = 1) => (fin(x) ? `${x >= 0 ? '+' : '−'}${Math.abs(x * 100).t
 const euro = (x, c = LIVE) => `${x >= 0 ? '+' : '−'}${Math.round(Math.abs(x) * c.amount).toLocaleString('it-IT', { useGrouping: 'always' })} €`;
 const money = (x) => `${x.toLocaleString('it-IT', { useGrouping: 'always', minimumFractionDigits: 2, maximumFractionDigits: x < 10 ? 3 : 2 })} €`;
 
-// `impact` = importanza economica del segnale: il movimento che lo fa scattare, come frazione del capitale (in euro su 10.000 €).
+// `impact` = importanza economica del segnale, come frazione del capitale (in euro su 10.000 €): per gli acquisti il guadagno
+// netto atteso (si propone prima ciò che può rendere di più), per le vendite il calo in corso.
 // Elenchi e notifiche sono in ordine decrescente di questo importo.
 export const GROUPS = {
-  surge: { side: 'buy', cls: 'buy', match: surging, impact: (v) => v.day, icon: '🚀', title: 'Forte rialzo LIVE', label: 'in forte rialzo LIVE: da comprare' },
-  steady: { side: 'buy', cls: 'buy', match: steady, impact: (v) => v.hM, icon: '📈', title: 'Rialzo stabile e continuo', label: 'in rialzo stabile e continuo: da comprare' },
+  surge: { side: 'buy', cls: 'buy', match: surging, impact: (v) => v.net, icon: '🚀', title: 'Forte rialzo LIVE', label: 'in forte rialzo LIVE: da comprare' },
+  steady: { side: 'buy', cls: 'buy', match: steady, impact: (v) => v.net, icon: '📈', title: 'Rialzo stabile e continuo', label: 'in rialzo stabile e continuo: da comprare' },
   fall: { side: 'sell', cls: 'sell', match: dropping, impact: (v) => Math.min(v.day ?? 0, v.hW ?? 0), icon: '🔴', title: 'Da vendere, calo significativo', label: 'da vendere: calo significativo' },
   expected: { side: 'sell', cls: 'sell', match: declining, impact: (v) => v.hW, icon: '🔻', title: 'Da vendere, calo atteso', label: 'da vendere: calo atteso' },
   pricey: { side: 'sell', cls: 'pricey', match: overpriced, impact: (v, c) => (risingNow(v, c) ? 10 : 0) + Math.max(0, stretch(v) ?? 0), icon: '🟠', title: 'Prezzo sconveniente, non comprare', label: 'a prezzo sconveniente: non comprare' },
@@ -206,6 +209,8 @@ export function whyOf(v, key, c = LIVE) {
   if (v.tgtUp < 0) out.push(`⚠ Prezzo sopra l'obiettivo degli analisti (${pc(v.tgtUp, 0)})`);
   else out.push(...target(v));
   if (!(v.net > 0)) out.push(`🟠 A questo prezzo il modello non prevede guadagno: netto più probabile a 5 anni ${pc(v.net)}`);
+  else if (v.net < SIG.net) out.push(`🟠 Margine di guadagno insufficiente a questo prezzo: netto più probabile a 5 anni ${pc(v.net)} (minimo ${pc(SIG.net, 0)})`);
+  if (v.probLoss > SIG.probLoss) out.push(`🟠 Probabilità di guadagno a 5 anni ${Math.round((1 - v.probLoss) * 100)}% (minimo ${Math.round((1 - SIG.probLoss) * 100)}%)`);
   return [...out, ...verified(v)];
 }
 function sellWhy(v, key, c) {
@@ -240,10 +245,10 @@ export function dataOf(v) {
 export const RULES_TEXT = [
   `🚀 Forte rialzo LIVE: oggi almeno ${pc(LIVE.stock.day, 0)} le azioni e ${pc(LIVE.etf.day)} gli ETF, in una settimana positiva.`,
   `📈 Rialzo stabile e continuo: non in calo oggi, almeno ${pc(LIVE.stock.w, 0)} a 1 settimana, ${pc(LIVE.stock.m, 0)} a 1 mese e ${pc(LIVE.stock.m3, 0)} a 3 mesi (ETF ${pc(LIVE.etf.w, 0)}, ${pc(LIVE.etf.m, 0)} e ${pc(LIVE.etf.m3, 0)}), tendenza a 30 giorni positiva, oscillazioni contenute.`,
-  `✔ Prezzo conveniente, obbligatorio per comprare: non oltre il ${Math.round(SIG.stretch * 100)}% sopra la media a 90 giorni, guadagno netto atteso positivo comprando ora, prezzo non sopra l'obiettivo degli analisti (quando almeno 3 lo seguono). Chi sale ma non lo rispetta sta in «prezzo sconveniente».`,
+  `✔ Prezzo conveniente, obbligatorio per comprare: non oltre il ${Math.round(SIG.stretch * 100)}% sopra la media a 90 giorni, guadagno netto più probabile a 5 anni di almeno il ${Math.round(SIG.net * 100)}% comprando ora, probabilità di guadagno di almeno il ${Math.round((1 - SIG.probLoss) * 100)}%, prezzo non sopra l'obiettivo degli analisti (quando almeno 3 lo seguono). Chi sale ma non lo rispetta sta in «prezzo sconveniente».`,
   `🔴 Calo significativo: oggi almeno ${pc(LIVE.stock.fallDay, 0)} (ETF ${pc(LIVE.etf.fallDay)}) in una settimana negativa, oppure calo stabile da 1 settimana a 1 mese.`,
   '🔻 Calo atteso: in discesa oggi, a 1 settimana e a 14 giorni, e il modello non prevede guadagno.',
-  'Ordine: dal più importante in euro su 10.000 € (rialzo di oggi, rialzo del mese, calo in corso, eccesso di prezzo).',
+  'Ordine: da comprare, dal guadagno netto atteso più alto; da vendere, dal calo in corso più grande (in euro su 10.000 €).',
   `Vale solo il prezzo di LS Exchange, la borsa di Trade Republic: ogni segnale richiede un prezzo letto dal PC negli ultimi ${LIVE.verifyMin} minuti su uno scambio di oggi. Gli strumenti senza quotazione su LS Exchange non sono segnalati.`,
   'Azioni con almeno 500 milioni di capitalizzazione, prezzo di almeno 1 €, senza leva. Il PC controlla in continuo; ogni nuovo segnale è notificato una volta al giorno.',
 ];
@@ -320,18 +325,30 @@ const BRIEF = {
   pricey: (v) => `${dear(v)}, oggi ${pc(v.day)}, 1 sett. ${pc(v.hW)}`,
 };
 
+const END = 'Segnale dai prezzi live, non una garanzia.';
+const rows = (v) => {
+  const d = dataOf(v);
+  return DATA_LABELS.map((l, k) => `${l}: ${d[k]}`).join('\n');
+};
+/** Scheda completa di uno strumento (lo schema chiesto dall'utente per ogni suggerimento): ISIN, perché, tutti i dati. */
+export const card = (v, key, c = LIVE) => [v.isin || v.symbol, ...whyOf(v, key, c), rows(v), END].join('\n');
+
 /**
  * Notifiche di un giro, dalla più importante: strumenti segnalati in acquisto che ora calano, poi ogni gruppo con gli ETF prima
- * delle azioni. Dentro ogni notifica gli strumenti sono in ordine di importanza economica; un gruppo lungo va in più notifiche.
+ * delle azioni. Ogni strumento da comprare o da vendere ha la sua notifica con la scheda completa (i primi `c.single` per
+ * gruppo e tipo, in ordine di importanza economica); gli altri, e i prezzi sconvenienti, vanno in un riepilogo.
  */
 export function liveMessages(news, sells = [], now = Date.now(), c = LIVE) {
   const out = [];
   for (const v of sells) {
-    out.push({ kind: 'sell', symbol: v.symbol, isin: v.isin, tag: `sell-${v.symbol}`, title: `🔴 Da vendere: ${v.name}`, body: `${v.name} (${v.isin || v.symbol}): oggi ${pc(v.day)}, 1 sett. ${pc(v.hW)}, 1 mese ${pc(v.hM)}. ${pc(v.change)} dal segnale di acquisto. Segnale dai prezzi live, non una garanzia.` });
+    out.push({ kind: 'sell', symbol: v.symbol, isin: v.isin, tag: `sell-${v.symbol}`, title: `🔴 Da vendere: ${v.name}`, body: `${v.isin || v.symbol}\n🔴 In calo: oggi ${pc(v.day)}, ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese; ${pc(v.change)} dal segnale di acquisto\n${rows(v)}\n${END}` });
   }
   for (const [key, g] of Object.entries(GROUPS)) {
     for (const [type, label] of [['etf', 'ETF'], ['stock', 'azioni']]) {
-      const all = (news[key] || []).filter((v) => v.type === type);
+      const found = (news[key] || []).filter((v) => v.type === type);
+      const solo = key === 'pricey' ? [] : found.slice(0, c.single);
+      for (const v of solo) out.push({ kind: g.side, symbol: v.symbol, isin: v.isin, tag: `${key}-${v.symbol}`, title: `${g.icon} ${g.side === 'buy' ? 'Da comprare' : 'Da vendere'} (${type === 'etf' ? 'ETF' : 'azione'}): ${v.name}`, body: card(v, key, c) });
+      const all = found.slice(solo.length);
       if (!all.length) continue;
       const per = c.named[type];
       const parts = Math.min(Math.ceil(all.length / per), type === 'etf' ? c.parts.etf : c.parts[g.side]);
@@ -340,8 +357,8 @@ export function liveMessages(news, sells = [], now = Date.now(), c = LIVE) {
         const more = p === parts - 1 ? all.length - parts * per : 0;
         out.push({
           kind: g.side, symbol: null, isin: null, tag: `${key}-${type}-${now}-${p}`,
-          title: `${g.icon} ${g.title}: ${all.length} ${label}${parts > 1 ? ` (${p + 1}/${parts})` : ''}`,
-          body: `${list.map((v, i) => `${p * per + i + 1}. ${v.name} (${v.isin || v.symbol}): ${BRIEF[key](v, c)}`).join(' · ')}${more > 0 ? ` · e altri ${more} in «Suggerimenti live»` : ''}. In ordine di importo su ${c.amount.toLocaleString('it-IT', { useGrouping: 'always' })} €. Segnali dai prezzi live, non una garanzia.`,
+          title: `${g.icon} ${g.title}: ${solo.length ? 'altri ' : ''}${all.length} ${label}${parts > 1 ? ` (${p + 1}/${parts})` : ''}`,
+          body: `${list.map((v, i) => `${solo.length + p * per + i + 1}. ${v.name} (${v.isin || v.symbol}): ${BRIEF[key](v, c)}`).join(' · ')}${more > 0 ? ` · e altri ${more} in «Suggerimenti live»` : ''}. In ordine di importo su ${c.amount.toLocaleString('it-IT', { useGrouping: 'always' })} €. Segnali dai prezzi live, non una garanzia.`,
         });
       }
     }

@@ -1832,7 +1832,7 @@ function stablePositions(days) {
   if (st && st.ver === ver && st.cfg === cfg) return st.pos;
   const arr = [];
   for (const i of state.instruments) {
-    const v = npCached(i, days)?.median;
+    const v = npCached(i, days)?.real; // lo stesso valore mostrato nella cella (mediano meno perdite attese)
     if (Number.isFinite(v)) arr.push([i.symbol, v]);
   }
   arr.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
@@ -2957,7 +2957,7 @@ function sortRows(rows) {
 function sortRowsBase(rows) {
   const { key, dir } = state.view.sort;
   const k = key === 'rank' ? (shortMode() ? npSortKey() : 'projOpt') : key;
-  if (shortMode() && /^np\d+$/.test(k)) {
+  if (shortMode() && !liveMode() && /^np\d+$/.test(k)) {
     const pos = stablePositions(Number(k.slice(2)));
     return rows.sort((a, b) => {
       const pa = pos.get(a.inst.symbol);
@@ -2991,6 +2991,12 @@ function rankMap(rows) {
     // sezioni del vademecum: la posizione è quella per aderenza
     const ranked = rows.filter((r) => r.vmScore != null).sort((a, b) => b.vmScore - a.vmScore);
     return new Map(ranked.map((r, k) => [r.inst.symbol, k + 1]));
+  }
+  if (liveMode()) {
+    // sezioni live: posizione per netto più probabile COMPRANDO ADESSO del periodo scelto, lo stesso valore delle celle
+    const k = npSortKey();
+    const ranked = rows.filter((r) => Number.isFinite(r[k])).sort((a, b) => b[k] - a[k] || a.name.localeCompare(b.name));
+    return new Map(ranked.map((r, n) => [r.inst.symbol, n + 1]));
   }
   // La posizione in classifica è sempre per guadagno netto 5a (algoritmo 019) decrescente, indipendentemente dall'ordinamento scelto.
   if (shortMode()) {

@@ -25,10 +25,11 @@ import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
 import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
-import { signalView, liveTrend, SIG, LIVE, stampOf } from './signals.js';
-import { buyNet, buyReal, expectedLoss } from './buynet.js';
+import { signalView, liveTrend, SIG, LIVE } from './signals.js';
+import { buyNet, buyReal, buyDist, expectedLoss, gapNote, shownCompare, shownRanks, buyPrices, priceNote, buyWhen, liveWords, riseNote, costNote } from './buynet.js';
+import { pct, pctSigned, eur, eur0, eurSigned, signClass, netLines, cls } from './format.js';
 import { parseShotText, shotIndex, matchShotName, sureMatch, applyShot } from './portfolio-shot.js';
-import { project, mddAdjusted, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
+import { project, mddAdjusted, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, trendState, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
 // Rendimenti passati netti con le stesse regole del guadagno netto (costi ordine, spread, tasse).
 function netPerf(gross, inst) {
@@ -173,22 +174,9 @@ async function api(path, opts) {
 }
 
 // ---------- formattazione
+// percentuali, importi in euro e colore dal segno (pct, eur, eur0, cls) stanno in format.js: funzioni pure, provate dai test
 const nf2 = new Intl.NumberFormat('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const eur0 = (x) => String(Math.round(x)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €';
 const nf1 = new Intl.NumberFormat('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const nf4 = new Intl.NumberFormat('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
-function pct(x, sign = false, digits = 1) {
-  if (x == null || !Number.isFinite(x)) return '–';
-  const s = (x * 100).toLocaleString('it-IT', { minimumFractionDigits: digits, maximumFractionDigits: digits });
-  return (sign && x > 0 ? '+' : '') + s + '%';
-}
-function eur(x) {
-  if (x == null || !Number.isFinite(x)) return '–';
-  return (x >= 1 ? nf2 : nf4).format(x) + ' €';
-}
-function cls(x) {
-  return x > 0 ? 'pos' : x < 0 ? 'neg' : '';
-}
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
@@ -949,12 +937,18 @@ function npStats(inst, days, anyPrice = false) {
   const ter = pp.ter || 0;
   const base = Number.isFinite(pp.cagrShort) ? pp.cagrShort : pp.cagr; // previsione analisti / verificata / sottostante
   let net;
-  let trend = null; // fino a 1 anno: true se la tendenza recente è confermata dalla previsione e quindi entra nel calcolo
+  let trend = null; // sotto 1 anno: stato della tendenza recente nel calcolo (trendState in projection.js); null da 1 anno in su
+  let trendRho = null; // peso della tendenza usato (automatico 0 o 1, oppure impostato a mano nel Portafoglio)
+  let trendCapped = false; // tendenza limitata al rendimento annuo previsto
+  let rateLong = null; // da 1 anno in su: rendimento atteso di lungo periodo usato dopo la validità della previsione
+  let rateYears = null; // da 1 anno in su: per quanti anni vale la previsione di partenza
   if (y < 1) {
     const rho = Number.isFinite(state.portfolio?.momRho) ? state.portfolio.momRho : null;
     const t = autoShort({ base, ter, vol: pp.vol, mom: r.mom, years: y, view: pp.shortView, evidence: pp.evidence, rho });
     net = t.net;
-    trend = !!t.rho;
+    trend = trendState(t);
+    trendRho = t.rho;
+    trendCapped = !!t.capped;
   } else {
     // il prezzo obiettivo degli analisti è a 12 mesi: vale per il primo anno; dopo, crescita di lungo periodo (fondamentali/modello)
     // ogni previsione vale per il suo orizzonte: prezzo obiettivo 12 mesi, previsioni verificate fino alla loro data
@@ -963,6 +957,8 @@ function npStats(inst, days, anyPrice = false) {
     // lo stesso della classifica a 5 anni; non il solo CAGR dai fondamentali
     const long = Number.isFinite(r.forward?.expected) && !state.view.scenario ? r.forward.expected : pp.cagr;
     const g = (1 + base - ter) ** vy * (1 + long - ter) ** (y - vy);
+    rateLong = long;
+    rateYears = vy;
     net = g > 0 ? g ** (1 / y) - 1 : -0.99;
   }
   net = smoothNet(inst, days, net); // media mobile degli ultimi aggiornamenti: niente oscillazioni tra un ricalcolo e l'altro
@@ -974,7 +970,7 @@ function npStats(inst, days, anyPrice = false) {
   // filtri usano `real`; le regole delle altre sezioni restano sul mediano (`median`), che la cella mostra sotto il valore.
   const el = Number.isFinite(h.lnMean) ? expectedLoss(h.lnMean, h.sigma, Number.isFinite(pp.tax) ? pp.tax : 0.26, h.costs / cap) : null;
   const real = el != null ? Math.max(-1, med / cap - el) : med / cap;
-  return { median: med / cap, expLoss: el, real, realEur: real * cap, mean: avg / cap, p: h.pProfit, pxF: priceFactor(inst, r, 1 + h.medianGross, y), p10Eur: h.p10Net != null ? Math.max(-cap, h.p10Net) : null, medianEur: med, meanEur: avg, rate: base, periodMove: h.mu, trend, estimated: !!r.estimated, src: pp.shortSrc || null, dist: Number.isFinite(h.lnMean) ? { lnMean: h.lnMean, sigma: h.sigma, tax: Number.isFinite(pp.tax) ? pp.tax : 0.26, costs: h.costs / cap, vol: pp.vol } : null };
+  return { median: med / cap, expLoss: el, real, realEur: real * cap, mean: avg / cap, p: h.pProfit, pxF: priceFactor(inst, r, 1 + h.medianGross, y), p10Eur: h.p10Net != null ? Math.max(-cap, h.p10Net) : null, medianEur: med, meanEur: avg, rate: base, ter, periodMove: h.mu, trend, trendRho, trendCapped, rateLong, rateYears, estimated: !!r.estimated, src: pp.shortSrc || null, dist: Number.isFinite(h.lnMean) ? { lnMean: h.lnMean, sigma: h.sigma, tax: Number.isFinite(pp.tax) ? pp.tax : 0.26, costs: h.costs / cap, vol: pp.vol } : null };
 }
 // Chiave delle impostazioni che influenzano il «netto più probabile» (calcolata al massimo ogni 50 ms: serve a ogni riga)
 let npCfgCache = { at: -1, key: '' };
@@ -1549,18 +1545,18 @@ function poPP(i, r, cagr) {
 // volatilità annua usata dal modello per le previsioni, per 100. Esempio: 20% ÷ 25% × 100 = 80. Più alto è meglio.
 // [chiave, giorni, periodo, etichetta breve]
 const EV_COLS = [['ev365', 365, '1 anno', '1a'], ['ev730', 730, '2 anni', '2a'], ['ev1095', 1095, '3 anni', '3a'], ['ev1825', 1825, '5 anni', '5a']];
-function evOf(inst, days) {
+function evOf(inst, days, lv = null) {
   const r = state.results[inst.symbol];
   const v = r && !r.error ? r.forward?.vol : null;
   const vol = Number.isFinite(v) && v > 0 ? v : null;
-  const e = rgCached(inst, days)?.eff;
+  const e = rgCached(inst, days, lv)?.eff;
   const eff = Number.isFinite(e) ? e : null;
   return { eff, vol, ratio: eff != null && vol ? (eff / vol) * 100 : null };
 }
 const evNum = (x) => `${x < 0 ? '−' : ''}${Math.round(Math.abs(x)).toLocaleString('it-IT')}`;
 const evTitle = ([, , period]) => `Guadagno netto efficiente a ${period} ÷ volatilità × 100. Guadagno netto efficiente: guadagno sicuro che vale quanto l’insieme incerto degli esiti del periodo, già netto di imposta e costi. Volatilità: quella annua usata dal modello per le previsioni. Esempio: guadagno efficiente 20% e volatilità 25% danno 80. Più alto è meglio: più guadagno efficiente per ogni punto di volatilità. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
-function evCell(inst, col, extra = '') {
-  const x = evOf(inst, col[1]);
+function evCell(inst, col, extra = '', v = null) {
+  const x = evOf(inst, col[1], v);
   if (x.ratio == null) return `<td class="num pv-col${extra} muted" title="Non disponibile: manca la previsione a ${col[2]} o la volatilità per questo strumento">–</td>`;
   return `<td class="num pv-col${extra} ${cls(x.ratio)}" title="Guadagno netto efficiente ${pct(x.eff, true, 1)} ÷ volatilità ${pct(x.vol, false, 1)} × 100"><b class="big">${evNum(x.ratio)}</b><span class="eur">effic. ${pct(x.eff, true, 1)} · vol ${pct(x.vol, false, 0)}</span></td>`;
 }
@@ -1630,7 +1626,7 @@ function gfOf(i, r, y) {
   let buy = null;
   const lv = liveMode() ? lvData().get(i.symbol) : null;
   if (lv) {
-    const base = state.priced[i.symbol] > 0 ? state.priced[i.symbol] : state.quotes[i.symbol]?.priceEur;
+    const base = forecastBase(i.symbol);
     const vol = Number.isFinite(r.forward?.vol) && r.forward.vol > 0.001 ? r.forward.vol : sim.annualVol;
     const b = buyReal({ median: x.median, expLoss: x.expLoss, probLoss: x.probLoss, sigma: vol > 0 ? vol * Math.sqrt(y) : null, tax: Number.isFinite(sim.taxRate) ? sim.taxRate / 100 : 0.26, costs: (2 * (state.settings.mc.orderCost ?? 1)) / (state.settings.mc.amount || 10000) }, base, lv.price);
     if (!b) return null;
@@ -1693,13 +1689,16 @@ function gfCell(inst, col) {
   const x = gfOf(inst, state.results[inst.symbol], col[1]);
   if (!x) return `<td class="num pv-col muted" title="Non disponibile: mancano gli scenari simulati a ${col[2]} per questo strumento${liveMode() ? ', oppure non è calcolabile dal prezzo di acquisto (prezzo di LS Exchange troppo lontano dal prezzo della previsione, o volatilità sconosciuta)' : ''}">–</td>`;
   const amount = state.settings.mc.amount || 10000;
-  const e = (z) => `${z > 0 ? '+' : z < 0 ? '−' : ''}${Math.round(Math.abs(z) * amount).toLocaleString('it-IT')} €`;
+  const e = (z) => eurSigned(z * amount); // segno sul valore arrotondato (mai «−0 €» o «+0 €»), punto delle migliaia: format.js
   const p = x.probGain != null ? `${Math.round(x.probGain * 100)}%` : null;
   const t = x.trend;
   const tTip = t ? `; trend live: ${LS_LABEL[t.signal]} ${e(t.adj)}` : '; trend live: nessun segnale';
   const tSub = t ? ` · ${t.adj >= 0 ? '▲' : '▼'} trend ${e(t.adj)}` : '';
-  const bTip = x.buy ? `Comprando adesso a ${eur(x.buy.price)} (LS Exchange${x.buy.checked ? `, verificato ${stampOf(x.buy.checked)}` : ''}${Math.abs(x.buy.moved) >= 0.0005 ? `; la previsione è calcolata a ${eur(x.buy.base)}` : ''}), ricalcolato a ogni nuova lettura del prezzo. ` : '';
-  return `<td class="num pv-col ${cls(x.value)}" title="${bTip}Scenario centrale a ${col[2]} ${e(x.median)} − perdite attese ${e(x.expLoss).replace('+', '')}${tTip} = ${e(x.value)} (${pct(x.value, true, 1)})${p ? `; probabilità di guadagno ${p}` : ''}"><b class="big">${e(x.value)}</b><span class="eur">${pct(x.value, true, 1)} · centrale ${e(x.median)} − perdite ${e(x.expLoss).replace('+', '')}${tSub}${p ? ` · P ${p}` : ''}</span></td>`;
+  // sezioni live: da quale prezzo è calcolato («comprando adesso» solo a borsa aperta) e distanza dal prezzo della previsione
+  const bWhen = x.buy ? buyWhen(eur(x.buy.price), x.buy.checked) : '';
+  const bGap = x.buy ? gapNote(x.buy.moved, eur(x.buy.base), (z) => pct(z, false, 1)) : '';
+  const bTip = x.buy ? `${bWhen.charAt(0).toUpperCase()}${bWhen.slice(1)}${bGap ? `; ${bGap}` : ''}. Ricalcolato a ogni nuova lettura del prezzo. ` : '';
+  return `<td class="num pv-col ${signClass(x.value * amount)}" title="${bTip}Scenario centrale a ${col[2]} ${e(x.median)} − perdite attese ${e(x.expLoss).replace('+', '')}${tTip} = ${e(x.value)} (${pctSigned(x.value)})${p ? `; probabilità di guadagno ${p}` : ''}"><b class="big">${e(x.value)}</b><span class="eur">${pctSigned(x.value)} · centrale ${e(x.median)} − perdite ${e(x.expLoss).replace('+', '')}${tSub}${p ? ` · P ${p}` : ''}</span></td>`;
 }
 function gfHeads() {
   return GF_COLS.map((col) => {
@@ -1717,7 +1716,7 @@ const PV_COLS = [
   ['pv1095x25', 1095, 0.25, 'vol3y', '3 anni', '3a'],
   ['pv1095x50', 1095, 0.5, 'vol3y', '3 anni', '3a'],
 ];
-function pvOf(inst, [, days, thr, volKey]) {
+function pvOf(inst, [, days, thr, volKey], lv = null) {
   const r = state.results[inst.symbol];
   const v = r && !r.error ? r.sim?.[volKey] : null;
   // Volatilità realizzata molto diversa da quella usata dal modello per le previsioni (meno di un terzo o più del triplo:
@@ -1726,14 +1725,14 @@ function pvOf(inst, [, days, thr, volKey]) {
   const mv = r && !r.error ? r.forward?.vol : null;
   const coherent = !(mv > 0) || (v >= mv / 3 && v <= mv * 3);
   const vol = Number.isFinite(v) && v > 0 && coherent ? v : null;
-  const d = distCached(inst, days);
+  const d = distCached(inst, days, lv);
   const p = d ? probNetAtLeast(d, thr) : null;
   return { p: Number.isFinite(p) ? p : null, vol, odd: Number.isFinite(v) && v > 0 && !coherent, ratio: Number.isFinite(p) && vol ? p / vol : null };
 }
 const pvTitle = ([, , thr, , period]) => `Probabilità di un guadagno netto di almeno +${Math.round(thr * 100)}% a ${period} (dopo costi e imposte, dalla distribuzione delle previsioni) divisa per la volatilità annua realizzata ${period === '1 anno' ? 'nell’ultimo anno' : 'negli ultimi 3 anni'} (deviazione standard dei rendimenti settimanali, annualizzata). Più alto è meglio: più probabilità di un guadagno alto per ogni punto di volatilità. Esempio: probabilità 40% e volatilità 25% danno 1,60. Stima del modello, non una garanzia. Tocca per ordinare dal più alto.`;
 const pvLabel = ([, , thr, , period, s]) => [`P(netto ≥ +${Math.round(thr * 100)}%) ${period} ÷ volatilità`, `P≥${Math.round(thr * 100)}% ${s} ÷ vol`];
-function pvCell(inst, col, extra = '') {
-  const x = pvOf(inst, col);
+function pvCell(inst, col, extra = '', v = null) {
+  const x = pvOf(inst, col, v);
   if (x.ratio == null) return `<td class="num pv-col${extra} muted" title="${x.odd ? 'Non calcolato: la volatilità misurata è troppo diversa da quella usata dal modello per le previsioni (titolo quasi fermo o dati anomali), il rapporto non sarebbe attendibile' : x.vol == null ? `Volatilità non disponibile: lo storico non copre ${col[4] === '1 anno' ? 'l’ultimo anno' : 'gli ultimi 3 anni'} (o i dati con questo indicatore non sono ancora arrivati)` : 'Previsione non disponibile per questo periodo'}">–</td>`;
   return `<td class="num pv-col${extra}" title="Probabilità ${pct(x.p, false, 1)} ÷ volatilità ${pct(x.vol, false, 1)}"><b class="big">${nf2.format(x.ratio)}</b><span class="eur">P ${pct(x.p, false, 0)} · vol ${pct(x.vol, false, 0)}</span></td>`;
 }
@@ -1761,8 +1760,17 @@ function npColsStyle(last) {
   const css = `@media (max-width: 640px) { body.np-mode #table th:nth-child(n+3):nth-child(-n+${last}), body.np-mode #table td:nth-child(n+3):nth-child(-n+${last}) { display: table-cell !important; } body.np-mode #table th:nth-child(n+${last + 1}), body.np-mode #table td:nth-child(n+${last + 1}) { display: none !important; } }`;
   if (st.textContent !== css) st.textContent = css;
 }
-function distCached(inst, d) {
-  return npShown(inst, d)?.dist ?? null;
+// v = voce del quadro dei segnali (solo sezioni live): distribuzione vista dal prezzo di acquisto, la stessa della cella
+// «comprando adesso» (npBuy, buyDist in buynet.js); null se non è calcolabile su quel prezzo. Senza v: quella della previsione.
+// Parametro esplicito, nessun controllo della sezione aperta qui dentro: i criteri in memoria delle altre sezioni non cambiano.
+const buyDistMemo = new WeakMap(); // distribuzione della previsione → { key: 'prezzo della previsione|prezzo di acquisto|spread', dist }
+function distCached(inst, d, v = null) {
+  const dist = npShown(inst, d)?.dist ?? null;
+  if (!dist || !v) return dist;
+  const key = `${forecastBase(v.symbol)}|${v.price}|${buySpread()}`;
+  let m = buyDistMemo.get(dist);
+  if (!m || m.key !== key) buyDistMemo.set(dist, (m = { key, dist: buyDist(dist, forecastBase(v.symbol), v.price, buySpread()) }));
+  return m.dist;
 }
 // Prudenza (avversione al rischio) del guadagno netto efficiente che cresce con la volatilità annua dello strumento:
 // minima (0,5) fino al 15%, poi sale fino a 3 per i molto volatili. Verificata sui dati storici (backtest a 1 anno su 50
@@ -1785,8 +1793,8 @@ function ceAtGamma(ce, gamma) {
   }
   return ce[ks[ks.length - 1]];
 }
-function rgCached(inst, d) {
-  const dist = distCached(inst, d);
+function rgCached(inst, d, v = null) {
+  const dist = distCached(inst, d, v);
   if (!dist) return null;
   if (dist.rg === undefined) {
     const annualVol = Number.isFinite(dist.vol) ? dist.vol : dist.sigma / Math.sqrt(Math.max(d / 365, 1e-6));
@@ -2016,38 +2024,52 @@ const npCols = () => (liveMode() ? [...NP_PERIODS.filter(([d]) => LV_PERIODS.inc
 // Netto più probabile COMPRANDO ADESSO (regola dell'utente, 5/12/2026; calcolo in buynet.js): la previsione del periodo vista dal
 // prezzo di acquisto, cioè il prezzo di LS Exchange verificato dal PC (`v`, voce del quadro dei segnali), invece che dal prezzo su
 // cui è stata calcolata. Stesso rialzo atteso (con la tendenza recente solo se confermata dalla previsione) e stessa volatilità:
-// se oggi il prezzo è già salito, quella parte del rialzo è già avvenuta e non resta da guadagnare. null se la previsione non ha
-// una distribuzione o i due prezzi non sono confrontabili: nelle sezioni live non si mostra al suo posto un numero calcolato su un altro prezzo.
+// se il prezzo di acquisto è più alto del prezzo della previsione, quella parte del rialzo è già avvenuta e non resta da guadagnare;
+// se è più basso il guadagno NON aumenta (la distanza può venire da un'altra fonte o da una lettura più vecchia: non è uno sconto).
+// null se la previsione non ha una distribuzione o i due prezzi non sono confrontabili: nelle sezioni live non si mostra al suo
+// posto un numero calcolato su un altro prezzo.
+// Prezzo su cui è calcolata la previsione di uno strumento: quello dei dati pubblicati; se manca, l'ultima quotazione
+const forecastBase = (symbol) => (state.priced[symbol] > 0 ? state.priced[symbol] : state.quotes[symbol]?.priceEur);
+// Spread di azioni ed ETF impostato dall'utente (lo stesso degli scenari simulati), in frazione: il prezzo di LS Exchange è la media
+// tra prezzo di acquisto e prezzo di vendita, quindi comprare e rivendere costa lo spread. Predefinito 0: non cambia nulla.
+const buySpread = () => Math.max(0, Number(state.settings.mc.spreadPct) || 0) / 100;
 function npBuy(x, v) {
   if (!x || !v) return null;
-  const base = state.priced[v.symbol] > 0 ? state.priced[v.symbol] : state.quotes[v.symbol]?.priceEur;
-  const b = buyNet(x.dist, base, v.price);
+  const base = forecastBase(v.symbol);
+  const b = buyNet(x.dist, base, v.price, buySpread());
   if (!b) return null;
   const cap = state.settings.mc.amount || 10000;
   const real = Math.max(-1, b.real);
-  return { ...x, median: b.median, medianEur: b.median * cap, expLoss: b.expLoss, real, realEur: real * cap, mean: null, meanEur: null, p: b.p, p10Eur: b.p10 * cap, buy: { ...b, price: v.price, base, checked: v.checked ?? null, target: base * (x.pxF ?? Math.exp(x.dist.lnMean)) } };
+  // prezzo più probabile senza i dividendi distribuiti nel periodo (pxF), variazione del solo prezzo dal prezzo di acquisto e parte dei dividendi
+  const grossF = Math.exp(x.dist.lnMean);
+  const px = buyPrices(base, v.price, x.pxF ?? grossF, grossF);
+  return { ...x, median: b.median, medianEur: b.median * cap, expLoss: b.expLoss, real, realEur: real * cap, mean: null, meanEur: null, p: b.p, p10Eur: b.p10 * cap, buy: { ...b, price: v.price, base, checked: v.checked ?? null, target: px?.target ?? null, diff: px?.diff ?? null, divs: px?.divs ?? 0 } };
 }
 // Cella del netto più probabile di un periodo. Nelle sezioni live il valore è «comprando adesso» (npBuy): la cella dice da quale
 // prezzo di acquisto, con quale rialzo atteso e con quale volatilità è calcolato, e mostra il caso sfavorevole (1 su 10).
 function npCell(r, d, l) {
   const x = r.npShow?.(d);
-  if (!x) return `<td class="num muted"${liveMode() ? ' title="Non calcolabile comprando adesso: per questo periodo manca la previsione con la volatilità, oppure il prezzo di LS Exchange è troppo lontano dal prezzo su cui è stata calcolata la previsione."' : ''}>–</td>`;
+  if (!x) return `<td class="num muted"${liveMode() ? ` title="Non calcolabile ${liveWords().buy}: per questo periodo manca la previsione con la volatilità, oppure il prezzo di LS Exchange è troppo lontano dal prezzo su cui è stata calcolata la previsione."` : ''}>–</td>`;
   const cap = state.settings.mc.amount || 10000;
-  const eurS = (z) => `${z > 0 ? '+' : z < 0 ? '−' : ''}${Math.round(Math.abs(z)).toLocaleString('it-IT')} €`;
-  const loss = x.expLoss != null ? `${Math.round(x.expLoss * cap).toLocaleString('it-IT')} €` : null;
+  // importi con il segno deciso sul valore arrotondato (mai «−0 €» o «+0 €»), segno meno tipografico e punto delle migliaia: format.js
+  const loss = x.expLoss != null ? eur0(x.expLoss * cap) : null;
   const val = Number.isFinite(x.realEur) ? x.realEur : x.medianEur;
-  const sum = loss ? `più probabile ${eurS(x.medianEur)} − perdite attese ${loss} = ${eurS(val)} (${pct(x.real, true, 1)}) su ${eur0(cap)}; perdite attese = probabilità di perdere × quanto si perde` : `più probabile ${eurS(x.medianEur)}; perdite attese non calcolabili (manca la volatilità)`;
-  const sub = `${pct(x.real ?? x.median, true, 1)}${loss ? ` · più prob. ${eurS(x.medianEur)} − perdite ${loss}` : ''}${x.p != null ? ` · P ${pct(x.p, false, 0)}` : ''}`;
+  const sum = loss ? `più probabile ${eurSigned(x.medianEur)} − perdite attese ${loss} = ${eurSigned(val)} (${pctSigned(x.real)}) su ${eur0(cap)}; perdite attese = probabilità di perdere × quanto si perde` : `più probabile ${eurSigned(x.medianEur)}; perdite attese non calcolabili (manca la volatilità)`;
+  // righe sotto il valore grande, una sotto l'altra (netLines in format.js): le celle non vanno a capo e una riga sola con tutto
+  // raddoppiava la larghezza della colonna sul telefono
+  const sub = netLines({ real: x.real ?? x.median, p: x.p, medianEur: x.medianEur, lossEur: x.expLoss != null ? x.expLoss * cap : null }).map((t) => `<span class="eur">${t}</span>`).join('');
   const b = x.buy;
   if (b) {
     const vol = x.dist?.vol;
-    const moved = Math.abs(b.moved) < 0.0005 ? '' : ` (la previsione è calcolata a ${eur(b.base)}: ${b.moved > 0 ? `il ${pct(b.moved, false, 1)} di rialzo è già avvenuto e non resta da guadagnare` : `il prezzo di acquisto è più basso del ${pct(-b.moved, false, 1)}`})`;
-    const trend = x.trend === true ? ', con la tendenza recente (confermata dalla previsione)' : x.trend === false ? ', senza la tendenza recente (non confermata dalla previsione)' : '';
-    const tip = `${l}, comprando adesso a ${eur(b.price)} (LS Exchange${b.checked ? `, verificato ${stampOf(b.checked)}` : ''}) · prezzo più probabile ${eur(b.target)}: dal prezzo di acquisto ${pct(b.gross, true, 1)} lordo${moved} · rialzo atteso dalla previsione ${pct(x.rate, true, 1)}/anno${trend} · volatilità ${Number.isFinite(vol) ? `${pct(vol, false, 0)} l’anno` : 'n.d.'}: circa 2 casi su 3 tra ${eurS(b.low * cap)} e ${eurS(b.high * cap)}, in 1 caso su 10 peggio di ${eurS(b.p10 * cap)} · ${sum}, dopo imposta e costi · probabilità di guadagno ${Math.round(b.p * 100)}%${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''} · ricalcolato a ogni nuova lettura del prezzo · stima, non una garanzia`;
-    return `<td class="num ${cls(val)}" title="${tip}"><b class="big">${eurS(val)}</b><span class="eur">${sub}</span></td>`;
+    const gap = gapNote(b.moved, eur(b.base), (z) => pct(z, false, 1)); // distanza dal prezzo della previsione: più alto = tolta dal guadagno, più basso = non contata
+    const moved = gap ? ` (${gap})` : '';
+    // rialzo del periodo davvero usato (tendenza recente, rendimento di lungo periodo, media con gli ultimi aggiornamenti): riseNote in buynet.js
+    const rise = riseNote({ days: d, periodMove: x.periodMove, rate: x.rate, ter: x.ter, trend: x.trend, trendRho: x.trendRho, capped: x.trendCapped, rateLong: x.rateLong, rateYears: x.rateYears });
+    const tip = `${l}, ${buyWhen(eur(b.price), b.checked)} · ${priceNote(b)}${moved} · ${rise} · volatilità ${Number.isFinite(vol) ? `${pct(vol, false, 0)} l’anno` : 'n.d.'}: circa 2 casi su 3 tra ${eurSigned(b.low * cap)} e ${eurSigned(b.high * cap)}, in 1 caso su 10 peggio di ${eurSigned(b.p10 * cap)} · ${sum}, ${costNote(b.spread)} · probabilità di guadagno ${Math.round(b.p * 100)}%${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''} · ricalcolato a ogni nuova lettura del prezzo · stima, non una garanzia`;
+    return `<td class="num ${signClass(val)}" title="${tip}"><b class="big">${eurSigned(val)}</b>${sub}</td>`;
   }
-  const tip = `${x.penny ? 'Titolo a centesimi (prezzo sotto 0,50 €): previsione poco affidabile, fuori dalla classifica. ' : ''}${l}: ${sum} · atteso (media) ${Math.round(x.meanEur)} € · probabilità di guadagno ${x.p != null ? Math.round(x.p * 100) + '%' : 'n.d.'} · previsione ${pct(x.rate, true, 1)}/anno${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''}`;
-  return `<td class="num ${cls(val)}" title="${tip}"><b class="big">${eurS(val)}</b><span class="eur">${sub}</span></td>`;
+  const tip = `${x.penny ? 'Titolo a centesimi (prezzo sotto 0,50 €): previsione poco affidabile, fuori dalla classifica. ' : ''}${l}: ${sum} · atteso (media) ${eurSigned(x.meanEur)} · probabilità di guadagno ${x.p != null ? Math.round(x.p * 100) + '%' : 'n.d.'} · previsione ${pct(x.rate, true, 1)}/anno${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''}`;
+  return `<td class="num ${signClass(val)}" title="${tip}"><b class="big">${eurSigned(val)}</b>${sub}</td>`;
 }
 let lvMemo = { key: null, map: new Map() };
 function lvData() {
@@ -2063,7 +2085,7 @@ function lvData() {
       for (const v of b.lists[k]?.[type] || []) {
         if (!inst.has(v.symbol) || !(v.day >= LIVE.sectionDay) ||!(Number.isFinite(v.stretch) && v.stretch <= SIG.stretch)) continue;
         const have = items.get(v.symbol);
-        items.set(v.symbol, { ...v, buy: true, status: k === 'surge' || have ? '🚀 da comprare: forte rialzo oggi' : '📈 da comprare: rialzo stabile e continuo', why: [...new Set([...(have?.why || []), ...v.why])] });
+        items.set(v.symbol, { ...v, buy: true, surge: k === 'surge' || !!have, why: [...new Set([...(have?.why || []), ...v.why])] });
       }
     }
     const rows = [...items.values()].map((v) => ({ v, pts: 0, x: [v.day, Number.isFinite(v.stretch) ? -v.stretch : null, ...LV_PERIODS.map((d) => npBuy(npCached(inst.get(v.symbol), d), v)?.real ?? null)] }));
@@ -2078,11 +2100,14 @@ function lvData() {
   return map;
 }
 function lvHeads() {
+  // a borsa chiusa «oggi» e «adesso» diventano la seduta del prezzo di chiusura (liveWords in buynet.js)
+  const W = liveWords();
+  const shut = W.shut;
   const defs = [
-    ['lvScore', 'Punteggio crescita live', 'Punteggio', 'Punteggio da 0 a 100: media delle posizioni dello strumento, tra quelli della sezione, in sei criteri: rialzo di oggi, convenienza del prezzo (distanza dalla media a 90 giorni: più basso è meglio), netto più probabile comprando adesso (dal prezzo di LS Exchange, tolte le perdite attese) a 30 giorni, 90 giorni, 1 anno e 3 anni. 100 = primo in tutti. Tocca per ordinare; tocca le altre intestazioni per ordinare per un solo criterio.'],
-    ['lvDay', 'Rialzo di oggi (LS Exchange)', 'Oggi LS', 'Variazione di oggi sul prezzo di LS Exchange, la borsa di Trade Republic, verificato dal PC negli ultimi 30 minuti. Tocca per ordinare dal rialzo più alto.'],
-    ['lvPrice', 'Prezzo rispetto alla media a 90 giorni', 'Prezzo/media', 'Convenienza del prezzo: distanza del prezzo attuale dalla media degli ultimi 90 giorni (limite per comprare: +20%). Tocca per ordinare dal prezzo più conveniente.'],
-    ['lvCheck', 'Stato di adesso e ultima verifica del prezzo', 'Stato/verifica', 'Stato di adesso dello strumento (da comprare per forte rialzo di oggi o per rialzo stabile e continuo), data e ora dell’ultima lettura del prezzo su LS Exchange. In sezione solo strumenti che oggi su LS Exchange salgono di almeno +1% e a prezzo conveniente. Tocca per ordinare dalla verifica più recente.'],
+    ['lvScore', 'Punteggio crescita live', 'Punteggio', `Punteggio da 0 a 100: media delle posizioni dello strumento, tra quelli della sezione, in sei criteri: rialzo ${W.day}, convenienza del prezzo (distanza dalla media a 90 giorni: più basso è meglio), netto più probabile ${W.buy} (dal prezzo di LS Exchange, tolte le perdite attese) a 30 giorni, 90 giorni, 1 anno e 3 anni. 100 = primo in tutti. Tocca per ordinare; tocca le altre intestazioni per ordinare per un solo criterio.`],
+    ['lvDay', `Rialzo ${W.day} (LS Exchange)`, shut ? 'Ultima seduta LS' : 'Oggi LS', shut ? `Borsa chiusa: variazione della seduta di ${shut.session} sul prezzo di chiusura di LS Exchange, la borsa di Trade Republic, letto dal PC. Tocca per ordinare dal rialzo più alto.` : 'Variazione di oggi sul prezzo di LS Exchange, la borsa di Trade Republic, verificato dal PC negli ultimi 30 minuti. Tocca per ordinare dal rialzo più alto.'],
+    ['lvPrice', 'Prezzo rispetto alla media a 90 giorni', 'Prezzo/media', `Convenienza del prezzo: distanza ${shut ? 'del prezzo di chiusura' : 'del prezzo attuale'} dalla media degli ultimi 90 giorni (limite per comprare: +20%). Tocca per ordinare dal prezzo più conveniente.`],
+    ['lvCheck', shut ? 'Stato alla chiusura e ultima lettura del prezzo' : 'Stato di adesso e ultima verifica del prezzo', 'Stato/verifica', shut ? `Borsa chiusa: stato dello strumento alla chiusura della seduta di ${shut.session} (forte rialzo nella seduta o rialzo stabile e continuo), data e ora in cui il PC ha letto il prezzo di chiusura su LS Exchange. In sezione solo strumenti che in quella seduta su LS Exchange sono saliti di almeno +1% e a prezzo conveniente. Si può comprare solo dalla riapertura di ${shut.reopens}. Tocca per ordinare dalla lettura più recente.` : 'Stato di adesso dello strumento (da comprare per forte rialzo di oggi o per rialzo stabile e continuo), data e ora dell’ultima lettura del prezzo su LS Exchange. In sezione solo strumenti che oggi su LS Exchange salgono di almeno +1% e a prezzo conveniente. Tocca per ordinare dalla verifica più recente.'],
   ];
   return defs.map(([key, long, short, tip]) => {
     const th = document.createElement('th');
@@ -2098,10 +2123,13 @@ function lvCells(r) {
   const x = r.lv;
   if (!x) return '<td class="num trend-col muted">–</td>'.repeat(4);
   const at = x.data?.at(-1);
+  // a borsa chiusa non si può comprare: lo stato dice che la borsa è chiusa e il prezzo è la chiusura dell'ultima seduta
+  const shut = liveWords().shut;
+  const status = shut ? (x.surge ? '🚀 forte rialzo nell’ultima seduta · borsa chiusa' : '📈 rialzo stabile e continuo · borsa chiusa') : x.surge ? '🚀 da comprare: forte rialzo oggi' : '📈 da comprare: rialzo stabile e continuo';
   return `<td class="num trend-col" title="${esc(x.why.join(' · '))}"><b class="big">${Math.round(x.score)}</b><span class="eur">su 100</span></td>`
-    + `<td class="num trend-col ${cls(x.day)}"><b class="big">${pct(x.day, true, 2)}</b><span class="eur">${x.price > 0 ? `prezzo LS ${eur(x.price)}` : 'prezzo di LS Exchange'}</span></td>`
+    + `<td class="num trend-col ${cls(x.day)}"><b class="big">${pct(x.day, true, 2)}</b><span class="eur">${x.price > 0 ? `${shut ? 'chiusura LS' : 'prezzo LS'} ${eur(x.price)}` : 'prezzo di LS Exchange'}</span></td>`
     + `<td class="num trend-col"><b class="big">${pct(x.stretch, true, 0)}</b><span class="eur">sulla media a 90 gg</span></td>`
-    + `<td class="trend-col" title="${esc(x.why.join(' · '))}"><b>${esc(x.status || '')}</b><span class="eur">${at && at !== 'n.d.' ? `prezzo verificato ${esc(at)}` : 'prezzo non ancora verificato'}</span></td>`;
+    + `<td class="trend-col" title="${esc(x.why.join(' · '))}"><b>${status}</b><span class="eur">${at && at !== 'n.d.' ? (shut ? `chiusura di ${shut.session}, letta ${esc(at)}` : `prezzo verificato ${esc(at)}`) : 'prezzo non ancora verificato'}</span></td>`;
 }
 const todayOf = (i) => histValues(i, state.quotes[i.symbol]).hD;
 function dayHead() {
@@ -2256,10 +2284,12 @@ const pxFmt = (x, ref) => (x == null || !Number.isFinite(x) ? '–' : Math.abs(x
 const eurDiff = (x, ref) => (x > 0 ? '+' : x < 0 ? '−' : '') + pxFmt(x, ref);
 function pxHeads() {
   const l = npNow();
+  // sezioni live: i tre prezzi della riga partono dal prezzo di acquisto (LS Exchange), come le celle «Più probabile»
+  const live = !!liveMode();
   return [
-    ['price', 'Prezzo attuale', 'Prezzo', 'Ultimo prezzo in EUR. Tocca per ordinare.'],
-    ['pxMed', `Prezzo più probabile ${l}`, `Più prob. ${l}`, `Prezzo più probabile a ${l} secondo il modello: valore mediano della previsione (metà dei casi sopra, metà sotto), prima di costi e imposte, tolti i dividendi distribuiti nel periodo. Il periodo è quello scelto nella barra qui sopra. Non è una garanzia. Tocca per ordinare.`],
-    ['pxDiff', `Differenza ${l}`, `Diff. ${l}`, `Differenza tra il prezzo più probabile a ${l} e il prezzo attuale, in percentuale e in euro per quota. Positiva = il modello vede il prezzo più in alto; negativa = più in basso. Tocca per ordinare dalla più alta.`],
+    ['price', 'Prezzo attuale', 'Prezzo', live ? `Prezzo di LS Exchange, la borsa di Trade Republic, letto dal PC: è il prezzo di acquisto su cui sono calcolati tutti i numeri della riga. È la media tra il prezzo a cui si compra e quello a cui si vende: chi compra paga un po’ di più, chi vende incassa un po’ di meno (spread).${liveWords().shut ? ` Borsa chiusa: è il prezzo di chiusura della seduta di ${liveWords().shut.session}; alla riapertura (${liveWords().shut.reopens}) il prezzo può essere diverso.` : ''} Data e ora della lettura sono nella colonna «Stato/verifica». Tocca per ordinare.` : 'Ultimo prezzo in EUR. Tocca per ordinare.'],
+    ['pxMed', `Prezzo più probabile ${l}`, `Più prob. ${l}`, `Prezzo più probabile a ${l} secondo il modello: valore mediano della previsione (metà dei casi sopra, metà sotto), prima di costi e imposte, tolti i dividendi distribuiti nel periodo.${live ? ' Se il prezzo di acquisto è più basso del prezzo su cui è calcolata la previsione, il rialzo atteso parte dal prezzo di acquisto: la distanza tra i due prezzi non è contata come guadagno.' : ''} Il periodo è quello scelto nella barra qui sopra. Non è una garanzia. Tocca per ordinare.`],
+    ['pxDiff', `Differenza ${l}`, `Diff. ${l}`, `Differenza tra il prezzo più probabile a ${l} e ${live ? 'il prezzo di acquisto (LS Exchange)' : 'il prezzo attuale'}, in percentuale e in euro per quota. Positiva = il modello vede il prezzo più in alto; negativa = più in basso. Tocca per ordinare dalla più alta.`],
   ].map(([k, lab, s, tip]) => {
     const th = document.createElement('th');
     const on = state.view.sort.key === k;
@@ -2286,7 +2316,9 @@ function rangeHeads() {
     const on = state.view.sort.key === k;
     th.className = 'num rg-col' + (on ? ' sorted' : '');
     th.dataset.sort = k;
-    th.title = `${SPREAD_TIPS[k]}${k === 'pm6Now' && dataWhen() ? ` Dati aggiornati al ${dataWhen()}.` : ''} Prezzi di chiusura in EUR, prezzo attuale compreso, non aggiustati per i dividendi (come nei grafici di Trade Republic); il minimo è sulle chiusure, non sui minimi di giornata. Tocca per ordinare dal valore più alto.`;
+    // sezioni live: il prezzo attuale della riga è il prezzo di acquisto (LS Exchange), non quello dell'ultimo aggiornamento dei dati
+    const tip = k === 'pm6Now' && liveMode() ? SPREAD_TIPS[k].replace('Il prezzo attuale è quello dell’ultimo aggiornamento dei dati.', 'Il prezzo attuale è il prezzo di acquisto: quello di LS Exchange letto dal PC.') : `${SPREAD_TIPS[k]}${k === 'pm6Now' && dataWhen() ? ` Dati aggiornati al ${dataWhen()}.` : ''}`;
+    th.title = `${tip} Prezzi di chiusura in EUR, prezzo attuale compreso, non aggiustati per i dividendi (come nei grafici di Trade Republic); il minimo è sulle chiusure, non sui minimi di giornata. Tocca per ordinare dal valore più alto.`;
     th.innerHTML = `<span class="l">${l}</span><span class="s">${s}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
     return th;
   });
@@ -2298,7 +2330,7 @@ function rangeCells(r) {
     const x = r[k];
     const [name, top, low, ref] = pair[k];
     if (x == null || top == null || low == null) return `<td class="num rg-col muted" title="${l}: non disponibile (storico troppo corto, previsione mancante o dati non ancora arrivati)">–</td>`;
-    return `<td class="num rg-col ${cls(x)}" title="${l}: ${pct(x, true, 1)} · ${name} ${pxFmt(top, r.price)}, ${ref === 'ora' ? 'prezzo attuale' : 'minimo'} ${pxFmt(low, r.price)}${ref === 'ora' ? (dataWhen() ? ` (dati del ${dataWhen()})` : '') : ` (prezzo attuale ${pxFmt(r.price, r.price)})`}."><b class="big">${pct(x, true, 1)}</b><span class="eur">${name} ${pxFmt(top, r.price)} · ${ref} ${pxFmt(low, r.price)}</span></td>`;
+    return `<td class="num rg-col ${cls(x)}" title="${l}: ${pct(x, true, 1)} · ${name} ${pxFmt(top, r.price)}, ${ref === 'ora' ? 'prezzo attuale' : 'minimo'} ${pxFmt(low, r.price)}${ref === 'ora' ? (liveMode() ? ' (prezzo di acquisto, LS Exchange)' : dataWhen() ? ` (dati del ${dataWhen()})` : '') : ` (prezzo attuale ${pxFmt(r.price, r.price)})`}."><b class="big">${pct(x, true, 1)}</b><span class="eur">${name} ${pxFmt(top, r.price)} · ${ref} ${pxFmt(low, r.price)}</span></td>`;
   }).join('');
 }
 // Max Growth Score (lo stesso della sezione «Max Growth»): rendimento annuo del punteggio e guadagno netto corrispondente
@@ -2331,7 +2363,7 @@ const rgShort = (d) => (d === 1825 ? `${simYears()}a` : d === 365 ? '1a' : '3a')
 const rgLong = (d, l) => (d === 1825 ? `${simYears()} anni` : l);
 const balShort = (d) => (d === 180 ? '6m' : d === 365 ? '1a' : d === 730 ? '2a' : d === 1095 ? '3a' : `${simYears()}a`);
 const balLong = (d) => (d === 180 ? '6 mesi' : d === 365 ? '1 anno' : d === 730 ? '2 anni' : d === 1095 ? '3 anni' : `${simYears()} anni`);
-const rgSrc = (d) => (d === 1825 ? `sui ${simCount()} scenari simulati, come nella scheda dello strumento` : 'sulla distribuzione del modello delle previsioni (lo stesso del netto più probabile)');
+const rgSrc = (d) => (d === 1825 ? `sui ${simCount()} scenari simulati, come nella scheda dello strumento` : liveMode() ? `sulla distribuzione del modello delle previsioni vista dal prezzo di acquisto (la stessa del netto più probabile ${liveWords().buy})` : 'sulla distribuzione del modello delle previsioni (lo stesso del netto più probabile)');
 const asymOf = (x, published = null) => (!x || x.median == null || x.finalLoss == null ? null : Number.isFinite(published) ? published : x.median > 0 ? x.finalLoss / x.median : Infinity);
 // oltre 99 (o senza guadagno tipico positivo, dove il rapporto non ha un valore finito) si mostra «> 99»
 const ASYM_MAX = 99;
@@ -2399,7 +2431,7 @@ function qHeads() {
   };
   const score = mk('qScore', 'Punteggio qualità', 'Qualità', 'Punteggio da 0 a 100: media di tre voti con lo stesso peso. Crescita: crescita degli utili attesa × (½ + ½ × quota confermata dalle evidenze), 15% l’anno = voto pieno. Asimmetria: media a 1, 3 e 5 anni di 1 ÷ (1 + perdita nel 5% peggiore ÷ guadagno tipico). Rendimento: rendimento atteso annualizzato a 1, 3 e 5 anni, 15% l’anno = voto pieno. Sotto, i tre voti. È un ordinamento del modello, non una raccomandazione. Tocca per ordinare dal più alto.');
   const growth = mk('qGrowth', 'Qualità della crescita', 'Crescita utili', 'La stessa «Qualità della crescita» della scheda dello strumento: crescita annua degli utili attesa (per gli ETF dalle partecipazioni del fondo) e, sotto, quanto è confermata dalle evidenze (ricavi realizzati e attesi, utili attesi, copertura degli analisti). ✓ se è almeno il 2% e non c’è un dividendo alto senza crescita (possibile value trap). Tocca per ordinare dalla più alta.');
-  const er = RG_PERIODS.map(([d, l]) => mk(erKey(d), `Rendimento atteso ${l}`, `Rend. atteso ${d === 365 ? '1a' : d === 1095 ? '3a' : '5a'}`, `Rendimento atteso a ${l}: totale del periodo, lordo (prima di costi e imposte), dal modello delle previsioni (lo stesso del netto più probabile: analisti e fondamentali per il primo anno, poi il rendimento atteso di lungo periodo). Sotto, l’equivalente annuo. È una stima, non una garanzia. Tocca per ordinare dal più alto.`));
+  const er = RG_PERIODS.map(([d, l]) => mk(erKey(d), `Rendimento atteso ${l}`, `Rend. atteso ${d === 365 ? '1a' : d === 1095 ? '3a' : '5a'}`, `Rendimento atteso a ${l}: totale del periodo, lordo (prima di costi e imposte), dal modello delle previsioni (lo stesso del netto più probabile: analisti e fondamentali per il primo anno, poi il rendimento atteso di lungo periodo).${liveMode() ? ' In questa sezione è visto dal prezzo di acquisto (LS Exchange): se il prezzo di acquisto è più alto del prezzo su cui è calcolata la previsione, la parte di rialzo già avvenuta è tolta; se è più basso non si aggiunge nulla.' : ''} Sotto, l’equivalente annuo. È una stima, non una garanzia. Tocca per ordinare dal più alto.`));
   if (!qualityMode()) return [...er, growth, score];
   return [score, growth, ...riskHeads(true).filter((th) => th.dataset.sort.startsWith('asym')), ...er];
 }
@@ -2452,7 +2484,7 @@ function simCells(r) {
 }
 // Differenziale delle probabilità, lo stesso della scheda dello strumento: probabilità di guadagno netto di almeno una soglia
 // (+25% a 1 e 3 anni, +50% a 5 anni) − probabilità di perdita, in punti percentuali, calcolato sui valori arrotondati mostrati.
-function probDiff(inst, d, sim) {
+function probDiff(inst, d, sim, v = null) {
   let pg;
   let pl;
   let th;
@@ -2462,7 +2494,7 @@ function probDiff(inst, d, sim) {
     pg = sim.probAtLeast[PROB_THRESHOLDS.indexOf(th)];
     pl = sim.probLoss;
   } else {
-    const dist = distCached(inst, d);
+    const dist = distCached(inst, d, v);
     if (!dist) return null;
     th = PROB_DIFF_SHORT;
     pg = probNetAtLeast(dist, th);
@@ -2729,7 +2761,9 @@ function rowValuesCalc(i) {
     inst: i,
     name: i.name.toLowerCase(),
     type: i.type,
-    price: q?.priceEur ?? null,
+    // sezioni live: il prezzo di adesso della riga è il prezzo di acquisto (LS Exchange, verificato dal PC), lo stesso delle celle
+    // «Più probabile»; se il quadro non lo porta, nessun prezzo (mai quello di un'altra fonte accanto a numeri «comprando adesso»)
+    price: lvRow ? (lvRow.price > 0 ? lvRow.price : null) : q?.priceEur ?? null,
     // patrimonio (milioni di €) e TER del fondo: solo ETF, per i filtri
     aum: aumEur(r?.fund) != null ? aumEur(r.fund) / 1e6 : null,
     ter: Number.isFinite(r?.fund?.ter) ? r.fund.ter : null,
@@ -2856,7 +2890,7 @@ function rowValuesCalc(i) {
   for (const [d] of NP_FILTER_PERIODS) Object.defineProperty(v, npFilterKey(d), { enumerable: false, configurable: true, get: () => (lvRow ? npBuy(npCached(i, d), lvRow) : npCached(i, d))?.realEur ?? null });
   for (const [d] of P_GAIN_PERIODS) Object.defineProperty(v, pGainKey(d), { enumerable: false, configurable: true, get: () => (lvRow ? npBuy(npShown(i, d), lvRow) : npShown(i, d))?.p ?? null });
   // probabilità di un guadagno netto alto ÷ volatilità realizzata: calcolata solo se serve (ordinamento)
-  for (const [k, d] of [...EV_COLS.map((c) => [c[0], c[1]]), ['ev2555', 2555]]) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => evOf(i, d).ratio });
+  for (const [k, d] of [...EV_COLS.map((c) => [c[0], c[1]]), ['ev2555', 2555]]) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => evOf(i, d, lvRow).ratio });
   Object.defineProperty(v, 'vdScore', { enumerable: false, configurable: true, get: () => validOf(i)?.score ?? null });
   for (const [k, b, m] of VD_COLS) {
     Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => validOf(i)?.v?.[b] ?? null });
@@ -2873,17 +2907,20 @@ function rowValuesCalc(i) {
   for (const [k, y] of RA_COLS) Object.defineProperty(v, k, { enumerable: false, configurable: true, get: () => raOf(i, r, y)?.value ?? null });
   for (const col of PO_COLS) Object.defineProperty(v, col[0], { enumerable: false, configurable: true, get: () => (col[1] === 5 ? v.projOpt : projOptAt(i, r, col[1])) });
   Object.defineProperty(v, 'gConf', { enumerable: false, configurable: true, get: () => gcOf(i).value });
-  for (const col of PV_COLS) Object.defineProperty(v, col[0], { enumerable: false, configurable: true, get: () => pvOf(i, col).ratio });
+  for (const col of PV_COLS) Object.defineProperty(v, col[0], { enumerable: false, configurable: true, get: () => pvOf(i, col, lvRow).ratio });
   for (const [d] of P_GAIN_PERIODS) Object.defineProperty(v, p90Key(d), { enumerable: false, configurable: true, get: () => (lvRow ? npBuy(npShown(i, d), lvRow) : npShown(i, d))?.p10Eur ?? null });
   // prezzo più probabile al periodo scelto nella barra (1 gg … 5 anni) e differenza dal prezzo attuale
-  Object.defineProperty(v, 'pxDiff', { enumerable: false, configurable: true, get: () => { const f = npShown(i, state.view.np)?.pxF; return f != null ? f - 1 : null; } });
-  Object.defineProperty(v, 'pxMed', { enumerable: false, configurable: true, get: () => { const f = npShown(i, state.view.np)?.pxF; return f != null && q?.priceEur > 0 ? q.priceEur * f : null; } });
+  // Sezioni live: prezzo più probabile e differenza dal prezzo di acquisto (LS Exchange), come le celle «Più probabile» (buyPrices
+  // in buynet.js); null se non è calcolabile su quel prezzo: mai un numero calcolato su un prezzo a cui non si può comprare.
+  const lvPx = (d) => { const f = npShown(i, d)?.pxF; return f != null ? buyPrices(forecastBase(i.symbol), lvRow.price, f) : null; };
+  Object.defineProperty(v, 'pxDiff', { enumerable: false, configurable: true, get: () => { if (lvRow) return lvPx(state.view.np)?.diff ?? null; const f = npShown(i, state.view.np)?.pxF; return f != null ? f - 1 : null; } });
+  Object.defineProperty(v, 'pxMed', { enumerable: false, configurable: true, get: () => { if (lvRow) return lvPx(state.view.np)?.target ?? null; const f = npShown(i, state.view.np)?.pxF; return f != null && q?.priceEur > 0 ? q.priceEur * f : null; } });
   // Max Growth Score nelle sezioni «Netto più probabile»: stesso valore della sezione Max Growth, con una chiave propria per l'ordinamento
   Object.defineProperty(v, 'mgScore', { enumerable: false, configurable: true, get: () => v.maxGrowth ?? null });
   // prezzo più probabile a 6 mesi e sua distanza dal minimo a 52 settimane: (prezzo a 6 mesi − minimo) ÷ minimo
-  Object.defineProperty(v, 'pm6', { enumerable: false, configurable: true, get: () => { const f = npShown(i, PM6_DAYS)?.pxF; return f != null && q?.priceEur > 0 ? q.priceEur * f : null; } });
-  Object.defineProperty(v, 'pm6Now', { enumerable: false, configurable: true, get: () => { const f = npShown(i, PM6_DAYS)?.pxF; return f != null && q?.priceEur > 0 ? f - 1 : null; } });
-  Object.defineProperty(v, 'pm6L52', { enumerable: false, configurable: true, get: () => { const f = npShown(i, PM6_DAYS)?.pxF; return f != null && q?.priceEur > 0 ? distanceFrom(q.priceEur * f, q?.perf?.l52) : null; } });
+  Object.defineProperty(v, 'pm6', { enumerable: false, configurable: true, get: () => { if (lvRow) return lvPx(PM6_DAYS)?.target ?? null; const f = npShown(i, PM6_DAYS)?.pxF; return f != null && q?.priceEur > 0 ? q.priceEur * f : null; } });
+  Object.defineProperty(v, 'pm6Now', { enumerable: false, configurable: true, get: () => { if (lvRow) return lvPx(PM6_DAYS)?.diff ?? null; const f = npShown(i, PM6_DAYS)?.pxF; return f != null && q?.priceEur > 0 ? f - 1 : null; } });
+  Object.defineProperty(v, 'pm6L52', { enumerable: false, configurable: true, get: () => { if (lvRow) { const t = lvPx(PM6_DAYS)?.target; return t != null ? distanceFrom(t, q?.perf?.l52) : null; } const f = npShown(i, PM6_DAYS)?.pxF; return f != null && q?.priceEur > 0 ? distanceFrom(q.priceEur * f, q?.perf?.l52) : null; } });
   // rischio, come nella scheda dello strumento: perdita nello stress test (mercato −30% × beta; −10% per la correzione),
   // guadagno netto efficiente in euro, guadagno bilanciato crescita/rischio e guadagno corretto per il rischio a 1 e 3 anni
   // (distribuzione del modello delle previsioni) e a 5 anni (scenari simulati)
@@ -2897,7 +2934,7 @@ function rowValuesCalc(i) {
   v.stressSpec = stT ? stT.specificVol : null;
   v.stressMild = st ? stressTotal({ beta: r.forward?.beta, vol: volS, market: 0.1 }).total : null;
   // ponte con la probabilità di perdita: probabilità di perdere, entro 1 anno, almeno quanto dice lo stress test
-  Object.defineProperty(v, 'stressP1', { enumerable: false, configurable: true, get: () => { const dist = v.stress != null ? distCached(i, 365) : null; const pr = dist ? probNetAtLeast(dist, -v.stress) : null; return pr != null ? 1 - pr : null; } });
+  Object.defineProperty(v, 'stressP1', { enumerable: false, configurable: true, get: () => { const dist = v.stress != null ? distCached(i, 365, lvRow) : null; const pr = dist ? probNetAtLeast(dist, -v.stress) : null; return pr != null ? 1 - pr : null; } });
   v.stressBeta = st ? (Number.isFinite(r.forward?.beta) ? st[1].beta : null) : null;
   v.penny = penny; // titolo a centesimi: valori mostrati con ⚠, fuori dalla classifica del netto più probabile
   v.npShow = npShow;
@@ -2908,7 +2945,7 @@ function rowValuesCalc(i) {
   // del modello: volatilità ridotta dalla crescita). A 1, 2, 3 e 5 anni.
   for (const [d] of BAL_PERIODS) {
     Object.defineProperty(v, 'balx' + d, { enumerable: false, configurable: true, get: () => {
-      const rg = rgCached(i, d);
+      const rg = rgCached(i, d, lvRow);
       if (!rg || rg.eff == null) return null;
       return { eff: rg.eff, value: rg.eff };
     } });
@@ -2921,17 +2958,18 @@ function rowValuesCalc(i) {
   for (const [d] of RG_PERIODS) {
     const get = d === 1825
       ? () => (sim && sim.balanced != null && sim.finalLoss != null && sim.netMedian != null ? { balanced: sim.balanced, expGain: sim.expGain, expLoss: sim.expLoss, median: sim.netMedian, finalLoss: sim.finalLoss, riskAdj: sim.netMedian - sim.finalLoss } : null)
-      : () => rgCached(i, d);
+      : () => rgCached(i, d, lvRow);
     Object.defineProperty(v, 'rg' + d, { enumerable: false, configurable: true, get });
     Object.defineProperty(v, radjKey(d), { enumerable: false, configurable: true, get: () => get()?.riskAdj ?? null });
     // asimmetria del rischio: perdita finale nel 5% peggiore ÷ guadagno tipico; ∞ se il guadagno tipico non è positivo.
     // A 5 anni è il rapporto pubblicato con gli scenari (lo stesso della scheda).
-    Object.defineProperty(v, asymKey(d), { enumerable: false, configurable: true, get: () => (d === 1825 ? asymOf(get(), sim?.ratioFinal) : asymQuick(distCached(i, d))) });
+    Object.defineProperty(v, asymKey(d), { enumerable: false, configurable: true, get: () => (d === 1825 ? asymOf(get(), sim?.ratioFinal) : asymQuick(distCached(i, d, lvRow))) });
     // rendimento atteso del periodo (lordo), dal modello delle previsioni
-    Object.defineProperty(v, erKey(d), { enumerable: false, configurable: true, get: () => npShown(i, d)?.periodMove ?? null });
+    // nelle sezioni live visto dal prezzo di acquisto, con la stessa regola dei prezzi della riga (buyPrices): mai più alto di quello della previsione
+    Object.defineProperty(v, erKey(d), { enumerable: false, configurable: true, get: () => { const m = npShown(i, d)?.periodMove ?? null; return m == null || !lvRow ? m : buyPrices(forecastBase(i.symbol), lvRow.price, 1 + m)?.diff ?? null; } });
     // differenziale delle probabilità, come nella scheda
-    Object.defineProperty(v, 'pdx' + d, { enumerable: false, configurable: true, get: () => probDiff(i, d, sim) });
-    Object.defineProperty(v, pdKey(d), { enumerable: false, configurable: true, get: () => probDiff(i, d, sim)?.diff ?? null });
+    Object.defineProperty(v, 'pdx' + d, { enumerable: false, configurable: true, get: () => probDiff(i, d, sim, lvRow) });
+    Object.defineProperty(v, pdKey(d), { enumerable: false, configurable: true, get: () => probDiff(i, d, sim, lvRow)?.diff ?? null });
   }
   // sezioni «in crescita live»: dati del segnale, punteggio, rialzo di oggi, convenienza del prezzo (più alto = più conveniente)
   Object.defineProperty(v, 'lv', { enumerable: false, configurable: true, get: () => (liveMode() ? lvData().get(i.symbol) ?? null : null) });
@@ -2957,7 +2995,8 @@ function sortRows(rows) {
 function sortRowsBase(rows) {
   const { key, dir } = state.view.sort;
   const k = key === 'rank' ? (shortMode() ? npSortKey() : 'projOpt') : key;
-  if (shortMode() && !liveMode() && /^np\d+$/.test(k)) {
+  if (shortMode() && /^np\d+$/.test(k)) {
+    if (liveMode()) return rows.sort(shownCompare((r) => r[k], dir));
     const pos = stablePositions(Number(k.slice(2)));
     return rows.sort((a, b) => {
       const pa = pos.get(a.inst.symbol);
@@ -2999,6 +3038,11 @@ function rankMap(rows) {
     return new Map(ranked.map((r, n) => [r.inst.symbol, n + 1]));
   }
   // La posizione in classifica è sempre per guadagno netto 5a (algoritmo 019) decrescente, indipendentemente dall'ordinamento scelto.
+  if (liveMode()) {
+    // sezioni live: posizione per il valore mostrato nella colonna «Più probabile» del periodo scelto (comprando adesso)
+    const k = npSortKey();
+    return shownRanks(rows, (r) => r[k], (r) => r.inst.symbol);
+  }
   if (shortMode()) {
     const pos = stablePositions(Number(npSortKey().slice(2)));
     const ranked = rows.filter((r) => pos.has(r.inst.symbol)).sort((a, b) => pos.get(a.inst.symbol) - pos.get(b.inst.symbol));
@@ -3040,8 +3084,9 @@ function render() {
       const th = document.createElement('th');
       th.className = 'num np-col' + (state.view.sort.key === 'np' + d ? ' sorted' : '');
       th.dataset.sort = 'np' + d;
+      const W = liveWords(); // parole secondo lo stato della borsa e regola sul rialzo della seduta (buynet.js)
       th.title = liveMode()
-        ? `Guadagno netto PIÙ PROBABILE a ${l} COMPRANDO ADESSO al prezzo di LS Exchange verificato dal PC: dal prezzo di acquisto al prezzo più probabile della previsione (rialzo atteso, con la tendenza recente solo se confermata), con la volatilità dello strumento (esito mediano: metà dei casi meglio, metà peggio), TOLTE LE PERDITE ATTESE (probabilità di perdere × quanto si perde), sul capitale impostato, dopo imposta e costi. Se oggi il prezzo è già salito, quel rialzo è già avvenuto e non è contato. Si ricalcola a ogni nuova lettura del prezzo. Sotto: percentuale, i due importi e la probabilità di guadagno (P). Sui periodi brevi le perdite attese pesano spesso più del rialzo atteso: il valore può essere negativo anche con una previsione positiva. Tocca per ordinare.`
+        ? `Guadagno netto PIÙ PROBABILE a ${l} ${W.head}: dal prezzo di acquisto al prezzo più probabile della previsione (rialzo atteso${d < 365 ? ', con la tendenza recente solo se la previsione la conferma, salvo peso della tendenza impostato a mano nel Portafoglio' : d > 365 ? ': la previsione vale per il primo anno, poi il rendimento atteso di lungo periodo' : ''}), con la volatilità dello strumento (esito mediano: metà dei casi meglio, metà peggio), TOLTE LE PERDITE ATTESE (probabilità di perdere × quanto si perde), sul capitale impostato, ${costNote(buySpread())}. ${W.rule} Si ricalcola a ogni nuova lettura del prezzo. Sotto: percentuale, i due importi e la probabilità di guadagno (P). Sui periodi brevi le perdite attese pesano spesso più del rialzo atteso: il valore può essere negativo anche con una previsione positiva. Tocca per ordinare.`
         : `Guadagno netto PIÙ PROBABILE a ${l} TOLTE LE PERDITE ATTESE, sul capitale impostato, dopo imposta e costi: esito mediano della previsione (metà dei casi meglio, metà peggio) meno le perdite attese del periodo (probabilità di perdere × quanto si perde, dalla volatilità dello strumento). Sotto: percentuale, i due importi e la probabilità di guadagno (P). Sui periodi brevi le perdite attese pesano spesso più del rialzo atteso: il valore può essere negativo anche con una previsione positiva. Tocca per ordinare.`;
       th.innerHTML = `<span class="l">Più probabile ${l} (tolte le perdite attese)</span><span class="s">${l}</span>${state.view.sort.key === 'np' + d ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
       after.after(th);
@@ -3174,7 +3219,9 @@ function render() {
     if (liveMode()) {
       const etf = liveMode() === 'etf';
       const at = state.sigBoard?.checkedAt;
-      sn.innerHTML = `<b>${etf ? 'ETF' : 'Azioni'} in crescita live: ${all.length.toLocaleString('it-IT')} ${etf ? 'ETF' : 'azioni'}</b> · solo strumenti che oggi su LS Exchange salgono di almeno ${pct(LIVE.sectionDay, true, 0)} (prezzo verificato dal PC) e a prezzo conveniente, cioè al massimo il 20% sopra la media a 90 giorni: quelli in forte rialzo oggi e quelli in rialzo stabile e continuo che oggi salgono almeno di tanto, con data e ora dell’ultima verifica del prezzo${at ? ` · ultimo controllo alle ${hm(at)}` : ' · segnali live non ancora caricati'} · <b>ordine per punteggio</b>: media delle posizioni in sei criteri, cioè rialzo di oggi, convenienza del prezzo (distanza dalla media a 90 giorni) e netto più probabile a 30 giorni, 90 giorni, 1 anno e 3 anni · <b>netto più probabile e guadagno netto reale comprando adesso</b>: calcolati dal prezzo di acquisto (il prezzo di LS Exchange verificato) e ricalcolati a ogni nuova lettura del prezzo; il netto più probabile va dal prezzo di acquisto al prezzo più probabile della previsione, con la volatilità dello strumento, dopo imposta e costi, <b>tolte le perdite attese</b> (probabilità di perdere × quanto si perde); il rialzo già avvenuto oggi non è contato due volte; sotto ogni importo i due addendi e la probabilità di guadagno (P) · tocca un’intestazione per ordinare per un solo criterio (rialzo di oggi, prezzo, 30 gg, 90 gg, 1 anno, 3 anni) · i segnali si rileggono ogni minuto, dati e previsioni ogni 5 minuti · stime del modello, non una garanzia`;
+      const W = liveWords(); // a borsa chiusa: avviso in evidenza, «oggi» e «adesso» diventano la seduta del prezzo di chiusura
+      const shut = W.shut;
+      sn.innerHTML = `<b>${etf ? 'ETF' : 'Azioni'} in crescita live: ${all.length.toLocaleString('it-IT')} ${etf ? 'ETF' : 'azioni'}</b>${W.warn ? ` · <b>⚠ ${W.warn}</b>` : ''} · solo strumenti che ${shut ? `nella seduta di ${shut.session} su LS Exchange sono saliti` : 'oggi su LS Exchange salgono'} di almeno ${pct(LIVE.sectionDay, true, 0)} (${shut ? 'prezzo di chiusura letto dal PC' : 'prezzo verificato dal PC'}) e a prezzo conveniente, cioè al massimo il 20% sopra la media a 90 giorni: ${shut ? 'quelli in forte rialzo nella seduta e quelli in rialzo stabile e continuo che nella seduta sono saliti almeno di tanto' : 'quelli in forte rialzo oggi e quelli in rialzo stabile e continuo che oggi salgono almeno di tanto'}, con data e ora dell’ultima ${shut ? 'lettura' : 'verifica'} del prezzo${at ? ` · ultimo controllo alle ${hm(at)}` : ' · segnali live non ancora caricati'} · <b>ordine per punteggio</b>: media delle posizioni in sei criteri, cioè rialzo ${W.day}, convenienza del prezzo (distanza dalla media a 90 giorni) e netto più probabile a 30 giorni, 90 giorni, 1 anno e 3 anni · <b>netto più probabile e guadagno netto reale ${W.buy}</b>: calcolati dal prezzo di acquisto (il prezzo di LS Exchange ${shut ? 'alla chiusura' : 'verificato'}) e ricalcolati a ogni nuova lettura del prezzo; il netto più probabile va dal prezzo di acquisto al prezzo più probabile della previsione, con la volatilità dello strumento, <b>tolte le perdite attese</b> (probabilità di perdere × quanto si perde), ${costNote(buySpread(), true)}; ${W.ruleShort}; sotto ogni importo i due addendi e la probabilità di guadagno (P) · tocca un’intestazione per ordinare per un solo criterio (rialzo ${W.day}, prezzo, 30 gg, 90 gg, 1 anno, 3 anni) · i segnali si rileggono ogni minuto, dati e previsioni ogni 5 minuti · stime del modello, non una garanzia`;
     }
     if (dayMode()) {
       const etf = dayMode() === 'etf';
@@ -3225,7 +3272,7 @@ function render() {
         ${validMode() ? vdCells(i) : ''}
         ${etfTopMode() ? etCells(i, 0, ET_FIRST) + etScoreCell(i) + etCells(i, ET_FIRST) : ''}
         ${stockTopMode() ? stScoreCell(i) + stCells(i) : ''}
-        ${evFront() ? CG_COLS.map((col) => cgCell(i, col)).join('') + GF_COLS.map((col) => gfCell(i, col)).join('') + EV_COLS.map((col) => evCell(i, col)).join('') : ''}
+        ${evFront() ? CG_COLS.map((col) => cgCell(i, col)).join('') + GF_COLS.map((col) => gfCell(i, col)).join('') + EV_COLS.map((col) => evCell(i, col, '', r.lv)).join('') : ''}
         ${analystMode() ? anCells(r) : ''}
         ${qualityMode() ? qCells(r) : ''}
         ${vmMode() ? vmCells(r) + gcCell(i, r) + vmEffCells(r) : ''}
@@ -3242,14 +3289,14 @@ function render() {
         ${shortMode() && !qualityMode() ? qCells(r) : ''}
         ${shortMode() && !analystMode() ? anCells(r) : ''}
         ${solidMode() ? (r.tScore == null ? '<td class="num trend-col muted" title="Crescita a 30 giorni non ancora disponibile per questo strumento">–</td>' : `<td class="num trend-col ${cls(r.tScore)}" title="Ultimi 30 giorni, per seduta: pendenza della curva del rendimento ${pct(r.tSl, true, 2)} · media ponderata degli incrementi (più peso alle sedute recenti) ${pct(r.tWm, true, 2)}"><b class="big">${pct(r.tScore, true, 2)}</b><span class="eur">pend. ${pct(r.tSl, true, 2)} · media ${pct(r.tWm, true, 2)}</span></td>`) : ''}
-        ${shortMode() && !evFront() ? EV_COLS.map((col) => evCell(i, col)).join('') : ''}
+        ${shortMode() && !evFront() ? EV_COLS.map((col) => evCell(i, col, '', r.lv)).join('') : ''}
         ${shortMode() ? PO_COLS.map((col) => poCell(r, col)).join('') : ''}
         ${shortMode() ? RA_COLS.map((col) => raCell(i, col)).join('') : ''}
         ${shortMode() ? RC_COLS.map((col) => rcCell(i, col)).join('') : ''}
         ${shortMode() && stockIndOn() ? RN_COLS.map((col) => rnCell(i, col)).join('') : ''}
         ${shortMode() ? (r.meanRev == null ? '<td class="num trend-col muted" title="Dato non disponibile (storico < 1 anno)">–</td>' : `<td class="num trend-col ${cls(r.meanRev)}" title="Momentum: prezzo medio 6m ${pct(r.meanRev, true, 2)} rispetto alla media annua diviso il prezzo attuale"><b class="big">${pct(r.meanRev, true, 2)}</b></td>`) : ''}
         ${shortMode() && !vmMode() ? gcCell(i, r) : ''}
-        ${shortMode() ? PV_COLS.map((col) => pvCell(i, col)).join('') : ''}
+        ${shortMode() ? PV_COLS.map((col) => pvCell(i, col, '', r.lv)).join('') : ''}
         ${shortMode() ? BOL_COLS.map((col) => bolCell(i, col)).join('') : ''}
         ${shortMode() ? DDG_COLS.map((col) => ddgCell(i, col)).join('') : ''}
         ${shortMode() ? HIST_COLS.map(([k]) => `<td class="num hist-col ${cls(r[k])}">${pct(r[k], true, 2)}</td>`).join('') : ''}
@@ -3726,8 +3773,8 @@ function probDiffRow(pGain, pLoss, label, threshold) {
   const sign = pts > 0 ? '+' : pts < 0 ? '−' : '';
   return `<div class="prob-row prob-diff" title="Differenziale a ${label}: probabilità di guadagno netto di almeno ${th} (${pct(p50, false, 0)}) − probabilità di perdita (${pct(pLoss, false, 0)}) = ${sign}${Math.abs(pts)} punti percentuali. Positivo: è più probabile guadagnare almeno il ${th} che chiudere in perdita."><span>differenziale: almeno ${th} − in perdita</span><div class="bar"><i class="${pts < 0 ? 'neg-bar' : ''}" style="width:${Math.min(100, Math.abs(pts))}%"></i></div><b class="${cls(pts)}">${sign}${Math.abs(pts)} pt</b></div>`;
 }
-function probCardShort(inst, days, label) {
-  const dist = distCached(inst, days);
+function probCardShort(inst, days, label, v = null) {
+  const dist = distCached(inst, days, v);
   if (!dist) return '';
   const pa = PROB_THRESHOLDS.map((t) => probNetAtLeast(dist, t));
   if (pa.some((x) => x == null)) return '';
@@ -3740,11 +3787,13 @@ function probCardShort(inst, days, label) {
           ${probDiffRow(pa[PROB_THRESHOLDS.indexOf(PROB_DIFF_SHORT)], 1 - pa[0], label, PROB_DIFF_SHORT)}
         </div>
         <div class="legend"><span>5%: ${q(0.05)}</span><span>25%: ${q(0.25)}</span><span>mediana: ${q(0.5)}</span><span>75%: ${q(0.75)}</span><span>95%: ${q(0.95)}</span></div>
-        <p class="muted small-note">Netto di costi e tasse, a ${label}: distribuzione del modello delle previsioni, la stessa del «netto più probabile» di questo periodo (previsione di analisti e fondamentali, volatilità dello strumento). La mediana è il netto più probabile della tabella. A ${simYears()} anni valgono invece i ${simCount()} scenari simulati. Stima, non una garanzia.</p>
+        <p class="muted small-note">Netto di costi e tasse, a ${label}: distribuzione del modello delle previsioni, la stessa del «netto più probabile» di questo periodo (previsione di analisti e fondamentali, volatilità dello strumento). ${v ? `Scheda aperta da una sezione live: i numeri sono calcolati ${liveWords().buy} (LS Exchange, ${eur(v.price)}), come nella tabella. La mediana è il netto più probabile prima di togliere le perdite attese (nella cella è il valore «più prob.»).` : 'La mediana è il netto più probabile prima di togliere le perdite attese (nella tabella è il valore «più prob.» sotto ogni importo).'} A ${simYears()} anni valgono invece i ${simCount()} scenari simulati. Stima, non una garanzia.</p>
       </div>`;
 }
 function renderDetail(inst, r, d) {
   const { sim, forward: f } = r;
+  // scheda aperta da una sezione live: gli indicatori a 1 e 3 anni sono visti dal prezzo di acquisto, come nella riga della tabella
+  const lv = liveMode() ? lvData().get(inst.symbol) ?? null : null;
   const s = state.settings;
   const q = state.quotes[inst.symbol];
   const fu = d?.fundamentals || {};
@@ -3805,8 +3854,8 @@ function renderDetail(inst, r, d) {
         <canvas id="c-hist"></canvas>
         <div class="legend"><span>5%: ${pct(sim.netP5, true)}</span><span>25%: ${pct(sim.netP25, true)}</span><span>mediana: ${pct(sim.netMedian, true)}</span><span>75%: ${pct(sim.netP75, true)}</span><span>95%: ${pct(sim.netP95, true)}</span></div>
       </div>
-      ${probCardShort(inst, 365, '1 anno')}
-      ${probCardShort(inst, 1095, '3 anni')}
+      ${probCardShort(inst, 365, '1 anno', lv)}
+      ${probCardShort(inst, 1095, '3 anni', lv)}
       ${sim.probAtLeast ? `<div class="card">
         <h3>Probabilità di rendimento netto a ${s.mc.years} anni</h3>
         <div class="prob-bars">
@@ -3836,10 +3885,10 @@ function renderDetail(inst, r, d) {
             // 2) Asimmetria del rischio
             const asym = Number.isFinite(sim.ratioFinal) ? sim.ratioFinal : Infinity;
             for (const [d, l] of [[365, '1 anno'], [1095, '3 anni']]) {
-              const x = rgCached(inst, d);
+              const x = rgCached(inst, d, lv);
               const a1 = asymOf(x);
               if (a1 == null) continue;
-              rows.push(`<tr><td>${ok(a1 < 1)}</td><td>Asimmetria del rischio a ${l}</td><td class="muted">perdita a fine ${l} nel 5% peggiore −${pct(x.finalLoss)} contro guadagno tipico ${pct(x.median, true)} (rapporto ${asymFmt(a1)}); dalla distribuzione del modello delle previsioni</td></tr>`);
+              rows.push(`<tr><td>${ok(a1 < 1)}</td><td>Asimmetria del rischio a ${l}</td><td class="muted">perdita a fine ${l} nel 5% peggiore −${pct(x.finalLoss)} contro guadagno tipico ${pct(x.median, true)} (rapporto ${asymFmt(a1)}); dalla distribuzione del modello delle previsioni${lv ? ' vista dal prezzo di acquisto (LS Exchange)' : ''}</td></tr>`);
             }
             rows.push(`<tr><td>${ok(asym < 1)}</td><td>Asimmetria del rischio a ${s.mc.years} anni</td><td class="muted">perdita a fine ${s.mc.years} anni nel 5% peggiore −${pct(sim.finalLoss)} contro guadagno tipico ${pct(sim.netMedian, true)} (rapporto ${asymFmt(asym)}); calo temporaneo massimo −${pct(sim.maxLoss)}, da sopportare senza vendere</td></tr>`);
             // 3) Qualità della crescita (value trap)
@@ -3862,7 +3911,7 @@ function renderDetail(inst, r, d) {
           </tbody></table>`;
         })() : ''}
       </div>
-      ${pp && inst.type !== 'crypto' ? `<div class="card"><h3>Valutazione del rischio (stress test e tempo di recupero)</h3>${stressTable({ beta: f?.beta, netCagr: pp.net, capital: amt, vol: pp.vol, lossProb: (() => { const t = stressTotal({ beta: f?.beta, vol: pp.vol }).total; const dist = distCached(inst, 365); const pr = dist ? probNetAtLeast(dist, -t) : null; return pr != null ? 1 - pr : null; })() })}</div>` : ''}
+      ${pp && inst.type !== 'crypto' ? `<div class="card"><h3>Valutazione del rischio (stress test e tempo di recupero)</h3>${stressTable({ beta: f?.beta, netCagr: pp.net, capital: amt, vol: pp.vol, lossProb: (() => { const t = stressTotal({ beta: f?.beta, vol: pp.vol }).total; const dist = distCached(inst, 365, lv); const pr = dist ? probNetAtLeast(dist, -t) : null; return pr != null ? 1 - pr : null; })() })}</div>` : ''}
       <div class="card">
         <h3>Stima prospettica del rendimento annuo</h3>
         <table class="mini">

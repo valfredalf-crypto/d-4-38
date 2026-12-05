@@ -31,7 +31,7 @@ permissions:
 # altri workflow che la avviano spesso, annullarla ogni volta impediva di arrivare alla pubblicazione.
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:

@@ -26,7 +26,7 @@ import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
 import { signalView, liveTrend, SIG, LIVE, stampOf } from './signals.js';
-import { buyNet, buyReal, expectedLoss } from './buynet.js';
+import { buyNet, buyReal, expectedLoss, gapNote } from './buynet.js';
 import { parseShotText, shotIndex, matchShotName, sureMatch, applyShot } from './portfolio-shot.js';
 import { project, mddAdjusted, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
@@ -1698,7 +1698,7 @@ function gfCell(inst, col) {
   const t = x.trend;
   const tTip = t ? `; trend live: ${LS_LABEL[t.signal]} ${e(t.adj)}` : '; trend live: nessun segnale';
   const tSub = t ? ` · ${t.adj >= 0 ? '▲' : '▼'} trend ${e(t.adj)}` : '';
-  const bTip = x.buy ? `Comprando adesso a ${eur(x.buy.price)} (LS Exchange${x.buy.checked ? `, verificato ${stampOf(x.buy.checked)}` : ''}${Math.abs(x.buy.moved) >= 0.0005 ? `; la previsione è calcolata a ${eur(x.buy.base)}` : ''}), ricalcolato a ogni nuova lettura del prezzo. ` : '';
+  const bTip = x.buy ? `Comprando adesso a ${eur(x.buy.price)} (LS Exchange${x.buy.checked ? `, verificato ${stampOf(x.buy.checked)}` : ''}${gapNote(x.buy.moved, eur(x.buy.base), (z) => pct(z, false, 1)) ? `; ${gapNote(x.buy.moved, eur(x.buy.base), (z) => pct(z, false, 1))}` : ''}), ricalcolato a ogni nuova lettura del prezzo. ` : '';
   return `<td class="num pv-col ${cls(x.value)}" title="${bTip}Scenario centrale a ${col[2]} ${e(x.median)} − perdite attese ${e(x.expLoss).replace('+', '')}${tTip} = ${e(x.value)} (${pct(x.value, true, 1)})${p ? `; probabilità di guadagno ${p}` : ''}"><b class="big">${e(x.value)}</b><span class="eur">${pct(x.value, true, 1)} · centrale ${e(x.median)} − perdite ${e(x.expLoss).replace('+', '')}${tSub}${p ? ` · P ${p}` : ''}</span></td>`;
 }
 function gfHeads() {
@@ -2016,8 +2016,10 @@ const npCols = () => (liveMode() ? [...NP_PERIODS.filter(([d]) => LV_PERIODS.inc
 // Netto più probabile COMPRANDO ADESSO (regola dell'utente, 5/12/2026; calcolo in buynet.js): la previsione del periodo vista dal
 // prezzo di acquisto, cioè il prezzo di LS Exchange verificato dal PC (`v`, voce del quadro dei segnali), invece che dal prezzo su
 // cui è stata calcolata. Stesso rialzo atteso (con la tendenza recente solo se confermata dalla previsione) e stessa volatilità:
-// se oggi il prezzo è già salito, quella parte del rialzo è già avvenuta e non resta da guadagnare. null se la previsione non ha
-// una distribuzione o i due prezzi non sono confrontabili: nelle sezioni live non si mostra al suo posto un numero calcolato su un altro prezzo.
+// se il prezzo di acquisto è più alto del prezzo della previsione, quella parte del rialzo è già avvenuta e non resta da guadagnare;
+// se è più basso il guadagno NON aumenta (la distanza può venire da un'altra fonte o da una lettura più vecchia: non è uno sconto).
+// null se la previsione non ha una distribuzione o i due prezzi non sono confrontabili: nelle sezioni live non si mostra al suo
+// posto un numero calcolato su un altro prezzo.
 function npBuy(x, v) {
   if (!x || !v) return null;
   const base = state.priced[v.symbol] > 0 ? state.priced[v.symbol] : state.quotes[v.symbol]?.priceEur;
@@ -2025,7 +2027,7 @@ function npBuy(x, v) {
   if (!b) return null;
   const cap = state.settings.mc.amount || 10000;
   const real = Math.max(-1, b.real);
-  return { ...x, median: b.median, medianEur: b.median * cap, expLoss: b.expLoss, real, realEur: real * cap, mean: null, meanEur: null, p: b.p, p10Eur: b.p10 * cap, buy: { ...b, price: v.price, base, checked: v.checked ?? null, target: base * (x.pxF ?? Math.exp(x.dist.lnMean)) } };
+  return { ...x, median: b.median, medianEur: b.median * cap, expLoss: b.expLoss, real, realEur: real * cap, mean: null, meanEur: null, p: b.p, p10Eur: b.p10 * cap, buy: { ...b, price: v.price, base, checked: v.checked ?? null, target: Math.min(base, v.price) * (x.pxF ?? Math.exp(x.dist.lnMean)) } };
 }
 // Cella del netto più probabile di un periodo. Nelle sezioni live il valore è «comprando adesso» (npBuy): la cella dice da quale
 // prezzo di acquisto, con quale rialzo atteso e con quale volatilità è calcolato, e mostra il caso sfavorevole (1 su 10).
@@ -2041,7 +2043,8 @@ function npCell(r, d, l) {
   const b = x.buy;
   if (b) {
     const vol = x.dist?.vol;
-    const moved = Math.abs(b.moved) < 0.0005 ? '' : ` (la previsione è calcolata a ${eur(b.base)}: ${b.moved > 0 ? `il ${pct(b.moved, false, 1)} di rialzo è già avvenuto e non resta da guadagnare` : `il prezzo di acquisto è più basso del ${pct(-b.moved, false, 1)}`})`;
+    const gap = gapNote(b.moved, eur(b.base), (z) => pct(z, false, 1)); // distanza dal prezzo della previsione: più alto = tolta dal guadagno, più basso = non contata
+    const moved = gap ? ` (${gap})` : '';
     const trend = x.trend === true ? ', con la tendenza recente (confermata dalla previsione)' : x.trend === false ? ', senza la tendenza recente (non confermata dalla previsione)' : '';
     const tip = `${l}, comprando adesso a ${eur(b.price)} (LS Exchange${b.checked ? `, verificato ${stampOf(b.checked)}` : ''}) · prezzo più probabile ${eur(b.target)}: dal prezzo di acquisto ${pct(b.gross, true, 1)} lordo${moved} · rialzo atteso dalla previsione ${pct(x.rate, true, 1)}/anno${trend} · volatilità ${Number.isFinite(vol) ? `${pct(vol, false, 0)} l’anno` : 'n.d.'}: circa 2 casi su 3 tra ${eurS(b.low * cap)} e ${eurS(b.high * cap)}, in 1 caso su 10 peggio di ${eurS(b.p10 * cap)} · ${sum}, dopo imposta e costi · probabilità di guadagno ${Math.round(b.p * 100)}%${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''} · ricalcolato a ogni nuova lettura del prezzo · stima, non una garanzia`;
     return `<td class="num ${cls(val)}" title="${tip}"><b class="big">${eurS(val)}</b><span class="eur">${sub}</span></td>`;

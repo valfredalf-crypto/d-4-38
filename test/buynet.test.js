@@ -36,11 +36,84 @@ test('prezzo di acquisto più alto: il rialzo già avvenuto esce dal guadagno, i
   assert.ok(x.p10 < h.p10Net / CAP);
 });
 
-test('prezzo di acquisto più basso: margine più largo, imposta sul guadagno', () => {
-  const { h, dist } = forecast();
-  const x = buyNet(dist, 20, 19.6);
-  assert.ok(x.gross > h.medianGross && x.p > h.pProfit);
-  near(x.median, x.gross * (1 - 0.26) - dist.costs);
+// Periodi delle colonne «Più probabile», da 1 giorno a 5 anni
+const DAYS = [1, 7, 14, 30, 60, 90, 365, 1095, 1825];
+
+test('prezzo di acquisto più basso del prezzo della previsione: nessun guadagno in più, vale la previsione dal prezzo di acquisto', () => {
+  for (const days of DAYS) {
+    const { h, dist } = forecast(0.12, 0.3, days / 365);
+    const same = buyNet(dist, 101.88, 101.88);
+    const x = buyNet(dist, 101.88, 101.18); // dati pubblicati +1,88%, LS Exchange +1,18% (caso scritto in lib/sentinella.js)
+    near(x.moved, 101.18 / 101.88 - 1); // la distanza resta dichiarata, ma non diventa guadagno
+    near(x.gross, h.medianGross);
+    near(x.median, h.medianNet / CAP);
+    near(x.p, same.p);
+    near(x.p10, h.p10Net / CAP);
+    near(x.low, h.low / CAP);
+    near(x.high, h.high / CAP);
+    near(x.expLoss, same.expLoss);
+    near(x.real, same.real);
+    if (x.gross > 0) near(x.median, x.gross * (1 - 0.26) - dist.costs); // imposta sul guadagno, costi degli ordini
+  }
+});
+
+test('prezzo di acquisto più basso: mai più netto, più probabilità o meno perdite attese di chi compra al prezzo della previsione (da 1 giorno a 5 anni)', () => {
+  for (const [net, vol] of [[0.12, 0.3], [0.4, 0.3], [-0.1, 0.3], [0.05, 0.12], [0.25, 0.6]]) {
+    for (const days of DAYS) {
+      const { dist } = forecast(net, vol, days / 365);
+      const at = buyNet(dist, 100, 100);
+      for (const ratio of [0.9931, 0.99, 0.98, 0.96, 0.9, 0.75, 0.71]) {
+        const x = buyNet(dist, 100, 100 * ratio);
+        const where = `previsione ${net}, volatilità ${vol}, ${days} giorni, acquisto a ${ratio} del prezzo della previsione`;
+        for (const k of ['median', 'real', 'p', 'p10', 'gross', 'low', 'high']) assert.ok(x[k] <= at[k] + 1e-12, `${k} aumentato (${x[k]} > ${at[k]}): ${where}`);
+        assert.ok(x.expLoss >= at.expLoss - 1e-12, `perdite attese diminuite (${x.expLoss} < ${at.expLoss}): ${where}`);
+      }
+    }
+  }
+});
+
+test('a 1 giorno la distanza tra due prezzi non diventa un guadagno quasi certo', () => {
+  const { h, dist } = forecast(0.12, 0.3, 1 / 365);
+  for (const [base, buy] of [[51, 50], [52, 50], [10.5, 10], [100, 75], [100, 71]]) {
+    const x = buyNet(dist, base, buy);
+    near(x.median, h.medianNet / CAP); // −1 € su 10.000 €, non +147 € … +3.022 €
+    assert.ok(x.p < 0.51 && x.p10 < 0, `${base} → ${buy}: P ${x.p}, 1 su 10 ${x.p10}`);
+  }
+  // volatilità bassa (ETF): con il prezzo di LS più basso dell'1,5% la probabilità di guadagno non sale
+  const etf = forecast(0.12, 0.12, 1 / 365);
+  near(buyNet(etf.dist, 100, 98.5).p, buyNet(etf.dist, 100, 100).p);
+});
+
+test('una previsione negativa non diventa positiva per la distanza tra due prezzi', () => {
+  for (const days of [1, 7]) {
+    const x = buyNet(forecast(-0.1, 0.3, days / 365).dist, 101.88, 101.18);
+    assert.ok(x.median < 0 && x.p < 0.5 && x.gross < 0);
+  }
+});
+
+test('testo della cella: un prezzo di acquisto più basso è dichiarato e si dice che non è contato come guadagno', async () => {
+  const { gapNote } = await import('../public/js/buynet.js');
+  const { dist } = forecast(0.12, 0.3, 30 / 365);
+  const low = gapNote(buyNet(dist, 101.88, 101.18).moved, '101,88 €');
+  assert.match(low, /^la previsione è calcolata a 101,88 €: il prezzo di acquisto è più basso \(0,7% in meno\)/);
+  assert.match(low, /non è contata come guadagno/);
+  assert.doesNotMatch(low, /già avvenut/);
+  const high = gapNote(buyNet(dist, 100, 103).moved, '100,00 €');
+  assert.match(high, /il prezzo di acquisto è più alto \(3,0% in più\), questa parte del rialzo è già avvenuta ed è tolta dal guadagno/);
+  assert.equal(gapNote(0.0004, '100,00 €'), ''); // prezzi uguali: nessuna frase
+  assert.equal(gapNote(null, '100,00 €'), '');
+});
+
+test('al crescere del prezzo di acquisto il netto non sale mai; sotto il prezzo della previsione resta fermo', () => {
+  for (const days of DAYS) {
+    const { dist } = forecast(0.12, 0.3, days / 365);
+    let prev = null;
+    for (let ratio = 0.72; ratio < 1.49; ratio += 0.01) {
+      const x = buyNet(dist, 100, 100 * ratio);
+      if (prev) for (const k of ['median', 'real', 'p', 'p10']) assert.ok(x[k] <= prev[k] + 1e-12, `${k} sale da ${prev[k]} a ${x[k]} a ${days} giorni, rapporto ${ratio}`);
+      prev = x;
+    }
+  }
 });
 
 test('più volatilità: netto più probabile più basso, caso sfavorevole peggiore, stesso prezzo di acquisto', () => {
@@ -130,8 +203,41 @@ test('guadagno netto reale dal prezzo di acquisto: prezzo più alto = scenario c
   const gross0 = (0.3 + 0.0002) / 0.74;
   near(up.median, ((1 + gross0) / 1.04 - 1) * 0.74 - 0.0002); // stesso prezzo finale in euro
   assert.ok(up.median < 0.3 && up.expLoss > 0.06 && up.probLoss > 0.28 && up.value < 0.24);
-  const down = buyReal(pub, 50, 48);
-  assert.ok(down.median > 0.3 && down.expLoss < 0.06 && down.probLoss < 0.28 && down.value > 0.24);
+});
+
+test('guadagno netto reale dal prezzo di acquisto: prezzo più basso = i numeri pubblicati, mai migliorati', () => {
+  const pub = { median: 0.3, expLoss: 0.06, probLoss: 0.28, sigma: 0.5, tax: 0.26, costs: 0.0002 };
+  const down = buyReal(pub, 50, 48); // LS Exchange il 4% sotto il prezzo della previsione
+  assert.deepEqual(down, { moved: 48 / 50 - 1, median: 0.3, expLoss: 0.06, probLoss: 0.28, value: 0.24 });
+  // anche senza volatilità: non c'è nulla da spostare, restano i numeri pubblicati
+  assert.deepEqual(buyReal({ median: 0.3, expLoss: 0.06 }, 50, 48), { moved: 48 / 50 - 1, median: 0.3, expLoss: 0.06, probLoss: null, value: 0.24 });
+  // scenario centrale in perdita: nemmeno la perdita si riduce
+  const loss = buyReal({ median: -0.1, expLoss: 0.15, probLoss: 0.62, sigma: 0.4 }, 10, 9.5);
+  assert.deepEqual([loss.median, loss.expLoss, loss.probLoss, loss.value], [-0.1, 0.15, 0.62, -0.25]);
+});
+
+test('guadagno netto reale: prezzo di acquisto più basso mai meglio del prezzo della previsione (da 1 giorno a 5 anni)', () => {
+  const tax = 0.26;
+  for (const [net, vol] of [[0.12, 0.3], [-0.1, 0.3], [0.25, 0.6], [0.05, 0.12]]) {
+    for (const days of DAYS) {
+      const { dist } = forecast(net, vol, days / 365);
+      // numeri «pubblicati» di una distribuzione lognormale con la stessa previsione: scenario centrale, perdite attese, probabilità di perdita
+      const at = buyNet(dist, 100, 100);
+      const k = Math.log(1 + dist.costs / (1 - tax));
+      const pub = { median: at.median, expLoss: at.expLoss, probLoss: normCdf((k - dist.lnMean) / dist.sigma), sigma: dist.sigma, tax, costs: dist.costs };
+      const same = buyReal(pub, 100, 100);
+      for (const ratio of [0.9931, 0.98, 0.9, 0.75, 0.71]) {
+        const x = buyReal(pub, 100, 100 * ratio);
+        const where = `previsione ${net}, volatilità ${vol}, ${days} giorni, acquisto a ${ratio} del prezzo della previsione`;
+        near(x.moved, ratio - 1);
+        assert.ok(x.median <= same.median && x.value <= same.value, `scenario centrale o valore aumentati: ${where}`);
+        assert.ok(x.expLoss >= same.expLoss && x.probLoss >= same.probLoss, `perdite attese o probabilità di perdita diminuite: ${where}`);
+      }
+      // prezzo più alto: sempre peggio o uguale
+      const up = buyReal(pub, 100, 103);
+      assert.ok(up.median < same.median && up.value < same.value && up.expLoss >= same.expLoss && up.probLoss >= same.probLoss);
+    }
+  }
 });
 
 test('guadagno netto reale dal prezzo di acquisto: esatto quando gli scenari sono lognormali', () => {

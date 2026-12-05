@@ -61,3 +61,26 @@ test('LS: rendimento totale con dividendo solo per i simboli LS', () => {
   assert.equal(lsTotalReturn({ symbol: 'LS:1' }, h, { dividendYield: 0 }), h);
   assert.equal(lsTotalReturn({ symbol: 'LS:1' }, h, null), h);
 });
+
+test('borsa chiusa: punti della seduta, validità della quotazione raccolta e chiusura ricostruita', async () => {
+  const { sessionPoints, staleQuoteMs, closeFromHistory, lsMarketOpen } = await import('../lib/ls.js');
+  const at = (x) => Date.parse(x);
+  const sat = at('2026-12-05T11:30:00Z');
+  // sabato: valgono solo i punti di venerdì; i punti fermi del sabato si scartano
+  const pts = [[at('2026-12-04T21:59:00Z'), 7.14], [at('2026-12-05T09:57:00Z'), 7.142], [at('2026-12-05T11:27:00Z'), 7.142]];
+  assert.deepEqual(sessionPoints(pts, sat).map((p) => p[1]), [7.14]);
+  assert.deepEqual(sessionPoints(pts.slice(1), sat), []);
+  assert.equal(sessionPoints(pts, at('2026-12-04T12:00:00Z')).length, 1);
+  assert.deepEqual([lsMarketOpen(at('2026-12-04T12:00:00Z')), lsMarketOpen(at('2026-12-04T22:30:00Z')), lsMarketOpen(sat), lsMarketOpen(at('2026-12-07T06:30:00Z'))], [true, false, false, true]);
+  // a borsa chiusa resta valida la quotazione raccolta dalle 21:00 UTC di venerdì in poi
+  assert.equal(staleQuoteMs(sat), sat - at('2026-12-04T21:00:00Z'));
+  assert.equal(staleQuoteMs(at('2026-12-04T12:00:00Z')), 40 * 60e3);
+  // chiusura di venerdì 7,142 (indicata da LS), giovedì 7,0585: +1,18%; il sabato e il venerdì stesso nello storico non contano
+  const dTs = ['2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05'].map((d) => at(d + 'T22:00:00Z') / 1000);
+  const c = closeFromHistory(7.142, dTs, [7.01, 7.0585, 7.142, 7.142], sat);
+  assert.equal(c.price, 7.142);
+  assert.equal(c.previousClose, 7.0585);
+  assert.equal(new Date(c.marketTime * 1000).toISOString(), '2026-12-04T22:00:00.000Z');
+  assert.equal(closeFromHistory(null, dTs, [7.01, 7.0585, 7.142, 7.142], sat), null);
+  assert.equal(closeFromHistory(7.142, dTs.slice(2), [7.142, 7.142], sat), null);
+});

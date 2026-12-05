@@ -329,9 +329,9 @@ export function notifiedBoard(views, log = {}, c = LIVE, n = NOTIFIED.board) {
     const status = key ? `${GROUPS[key].icon} ${GROUPS[key].label}` : fresh ? '⚪ nessun segnale ora' : '⏳ in attesa di una nuova verifica del prezzo';
     const why = key ? whyOf(v, key, c) : [fresh ? `⚪ Nessun segnale ora: oggi ${pc(v.day)}, ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese` : `⏳ Prezzo di LS Exchange non letto negli ultimi ${c.verifyMin} minuti: nessun segnale finché non è verificato di nuovo${checked ? ` (ultima verifica ${stampOf(checked)})` : ''}`];
     out[v.type].push({
-      symbol: v.symbol, isin: v.isin, name: v.name, checked, price: v.price, day: v.day, hW: v.hW, hW2: v.hW2, hM: v.hM, hM3: v.hM3, net: v.net, expected: v.expected, stretch: stretch(v), tgtUp: v.tgtUp,
+      symbol: v.symbol, isin: v.isin, name: v.name, checked, price: v.price, day: fresh ? v.day : null, hW: v.hW, hW2: v.hW2, hM: v.hM, hM3: v.hM3, net: v.net, expected: v.expected, stretch: stretch(v), tgtUp: v.tgtUp,
       now: key, side: key ? GROUPS[key].cls : null, status, notifiedAt: e.last, notified: e.groups.map((k) => `${GROUPS[k]?.icon || ''} ${GROUPS[k]?.title || k}`.trim()),
-      why: [...why, `🔔 Notificato ${stampOf(e.last)}`], data: dataOf({ ...v, checked }),
+      why: [...why, `🔔 Notificato ${stampOf(e.last)}`], data: dataOf(fresh ? { ...v, checked } : { ...v, checked, day: null }),
     });
   }
   return out;

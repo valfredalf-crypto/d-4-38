@@ -37,7 +37,7 @@ for (const [k, v] of Object.entries(DEFAULTS)) process.env[k] ??= v;
 const FORCE = process.argv.includes('--sempre');
 const DRY = process.env.DRY_RUN === '1'; // prepara i file senza pubblicarli
 const BLOCK_MINUTES = 60;
-const QUOTE_MAX_AGE = 3 * 3600e3; // quotazioni più vecchie non si passano al calcolo
+const QUOTE_MAX_AGE = 3 * 3600e3; // quotazioni più vecchie non si passano al calcolo (a borsa chiusa: quelle dall'ultima ora della seduta)
 
 fs.mkdirSync('data/cache', { recursive: true });
 const LOG = path.resolve('data/cache/aggiorna-tr.log');
@@ -113,7 +113,12 @@ try {
   // restano verificati (limite 30 minuti) senza togliere tutte le richieste al resto dell'elenco
   const age = (sym) => Date.now() - (peek(`ls_quote_${idOf(sym)}`)?.at || 0);
   const hotDue = oldestFirst(hot.filter((sym) => age(sym) > HOT_EVERY), 'ls_quote');
-  for (const sym of new Set([...hotDue, ...oldestFirst(main, 'ls_quote'), ...oldestFirst(tail, 'ls_quote')])) {
+  // A borsa chiusa le quotazioni si leggono solo nelle due ore dopo la chiusura (22:00 UTC): più tardi, e nel fine settimana,
+  // LS Exchange pubblica punti indicativi fermi sul prezzo di chiusura con variazione zero, che prenderebbero il posto della
+  // chiusura dell'ultima seduta (successo sabato 5/12/2026: 66 quotazioni di venerdì sostituite).
+  const { sessionStart } = await import('../lib/signals.js');
+  const quotesNow = marketOpen || Date.now() - (sessionStart() + 16 * 3600e3) < 2 * 3600e3;
+  for (const sym of quotesNow ? new Set([...hotDue, ...oldestFirst(main, 'ls_quote'), ...oldestFirst(tail, 'ls_quote')]) : []) {
     if (ls.lsDown() || ls.lsBudgetLeft('quote') <= 0) break;
     await ls.lsQuote(sym).catch(() => null);
   }
@@ -152,7 +157,7 @@ try {
   const quotes = {};
   for (const sym of [...main, ...tail]) {
     const e = peek(`ls_quote_${idOf(sym)}`);
-    if (e && Date.now() - e.at < QUOTE_MAX_AGE) quotes[idOf(sym)] = e;
+    if (e && Date.now() - e.at < Math.max(QUOTE_MAX_AGE, ls.staleQuoteMs())) quotes[idOf(sym)] = e;
   }
   const mainIds = new Set(main.map(idOf));
   const feedIds = new Set([...mainIds, ...tail.map(idOf)]); // storici pubblicati: lista principale e titoli importati

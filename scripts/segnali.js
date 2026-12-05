@@ -140,16 +140,17 @@ async function buildViews(live) {
     if (id) {
       ids.set(i.symbol, id);
       const e = fresh.get(id);
-      const u = overlay(v, e, Date.parse(live.generatedAt));
+      // Prezzo letto su LS Exchange negli ultimi minuti (a borsa chiusa: alla chiusura), su uno scambio della seduta: lo
+      // strumento può dare segnali, e prezzo e variazione mostrati sono SEMPRE quelli di LS, mai quelli pubblicati da altre fonti
+      const u = overlay(v, e, { liveAt: Date.parse(live.generatedAt), day: today, force: e?.at >= since });
       if (u !== v) {
         v = u;
         updated++;
         newest = Math.max(newest, e.at);
-      }
-      // prezzo letto su LS Exchange negli ultimi minuti, su uno scambio di oggi: lo strumento può dare segnali
-      if (e?.at >= since && e.value?.price > 0 && new Date((e.value.marketTime || 0) * 1000).toISOString().slice(0, 10) === today) {
-        v = { ...v, checked: e.at };
-        checked++;
+        if (e.at >= since) {
+          v = { ...v, checked: e.at };
+          checked++;
+        }
       }
     }
     out.push(v);

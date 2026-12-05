@@ -6,6 +6,7 @@
 // dal prezzo più basso vale lo stesso rialzo atteso, e la distanza tra i due prezzi può venire da un'altra fonte, da una lettura
 // più vecchia o da un quadro fermo: non è uno sconto. Funzioni pure.
 import { normCdf, Z_P10 } from './projection.js';
+import { pct, eur } from './format.js';
 
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
 
@@ -99,7 +100,47 @@ export function shownRanks(rows, valueOf, idOf, nameOf) {
   return new Map(ranked.map((r, k) => [idOf(r), k + 1]));
 }
 
-const pct1 = (x) => `${(x * 100).toFixed(1).replace('.', ',')}%`;
+/**
+ * Prezzi di una riga «comprando adesso»: tutti riferiti al prezzo di acquisto, mai al prezzo su cui è calcolata la previsione
+ * (a quel prezzo non si può più comprare).
+ * @param base    prezzo su cui è calcolata la previsione
+ * @param buy     prezzo di acquisto (LS Exchange)
+ * @param pxF     moltiplicatore del SOLO prezzo nel periodo secondo la previsione: senza i dividendi distribuiti, che escono dal prezzo
+ * @param grossF  moltiplicatore lordo del periodo, dividendi compresi (se manca: uguale a pxF, nessun dividendo)
+ * @returns null se manca un dato o i prezzi non sono confrontabili; altrimenti
+ *   now     prezzo di adesso = prezzo di acquisto
+ *   target  prezzo più probabile a fine periodo. Prezzo di acquisto più alto del prezzo della previsione: stesso prezzo finale in
+ *           euro (base × pxF). Più basso: stesso rialzo dal prezzo di acquisto (buy × pxF), mai un guadagno in più
+ *   diff    target ÷ buy − 1: variazione del solo prezzo dal prezzo di acquisto
+ *   divs    parte del rialzo lordo che arriva come dividendi distribuiti nel periodo, in frazione del prezzo di acquisto
+ *   gross   diff + divs: rialzo lordo dal prezzo di acquisto, lo stesso «gross» di buyNet
+ */
+export function buyPrices(base, buy, pxF, grossF = null) {
+  if (!fin(pxF) || !(pxF > 0) || !(base > 0) || !(buy > 0)) return null;
+  const ratio = buy / base;
+  if (!(ratio > BUY_RATIO[0] && ratio < BUY_RATIO[1])) return null;
+  const from = Math.min(base, buy); // stessa regola di buyShift: il prezzo più basso non aggiunge rialzo
+  const target = from * pxF;
+  const diff = target / buy - 1;
+  const gross = fin(grossF) && grossF > 0 ? (from * grossF) / buy - 1 : diff;
+  const divs = gross - diff;
+  return { now: buy, target, diff, divs: divs > 1e-9 ? divs : 0, gross };
+}
+
+/**
+ * Frase del prezzo più probabile per il testo della cella «comprando adesso»: la percentuale accanto al prezzo è la variazione
+ * del solo prezzo dal prezzo di acquisto; per chi distribuisce dividendi la parte dei dividendi è scritta a parte.
+ * @param px  risultato di buyPrices
+ */
+export function priceNote(px) {
+  if (!px || !fin(px.target) || !fin(px.diff)) return '';
+  const head = `prezzo più probabile ${eur(px.target)}: ${pct(px.diff, true, 1)} dal prezzo di acquisto`;
+  return px.divs >= 0.0005
+    ? `${head}, senza i dividendi distribuiti nel periodo (${pct(px.divs, true, 1)}); con i dividendi ${pct(px.gross, true, 1)}, prima di imposta e costi`
+    : `${head}, prima di imposta e costi`;
+}
+
+const pct1 = (x) => pct(x, false, 1);
 /**
  * Frase sulla distanza tra prezzo di acquisto e prezzo della previsione, per il testo delle celle «comprando adesso».
  * Prezzo di acquisto più alto: quella parte del rialzo è già avvenuta ed è tolta dal guadagno. Più basso: la differenza è

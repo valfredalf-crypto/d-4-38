@@ -26,7 +26,8 @@ import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
 import { signalView, liveTrend, SIG, LIVE, stampOf } from './signals.js';
-import { buyNet, buyReal, expectedLoss, gapNote, shownCompare, shownRanks } from './buynet.js';
+import { buyNet, buyReal, expectedLoss, gapNote, shownCompare, shownRanks, buyPrices, priceNote } from './buynet.js';
+import { pct, eur, eur0, cls } from './format.js';
 import { parseShotText, shotIndex, matchShotName, sureMatch, applyShot } from './portfolio-shot.js';
 import { project, mddAdjusted, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
@@ -173,22 +174,9 @@ async function api(path, opts) {
 }
 
 // ---------- formattazione
+// percentuali, importi in euro e colore dal segno (pct, eur, eur0, cls) stanno in format.js: funzioni pure, provate dai test
 const nf2 = new Intl.NumberFormat('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const eur0 = (x) => String(Math.round(x)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €';
 const nf1 = new Intl.NumberFormat('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const nf4 = new Intl.NumberFormat('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
-function pct(x, sign = false, digits = 1) {
-  if (x == null || !Number.isFinite(x)) return '–';
-  const s = (x * 100).toLocaleString('it-IT', { minimumFractionDigits: digits, maximumFractionDigits: digits });
-  return (sign && x > 0 ? '+' : '') + s + '%';
-}
-function eur(x) {
-  if (x == null || !Number.isFinite(x)) return '–';
-  return (x >= 1 ? nf2 : nf4).format(x) + ' €';
-}
-function cls(x) {
-  return x > 0 ? 'pos' : x < 0 ? 'neg' : '';
-}
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
@@ -1630,7 +1618,7 @@ function gfOf(i, r, y) {
   let buy = null;
   const lv = liveMode() ? lvData().get(i.symbol) : null;
   if (lv) {
-    const base = state.priced[i.symbol] > 0 ? state.priced[i.symbol] : state.quotes[i.symbol]?.priceEur;
+    const base = forecastBase(i.symbol);
     const vol = Number.isFinite(r.forward?.vol) && r.forward.vol > 0.001 ? r.forward.vol : sim.annualVol;
     const b = buyReal({ median: x.median, expLoss: x.expLoss, probLoss: x.probLoss, sigma: vol > 0 ? vol * Math.sqrt(y) : null, tax: Number.isFinite(sim.taxRate) ? sim.taxRate / 100 : 0.26, costs: (2 * (state.settings.mc.orderCost ?? 1)) / (state.settings.mc.amount || 10000) }, base, lv.price);
     if (!b) return null;
@@ -2020,14 +2008,19 @@ const npCols = () => (liveMode() ? [...NP_PERIODS.filter(([d]) => LV_PERIODS.inc
 // se è più basso il guadagno NON aumenta (la distanza può venire da un'altra fonte o da una lettura più vecchia: non è uno sconto).
 // null se la previsione non ha una distribuzione o i due prezzi non sono confrontabili: nelle sezioni live non si mostra al suo
 // posto un numero calcolato su un altro prezzo.
+// Prezzo su cui è calcolata la previsione di uno strumento: quello dei dati pubblicati; se manca, l'ultima quotazione
+const forecastBase = (symbol) => (state.priced[symbol] > 0 ? state.priced[symbol] : state.quotes[symbol]?.priceEur);
 function npBuy(x, v) {
   if (!x || !v) return null;
-  const base = state.priced[v.symbol] > 0 ? state.priced[v.symbol] : state.quotes[v.symbol]?.priceEur;
+  const base = forecastBase(v.symbol);
   const b = buyNet(x.dist, base, v.price);
   if (!b) return null;
   const cap = state.settings.mc.amount || 10000;
   const real = Math.max(-1, b.real);
-  return { ...x, median: b.median, medianEur: b.median * cap, expLoss: b.expLoss, real, realEur: real * cap, mean: null, meanEur: null, p: b.p, p10Eur: b.p10 * cap, buy: { ...b, price: v.price, base, checked: v.checked ?? null, target: Math.min(base, v.price) * (x.pxF ?? Math.exp(x.dist.lnMean)) } };
+  // prezzo più probabile senza i dividendi distribuiti nel periodo (pxF), variazione del solo prezzo dal prezzo di acquisto e parte dei dividendi
+  const grossF = Math.exp(x.dist.lnMean);
+  const px = buyPrices(base, v.price, x.pxF ?? grossF, grossF);
+  return { ...x, median: b.median, medianEur: b.median * cap, expLoss: b.expLoss, real, realEur: real * cap, mean: null, meanEur: null, p: b.p, p10Eur: b.p10 * cap, buy: { ...b, price: v.price, base, checked: v.checked ?? null, target: px?.target ?? null, diff: px?.diff ?? null, divs: px?.divs ?? 0 } };
 }
 // Cella del netto più probabile di un periodo. Nelle sezioni live il valore è «comprando adesso» (npBuy): la cella dice da quale
 // prezzo di acquisto, con quale rialzo atteso e con quale volatilità è calcolato, e mostra il caso sfavorevole (1 su 10).
@@ -2046,7 +2039,7 @@ function npCell(r, d, l) {
     const gap = gapNote(b.moved, eur(b.base), (z) => pct(z, false, 1)); // distanza dal prezzo della previsione: più alto = tolta dal guadagno, più basso = non contata
     const moved = gap ? ` (${gap})` : '';
     const trend = x.trend === true ? ', con la tendenza recente (confermata dalla previsione)' : x.trend === false ? ', senza la tendenza recente (non confermata dalla previsione)' : '';
-    const tip = `${l}, comprando adesso a ${eur(b.price)} (LS Exchange${b.checked ? `, verificato ${stampOf(b.checked)}` : ''}) · prezzo più probabile ${eur(b.target)}: dal prezzo di acquisto ${pct(b.gross, true, 1)} lordo${moved} · rialzo atteso dalla previsione ${pct(x.rate, true, 1)}/anno${trend} · volatilità ${Number.isFinite(vol) ? `${pct(vol, false, 0)} l’anno` : 'n.d.'}: circa 2 casi su 3 tra ${eurS(b.low * cap)} e ${eurS(b.high * cap)}, in 1 caso su 10 peggio di ${eurS(b.p10 * cap)} · ${sum}, dopo imposta e costi · probabilità di guadagno ${Math.round(b.p * 100)}%${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''} · ricalcolato a ogni nuova lettura del prezzo · stima, non una garanzia`;
+    const tip = `${l}, comprando adesso a ${eur(b.price)} (LS Exchange${b.checked ? `, verificato ${stampOf(b.checked)}` : ''}) · ${priceNote(b)}${moved} · rialzo atteso dalla previsione ${pct(x.rate, true, 1)}/anno${trend} · volatilità ${Number.isFinite(vol) ? `${pct(vol, false, 0)} l’anno` : 'n.d.'}: circa 2 casi su 3 tra ${eurS(b.low * cap)} e ${eurS(b.high * cap)}, in 1 caso su 10 peggio di ${eurS(b.p10 * cap)} · ${sum}, dopo imposta e costi · probabilità di guadagno ${Math.round(b.p * 100)}%${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''} · ricalcolato a ogni nuova lettura del prezzo · stima, non una garanzia`;
     return `<td class="num ${cls(val)}" title="${tip}"><b class="big">${eurS(val)}</b><span class="eur">${sub}</span></td>`;
   }
   const tip = `${x.penny ? 'Titolo a centesimi (prezzo sotto 0,50 €): previsione poco affidabile, fuori dalla classifica. ' : ''}${l}: ${sum} · atteso (media) ${Math.round(x.meanEur)} € · probabilità di guadagno ${x.p != null ? Math.round(x.p * 100) + '%' : 'n.d.'} · previsione ${pct(x.rate, true, 1)}/anno${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''}`;
@@ -2259,10 +2252,12 @@ const pxFmt = (x, ref) => (x == null || !Number.isFinite(x) ? '–' : Math.abs(x
 const eurDiff = (x, ref) => (x > 0 ? '+' : x < 0 ? '−' : '') + pxFmt(x, ref);
 function pxHeads() {
   const l = npNow();
+  // sezioni live: i tre prezzi della riga partono dal prezzo di acquisto (LS Exchange), come le celle «Più probabile»
+  const live = !!liveMode();
   return [
-    ['price', 'Prezzo attuale', 'Prezzo', 'Ultimo prezzo in EUR. Tocca per ordinare.'],
-    ['pxMed', `Prezzo più probabile ${l}`, `Più prob. ${l}`, `Prezzo più probabile a ${l} secondo il modello: valore mediano della previsione (metà dei casi sopra, metà sotto), prima di costi e imposte, tolti i dividendi distribuiti nel periodo. Il periodo è quello scelto nella barra qui sopra. Non è una garanzia. Tocca per ordinare.`],
-    ['pxDiff', `Differenza ${l}`, `Diff. ${l}`, `Differenza tra il prezzo più probabile a ${l} e il prezzo attuale, in percentuale e in euro per quota. Positiva = il modello vede il prezzo più in alto; negativa = più in basso. Tocca per ordinare dalla più alta.`],
+    ['price', 'Prezzo attuale', 'Prezzo', live ? 'Prezzo di LS Exchange, la borsa di Trade Republic, letto dal PC: è il prezzo di acquisto su cui sono calcolati tutti i numeri della riga. Data e ora della lettura sono nella colonna «Stato/verifica». Tocca per ordinare.' : 'Ultimo prezzo in EUR. Tocca per ordinare.'],
+    ['pxMed', `Prezzo più probabile ${l}`, `Più prob. ${l}`, `Prezzo più probabile a ${l} secondo il modello: valore mediano della previsione (metà dei casi sopra, metà sotto), prima di costi e imposte, tolti i dividendi distribuiti nel periodo.${live ? ' Se il prezzo di acquisto è più basso del prezzo su cui è calcolata la previsione, il rialzo atteso parte dal prezzo di acquisto: la distanza tra i due prezzi non è contata come guadagno.' : ''} Il periodo è quello scelto nella barra qui sopra. Non è una garanzia. Tocca per ordinare.`],
+    ['pxDiff', `Differenza ${l}`, `Diff. ${l}`, `Differenza tra il prezzo più probabile a ${l} e ${live ? 'il prezzo di acquisto (LS Exchange)' : 'il prezzo attuale'}, in percentuale e in euro per quota. Positiva = il modello vede il prezzo più in alto; negativa = più in basso. Tocca per ordinare dalla più alta.`],
   ].map(([k, lab, s, tip]) => {
     const th = document.createElement('th');
     const on = state.view.sort.key === k;
@@ -2289,7 +2284,9 @@ function rangeHeads() {
     const on = state.view.sort.key === k;
     th.className = 'num rg-col' + (on ? ' sorted' : '');
     th.dataset.sort = k;
-    th.title = `${SPREAD_TIPS[k]}${k === 'pm6Now' && dataWhen() ? ` Dati aggiornati al ${dataWhen()}.` : ''} Prezzi di chiusura in EUR, prezzo attuale compreso, non aggiustati per i dividendi (come nei grafici di Trade Republic); il minimo è sulle chiusure, non sui minimi di giornata. Tocca per ordinare dal valore più alto.`;
+    // sezioni live: il prezzo attuale della riga è il prezzo di acquisto (LS Exchange), non quello dell'ultimo aggiornamento dei dati
+    const tip = k === 'pm6Now' && liveMode() ? SPREAD_TIPS[k].replace('Il prezzo attuale è quello dell’ultimo aggiornamento dei dati.', 'Il prezzo attuale è il prezzo di acquisto: quello di LS Exchange letto dal PC.') : `${SPREAD_TIPS[k]}${k === 'pm6Now' && dataWhen() ? ` Dati aggiornati al ${dataWhen()}.` : ''}`;
+    th.title = `${tip} Prezzi di chiusura in EUR, prezzo attuale compreso, non aggiustati per i dividendi (come nei grafici di Trade Republic); il minimo è sulle chiusure, non sui minimi di giornata. Tocca per ordinare dal valore più alto.`;
     th.innerHTML = `<span class="l">${l}</span><span class="s">${s}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
     return th;
   });
@@ -2301,7 +2298,7 @@ function rangeCells(r) {
     const x = r[k];
     const [name, top, low, ref] = pair[k];
     if (x == null || top == null || low == null) return `<td class="num rg-col muted" title="${l}: non disponibile (storico troppo corto, previsione mancante o dati non ancora arrivati)">–</td>`;
-    return `<td class="num rg-col ${cls(x)}" title="${l}: ${pct(x, true, 1)} · ${name} ${pxFmt(top, r.price)}, ${ref === 'ora' ? 'prezzo attuale' : 'minimo'} ${pxFmt(low, r.price)}${ref === 'ora' ? (dataWhen() ? ` (dati del ${dataWhen()})` : '') : ` (prezzo attuale ${pxFmt(r.price, r.price)})`}."><b class="big">${pct(x, true, 1)}</b><span class="eur">${name} ${pxFmt(top, r.price)} · ${ref} ${pxFmt(low, r.price)}</span></td>`;
+    return `<td class="num rg-col ${cls(x)}" title="${l}: ${pct(x, true, 1)} · ${name} ${pxFmt(top, r.price)}, ${ref === 'ora' ? 'prezzo attuale' : 'minimo'} ${pxFmt(low, r.price)}${ref === 'ora' ? (liveMode() ? ' (prezzo di acquisto, LS Exchange)' : dataWhen() ? ` (dati del ${dataWhen()})` : '') : ` (prezzo attuale ${pxFmt(r.price, r.price)})`}."><b class="big">${pct(x, true, 1)}</b><span class="eur">${name} ${pxFmt(top, r.price)} · ${ref} ${pxFmt(low, r.price)}</span></td>`;
   }).join('');
 }
 // Max Growth Score (lo stesso della sezione «Max Growth»): rendimento annuo del punteggio e guadagno netto corrispondente
@@ -2732,7 +2729,9 @@ function rowValuesCalc(i) {
     inst: i,
     name: i.name.toLowerCase(),
     type: i.type,
-    price: q?.priceEur ?? null,
+    // sezioni live: il prezzo di adesso della riga è il prezzo di acquisto (LS Exchange, verificato dal PC), lo stesso delle celle
+    // «Più probabile»; se il quadro non lo porta, nessun prezzo (mai quello di un'altra fonte accanto a numeri «comprando adesso»)
+    price: lvRow ? (lvRow.price > 0 ? lvRow.price : null) : q?.priceEur ?? null,
     // patrimonio (milioni di €) e TER del fondo: solo ETF, per i filtri
     aum: aumEur(r?.fund) != null ? aumEur(r.fund) / 1e6 : null,
     ter: Number.isFinite(r?.fund?.ter) ? r.fund.ter : null,
@@ -2879,14 +2878,17 @@ function rowValuesCalc(i) {
   for (const col of PV_COLS) Object.defineProperty(v, col[0], { enumerable: false, configurable: true, get: () => pvOf(i, col).ratio });
   for (const [d] of P_GAIN_PERIODS) Object.defineProperty(v, p90Key(d), { enumerable: false, configurable: true, get: () => (lvRow ? npBuy(npShown(i, d), lvRow) : npShown(i, d))?.p10Eur ?? null });
   // prezzo più probabile al periodo scelto nella barra (1 gg … 5 anni) e differenza dal prezzo attuale
-  Object.defineProperty(v, 'pxDiff', { enumerable: false, configurable: true, get: () => { const f = npShown(i, state.view.np)?.pxF; return f != null ? f - 1 : null; } });
-  Object.defineProperty(v, 'pxMed', { enumerable: false, configurable: true, get: () => { const f = npShown(i, state.view.np)?.pxF; return f != null && q?.priceEur > 0 ? q.priceEur * f : null; } });
+  // Sezioni live: prezzo più probabile e differenza dal prezzo di acquisto (LS Exchange), come le celle «Più probabile» (buyPrices
+  // in buynet.js); null se non è calcolabile su quel prezzo: mai un numero calcolato su un prezzo a cui non si può comprare.
+  const lvPx = (d) => { const f = npShown(i, d)?.pxF; return f != null ? buyPrices(forecastBase(i.symbol), lvRow.price, f) : null; };
+  Object.defineProperty(v, 'pxDiff', { enumerable: false, configurable: true, get: () => { if (lvRow) return lvPx(state.view.np)?.diff ?? null; const f = npShown(i, state.view.np)?.pxF; return f != null ? f - 1 : null; } });
+  Object.defineProperty(v, 'pxMed', { enumerable: false, configurable: true, get: () => { if (lvRow) return lvPx(state.view.np)?.target ?? null; const f = npShown(i, state.view.np)?.pxF; return f != null && q?.priceEur > 0 ? q.priceEur * f : null; } });
   // Max Growth Score nelle sezioni «Netto più probabile»: stesso valore della sezione Max Growth, con una chiave propria per l'ordinamento
   Object.defineProperty(v, 'mgScore', { enumerable: false, configurable: true, get: () => v.maxGrowth ?? null });
   // prezzo più probabile a 6 mesi e sua distanza dal minimo a 52 settimane: (prezzo a 6 mesi − minimo) ÷ minimo
-  Object.defineProperty(v, 'pm6', { enumerable: false, configurable: true, get: () => { const f = npShown(i, PM6_DAYS)?.pxF; return f != null && q?.priceEur > 0 ? q.priceEur * f : null; } });
-  Object.defineProperty(v, 'pm6Now', { enumerable: false, configurable: true, get: () => { const f = npShown(i, PM6_DAYS)?.pxF; return f != null && q?.priceEur > 0 ? f - 1 : null; } });
-  Object.defineProperty(v, 'pm6L52', { enumerable: false, configurable: true, get: () => { const f = npShown(i, PM6_DAYS)?.pxF; return f != null && q?.priceEur > 0 ? distanceFrom(q.priceEur * f, q?.perf?.l52) : null; } });
+  Object.defineProperty(v, 'pm6', { enumerable: false, configurable: true, get: () => { if (lvRow) return lvPx(PM6_DAYS)?.target ?? null; const f = npShown(i, PM6_DAYS)?.pxF; return f != null && q?.priceEur > 0 ? q.priceEur * f : null; } });
+  Object.defineProperty(v, 'pm6Now', { enumerable: false, configurable: true, get: () => { if (lvRow) return lvPx(PM6_DAYS)?.diff ?? null; const f = npShown(i, PM6_DAYS)?.pxF; return f != null && q?.priceEur > 0 ? f - 1 : null; } });
+  Object.defineProperty(v, 'pm6L52', { enumerable: false, configurable: true, get: () => { if (lvRow) { const t = lvPx(PM6_DAYS)?.target; return t != null ? distanceFrom(t, q?.perf?.l52) : null; } const f = npShown(i, PM6_DAYS)?.pxF; return f != null && q?.priceEur > 0 ? distanceFrom(q.priceEur * f, q?.perf?.l52) : null; } });
   // rischio, come nella scheda dello strumento: perdita nello stress test (mercato −30% × beta; −10% per la correzione),
   // guadagno netto efficiente in euro, guadagno bilanciato crescita/rischio e guadagno corretto per il rischio a 1 e 3 anni
   // (distribuzione del modello delle previsioni) e a 5 anni (scenari simulati)

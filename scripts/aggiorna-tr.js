@@ -157,7 +157,7 @@ try {
   const quotes = {};
   for (const sym of [...main, ...tail]) {
     const e = peek(`ls_quote_${idOf(sym)}`);
-    if (e && Date.now() - e.at < Math.max(QUOTE_MAX_AGE, ls.staleQuoteMs())) quotes[idOf(sym)] = e;
+    if (e && (marketOpen ? Date.now() - e.at < QUOTE_MAX_AGE : ls.trustedClose(e))) quotes[idOf(sym)] = e;
   }
   const mainIds = new Set(main.map(idOf));
   const feedIds = new Set([...mainIds, ...tail.map(idOf)]); // storici pubblicati: lista principale e titoli importati

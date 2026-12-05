@@ -84,3 +84,18 @@ test('borsa chiusa: punti della seduta, validità della quotazione raccolta e ch
   assert.equal(closeFromHistory(null, dTs, [7.01, 7.0585, 7.142, 7.142], sat), null);
   assert.equal(closeFromHistory(7.142, dTs.slice(2), [7.142, 7.142], sat), null);
 });
+
+test('borsa chiusa: vale solo la chiusura letta entro due ore o ricostruita dallo storico', async () => {
+  const { trustedClose, lsLate } = await import('../lib/ls.js');
+  const at = (x) => Date.parse(x);
+  const sat = at('2026-12-05T11:30:00Z');
+  const q = (read, trade, price = 10) => ({ at: at(read), value: { price, changePct: 0.01, marketTime: at(trade) / 1000 } });
+  assert.equal(trustedClose(q('2026-12-04T21:40:00Z', '2026-12-04T21:39:00Z'), sat), true); // ultima ora della seduta
+  assert.equal(trustedClose(q('2026-12-04T23:20:00Z', '2026-12-04T22:59:00Z'), sat), true); // entro due ore dalla chiusura
+  assert.equal(trustedClose(q('2026-12-05T09:01:00Z', '2026-12-04T22:59:00Z'), sat), false); // riletta sabato: variazione azzerata
+  assert.equal(trustedClose(q('2026-12-05T11:20:00Z', '2026-12-04T22:00:00Z'), sat), true); // ricostruita dallo storico
+  assert.equal(trustedClose(q('2026-12-04T15:00:00Z', '2026-12-04T14:59:00Z'), sat), false); // metà seduta: non è la chiusura
+  assert.equal(trustedClose(q('2026-12-05T11:20:00Z', '2026-12-05T10:30:00Z'), sat), false); // punti del sabato
+  assert.equal(trustedClose(null, sat), false);
+  assert.deepEqual([lsLate(at('2026-12-04T12:00:00Z')), lsLate(at('2026-12-04T23:00:00Z')), lsLate(at('2026-12-05T00:30:00Z')), lsLate(sat)], [false, false, true, true]);
+});

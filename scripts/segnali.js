@@ -20,6 +20,7 @@ import { lsIdOf, freshQuotes, overlay } from '../lib/sentinella.js';
 import { generateVapidKeys, sendPush } from '../lib/webpush.js';
 import { signalView, evaluateLive, liveMessages, liveBoard, ranked, GROUPS, SECTIONS, DATA_LABELS, RULES_TEXT, nextSession, sessionStart, noteNotified, notifiedBoard, LIVE as RULES } from '../lib/signals.js';
 import { isMarketHours } from './live-loop.js';
+import { trustedClose } from '../lib/ls.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(ROOT);
@@ -125,7 +126,7 @@ async function buildViews(live) {
   const closedAt = open ? null : session + 16 * 3600e3;
   const since = (closedAt ?? Date.now()) - RULES.verifyMin * 60e3;
   const today = new Date(session).toISOString().slice(0, 10);
-  const fresh = freshQuotes(CACHE, since);
+  const fresh = freshQuotes(CACHE, Math.min(since, session)); // a borsa chiusa anche le chiusure ricostruite più tardi
   let checked = 0;
   const out = [];
   const ids = new Map();
@@ -142,12 +143,13 @@ async function buildViews(live) {
       const e = fresh.get(id);
       // Prezzo letto su LS Exchange negli ultimi minuti (a borsa chiusa: alla chiusura), su uno scambio della seduta: lo
       // strumento può dare segnali, e prezzo e variazione mostrati sono SEMPRE quelli di LS, mai quelli pubblicati da altre fonti
-      const u = overlay(v, e, { liveAt: Date.parse(live.generatedAt), day: today, force: e?.at >= since });
+      const sure = open ? e?.at >= since : trustedClose(e);
+      const u = overlay(v, e, { liveAt: Date.parse(live.generatedAt), day: today, force: sure });
       if (u !== v) {
         v = u;
         updated++;
         newest = Math.max(newest, e.at);
-        if (e.at >= since) {
+        if (sure) {
           v = { ...v, checked: e.at };
           checked++;
         }

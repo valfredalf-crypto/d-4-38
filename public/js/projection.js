@@ -157,6 +157,25 @@ export function autoRho(forecastNet, trendNet) {
   if (!Number.isFinite(forecastNet) || !Number.isFinite(trendNet)) return 0;
   return Math.sign(forecastNet) !== 0 && Math.sign(forecastNet) === Math.sign(trendNet) ? 1 : 0;
 }
+/**
+ * Stato della tendenza recente in una previsione sotto 1 anno. `t` è l'esito del calcolo a breve (autoShort in app.js):
+ * { window: finestra della tendenza usata (null se non c'è), rho, view, auto, noEvidence }.
+ * «Confermata» / «non confermata dalla previsione» si può dire solo se il confronto è stato fatto, cioè con la regola automatica:
+ *   'view'        c'è una previsione verificata a breve: la tendenza non si aggiunge
+ *   'nodata'      nessun dato di tendenza utilizzabile
+ *   'manual'      peso della tendenza impostato a mano (Portafoglio): applicato senza confronto con la previsione
+ *   'noforecast'  regola automatica, ma manca una previsione propria dello strumento con cui confermarla: tendenza non usata
+ *   'confirmed'   regola automatica: la tendenza va nella stessa direzione della previsione ed è usata
+ *   'rejected'    regola automatica: la tendenza va nella direzione opposta e non è usata
+ */
+export function trendState(t) {
+  if (!t) return null;
+  if (t.view) return 'view';
+  if (t.window == null) return 'nodata';
+  if (!t.auto) return 'manual';
+  if (t.noEvidence) return 'noforecast';
+  return t.rho ? 'confirmed' : 'rejected';
+}
 export function momentumTilt({ net, vol, mom, years, rho = MOMENTUM_RHO }) {
   rho = Number.isFinite(rho) ? rho : MOMENTUM_RHO;
   if (!mom || !(years > 0)) return { net, tilt: 0, window: null, rho };

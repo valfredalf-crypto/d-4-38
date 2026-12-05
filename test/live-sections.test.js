@@ -4,8 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buyNet, shownCompare, shownRanks, buyPrices, priceNote, buyDist, expectedLoss, marketClosed, buyWhen, liveWords } from '../public/js/buynet.js';
-import { projectShort } from '../public/js/projection.js';
+import { buyNet, shownCompare, shownRanks, buyPrices, priceNote, buyDist, expectedLoss, marketClosed, buyWhen, liveWords, riseNote } from '../public/js/buynet.js';
+import { projectShort, momentumTilt, autoRho, trendState } from '../public/js/projection.js';
 import { probNetAtLeast, netQuantile, riskGain } from '../public/js/riskgain.js';
 
 const APP = fs.readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
@@ -261,4 +261,108 @@ test('app.js: nelle sezioni live «comprando adesso» è scritto solo dalle funz
   assert.match(fnBody('lvHeads'), /liveWords\(\)/);
   // la nota della sezione, l'unico testo che sul telefono si legge senza toccare, porta l'avviso di borsa chiusa
   assert.match(APP, /\$\{W\.warn \? ` · <b>⚠ \$\{W\.warn\}<\/b>` : ''\}/);
+});
+
+// ---- D6: i testi dicono esattamente che cosa fa il calcolo ----
+
+// Esiti di autoShort (app.js) nei suoi rami: stessa forma degli oggetti che restituisce
+const autoShortLike = ({ base, vol, mom, years, view = false, rho = null, evidence = true }) => {
+  if (view || !mom) return { net: base, window: null, rho: null, view };
+  if (Number.isFinite(rho)) { const t = momentumTilt({ net: base, vol, mom, years, rho }); return { net: t.net, window: t.window, rho, view: false }; }
+  const full = momentumTilt({ net: base, vol, mom, years, rho: 1 });
+  const r = evidence ? autoRho(base, full.net) : 0;
+  return { net: r ? full.net : base, window: full.window, rho: r, view: false, auto: true, noEvidence: !evidence, capped: false };
+};
+const UP = { w1: 0.04, w4: 0.12, w13: 0.3, w26: 0.4 };
+const Y30 = 30 / 365;
+
+test('tendenza recente: «confermata» o «non confermata» solo se ha deciso la regola automatica', () => {
+  assert.equal(trendState(autoShortLike({ base: 0.12, vol: 0.3, mom: UP, years: Y30 })), 'confirmed');
+  assert.equal(trendState(autoShortLike({ base: -0.05, vol: 0.3, mom: UP, years: Y30 })), 'rejected');
+  assert.equal(trendState(autoShortLike({ base: 0.12, vol: 0.3, mom: UP, years: Y30, evidence: false })), 'noforecast');
+  // peso della tendenza impostato a mano nel Portafoglio: nessun confronto con la previsione, qualunque sia il peso
+  assert.equal(autoRho(-0.05, momentumTilt({ net: -0.05, vol: 0.3, mom: UP, years: Y30, rho: 1 }).net), 0);
+  for (const rho of [0.25, 1, -0.5, 0]) assert.equal(trendState(autoShortLike({ base: -0.05, vol: 0.3, mom: UP, years: Y30, rho })), 'manual');
+  // previsione verificata a breve o nessun dato di tendenza: la conferma non è nemmeno valutata
+  assert.equal(trendState(autoShortLike({ base: 0.12, vol: 0.3, mom: UP, years: Y30, view: true })), 'view');
+  assert.equal(trendState(autoShortLike({ base: 0.12, vol: 0.3, mom: UP, years: Y30, view: true, rho: 0.25 })), 'view');
+  assert.equal(trendState(autoShortLike({ base: 0.12, vol: 0.3, mom: null, years: Y30 })), 'nodata');
+  assert.equal(trendState({ net: 0.08, window: null, rho: 1, view: false, auto: true }), 'nodata');
+  assert.equal(trendState(null), null);
+});
+
+test('testo del rialzo: fino a 90 giorni con la tendenza confermata si scrive il rialzo usato nel periodo e quanto viene dalla tendenza', () => {
+  const full = momentumTilt({ net: 0.12, vol: 0.3, mom: UP, years: Y30, rho: 1 });
+  const h = projectShort({ cagr: full.net, ter: 0, tax: 0.26, net: full.net }, CAP, Y30, { vol: 0.3, orderCost: 1, positions: 1 });
+  near(h.mu, 0.0941, 5e-4);
+  const s = riseNote({ days: 30, periodMove: h.mu, rate: 0.12, trend: 'confirmed' });
+  assert.match(s, /^rialzo atteso usato nel calcolo: \+9,4% nel periodo/);
+  assert.match(s, /la sola previsione \(\+12,0%\/anno\) darebbe \+0,9%/);
+  assert.match(s, /il resto viene dalla tendenza recente \(confermata dalla previsione/);
+  // con il limite al rendimento annuo previsto lo si dice
+  assert.match(riseNote({ days: 90, periodMove: 0.12, rate: 0.12, trend: 'confirmed', capped: true }), /non oltre il rendimento annuo previsto/);
+});
+
+test('testo del rialzo: «confermata / non confermata dalla previsione» mai con il peso a mano o quando non è stata valutata', () => {
+  const only = 1.12 ** Y30 - 1;
+  assert.equal(riseNote({ days: 30, periodMove: only, rate: 0.12, trend: 'rejected' }), 'rialzo atteso usato nel calcolo: +0,9% nel periodo (previsione +12,0%/anno), senza la tendenza recente (non confermata dalla previsione: va nella direzione opposta)');
+  const manual = riseNote({ days: 30, periodMove: 0.03, rate: -0.05, trend: 'manual', trendRho: 0.25 });
+  assert.doesNotMatch(manual, /confermata/);
+  assert.match(manual, /peso della tendenza recente impostato a mano nel Portafoglio \(25%\): non è confrontata con la previsione/);
+  assert.match(manual, /la sola previsione \([-−]5,0%\/anno\) darebbe [-−]0,4%/);
+  for (const [trend, re] of [['view', /previsione verificata a breve/], ['nodata', /dato della tendenza non disponibile/], ['noforecast', /manca una previsione propria dello strumento/]]) {
+    const s = riseNote({ days: 30, periodMove: only, rate: 0.12, trend });
+    assert.doesNotMatch(s, /confermata/, trend);
+    assert.match(s, /senza la tendenza recente/, trend);
+    assert.match(s, re, trend);
+  }
+});
+
+test('testo del rialzo: oltre 1 anno si scrive il tasso medio usato, non la previsione del primo anno', () => {
+  const s3 = riseNote({ days: 1095, periodMove: 1.25 * 1.08 ** 2 - 1, rate: 0.25, rateLong: 0.08, rateYears: 1 });
+  assert.match(s3, /^rialzo atteso usato nel calcolo: \+45,8% nel periodo, in media \+13,4%\/anno/);
+  assert.match(s3, /la previsione di \+25,0%\/anno vale per il primo anno, poi il rendimento atteso di lungo periodo \(\+8,0%\/anno\)/);
+  assert.match(riseNote({ days: 1825, periodMove: 1.25 * 1.08 ** 4 - 1, rate: 0.25, rateLong: 0.08, rateYears: 1 }), /^rialzo atteso usato nel calcolo: \+70,1% nel periodo, in media \+11,2%\/anno/);
+  assert.equal(riseNote({ days: 365, periodMove: 0.12, rate: 0.12, rateYears: 1 }), 'rialzo atteso usato nel calcolo: +12,0% nel periodo (previsione +12,0%/anno)');
+  // previsione negativa: non è un «rialzo»
+  assert.match(riseNote({ days: 30, periodMove: 0.95 ** Y30 - 1, rate: -0.05, trend: 'rejected' }), /^calo atteso usato nel calcolo: [-−]0,4% nel periodo \(previsione [-−]5,0%\/anno\)/);
+  // costi annui del fondo: il rialzo usato è già al netto, lo si dice
+  assert.match(riseNote({ days: 365, periodMove: 0.118, rate: 0.12, ter: 0.002, rateYears: 1 }), /\(previsione \+12,0%\/anno, meno i costi annui del fondo 0,20%\)/);
+  // se il rialzo usato non è quello della sola previsione (media con gli ultimi aggiornamenti), lo si dice
+  assert.match(riseNote({ days: 30, periodMove: 0.021, rate: 0.12, trend: 'rejected' }), /la sola previsione \(\+12,0%\/anno\) darebbe \+0,9%: la differenza viene dalla media con gli ultimi aggiornamenti/);
+  assert.equal(riseNote({ days: 30, periodMove: null, rate: 0.12 }), 'previsione +12,0%/anno');
+});
+
+test('il rialzo di oggi non è tolto: esce solo la distanza tra prezzo di acquisto e prezzo della previsione, e i testi lo dicono', () => {
+  // ieri 100, previsione ricalcolata a 103,90, prezzo di acquisto 104,00: è tolto lo 0,1%, non il +4% di oggi
+  const dist = forecast(0.12, 0.3, 30);
+  const shown = buyNet(dist, 103.9, 104);
+  near(shown.moved, 0.1 / 103.9, 1e-12);
+  assert.ok(shown.median > 0 && buyNet(dist, 100, 104).median < 0);
+  const open = liveWords(FRI_OPEN);
+  assert.match(open.rule, /^Il rialzo di oggi NON è tolto dal guadagno/);
+  assert.match(open.rule, /Si toglie solo la differenza tra il prezzo di acquisto e il prezzo su cui è calcolata la previsione, quando il prezzo di acquisto è più alto/);
+  assert.match(open.rule, /se è più basso non si aggiunge nulla/);
+  assert.match(open.rule, /prezzo obiettivo degli analisti.*neanche lì il rialzo di oggi è tolto/);
+  assert.match(open.ruleShort, /^il rialzo di oggi non viene tolto/);
+  const shut = liveWords(SAT);
+  assert.match(shut.rule, /^Il rialzo della seduta di venerdì 04\/12 NON è tolto dal guadagno/);
+  assert.doesNotMatch(shut.rule + shut.ruleShort, /oggi|adesso/i);
+});
+
+test('app.js: nessun testo delle sezioni live dice che il rialzo di oggi è tolto; lo stato della tendenza viene da trendState', () => {
+  assert.doesNotMatch(APP, /Se oggi il prezzo è già salito, quel rialzo è già avvenuto e non è contato/);
+  assert.doesNotMatch(APP, /il rialzo già avvenuto oggi non è contato due volte/);
+  assert.doesNotMatch(APP, /trend = !!t\.rho/);
+  const stats = fnBody('npStats');
+  assert.match(stats, /trend = trendState\(t\)/);
+  assert.match(stats, /rateLong/);
+  const cell = fnBody('npCell');
+  assert.match(cell, /riseNote\(\{ days: d, periodMove: x\.periodMove, rate: x\.rate, ter: x\.ter, trend: x\.trend, trendRho: x\.trendRho, capped: x\.trendCapped, rateLong: x\.rateLong, rateYears: x\.rateYears \}\)/);
+  assert.doesNotMatch(cell, /confermata dalla previsione/);
+  assert.doesNotMatch(cell, /rialzo atteso dalla previsione/);
+  // intestazione e nota prendono la regola dal testo provato qui sopra; la tendenza è citata solo sotto 1 anno
+  assert.match(APP, /\$\{W\.rule\}/);
+  assert.match(APP, /\$\{W\.ruleShort\}/);
+  assert.match(APP, /d < 365 \? ', con la tendenza recente solo se la previsione la conferma/);
 });

@@ -188,14 +188,68 @@ export function buyWhen(priceText, checked, now = Date.now()) {
  */
 export function liveWords(now = Date.now()) {
   const shut = marketClosed(now);
-  if (!shut) return { shut: null, buy: 'comprando adesso', head: 'COMPRANDO ADESSO al prezzo di LS Exchange verificato dal PC', day: 'di oggi', warn: '' };
+  const day = shut ? `della seduta di ${shut.session}` : 'di oggi';
+  // Che cosa fa il calcolo con il rialzo della seduta: NON lo toglie. Si toglie solo la distanza tra prezzo di acquisto e prezzo
+  // della previsione (buyShift). Nemmeno il rialzo verso il prezzo obiettivo degli analisti è riportato al prezzo di adesso.
+  const rule = `Il rialzo ${day} NON è tolto dal guadagno: la previsione è calcolata sull’ultimo prezzo dei dati, di norma di pochi minuti prima, e quando la tendenza recente entra nel calcolo il rialzo ${day} ne fa parte e alza il valore. Si toglie solo la differenza tra il prezzo di acquisto e il prezzo su cui è calcolata la previsione, quando il prezzo di acquisto è più alto (lo dice il testo della cella); se è più basso non si aggiunge nulla. Il rialzo verso il prezzo obiettivo degli analisti può essere misurato da un prezzo di alcune ore prima: neanche lì il rialzo ${day} è tolto.`;
+  const ruleShort = `il rialzo ${day} non viene tolto: la previsione è calcolata sull’ultimo prezzo dei dati e, se la tendenza recente entra nel calcolo, lo comprende; si toglie solo la differenza tra il prezzo di acquisto e il prezzo su cui è calcolata la previsione, quando il prezzo di acquisto è più alto`;
+  if (!shut) return { shut: null, buy: 'comprando adesso', head: 'COMPRANDO ADESSO al prezzo di LS Exchange verificato dal PC', day, warn: '', rule, ruleShort };
   return {
     shut,
     buy: `sul prezzo di chiusura della seduta di ${shut.session}`,
     head: `SUL PREZZO DI CHIUSURA di LS Exchange della seduta di ${shut.session} (BORSA CHIUSA: si può comprare solo dalla riapertura di ${shut.reopens}, a un prezzo che può essere diverso)`,
-    day: `della seduta di ${shut.session}`,
+    day,
     warn: `Borsa chiusa: prezzi, rialzi e importi di questa sezione sono quelli della chiusura della seduta di ${shut.session}; si può comprare solo dalla riapertura di ${shut.reopens}, a un prezzo che può essere diverso, e gli importi cambiano con quel prezzo`,
+    rule,
+    ruleShort,
   };
+}
+
+/**
+ * Frase sul rialzo con cui è calcolato il numero di una cella «Più probabile»: il rialzo del periodo davvero usato dal calcolo,
+ * non la sola previsione annua di partenza, e da dove viene la differenza (tendenza recente fino a 90 giorni, rendimento di
+ * lungo periodo oltre il primo anno, media con gli ultimi aggiornamenti).
+ * @param days       giorni del periodo
+ * @param periodMove rialzo atteso del periodo usato dal calcolo (frazione; già tolti i costi annui del fondo)
+ * @param rate       previsione annua di partenza (frazione, prima dei costi annui del fondo)
+ * @param ter        costi annui del fondo (frazione)
+ * @param trend      stato della tendenza recente sotto 1 anno (trendState in projection.js); «confermata / non confermata dalla
+ *                   previsione» si scrive solo per 'confirmed' e 'rejected', cioè quando ha deciso la regola automatica
+ * @param trendRho   peso della tendenza impostato a mano (solo con trend 'manual')
+ * @param capped     la tendenza è stata limitata al rendimento annuo previsto
+ * @param rateLong   rendimento atteso di lungo periodo usato dopo la validità della previsione (da 1 anno in su)
+ * @param rateYears  per quanti anni vale la previsione di partenza (di norma 1: il prezzo obiettivo degli analisti è a 12 mesi)
+ */
+export function riseNote({ days, periodMove, rate, ter = 0, trend = null, trendRho = null, capped = false, rateLong = null, rateYears = 1 } = {}) {
+  const p = (x) => pct(x, true, 1);
+  if (!fin(periodMove) || !(days > 0)) return fin(rate) ? `previsione ${p(rate)}/anno` : '';
+  const y = days / 365;
+  const head = `${periodMove < 0 ? 'calo' : 'rialzo'} atteso usato nel calcolo: ${p(periodMove)} nel periodo`;
+  if (!fin(rate)) return head;
+  const fee = fin(ter) && ter > 0.00005 ? ter : 0;
+  const src = `previsione ${p(rate)}/anno${fee ? `, meno i costi annui del fondo ${pct(fee, false, 2)}` : ''}`;
+  const only = (1 + rate - fee) ** y - 1; // quanto darebbe nel periodo la sola previsione di partenza
+  const same = Math.abs(periodMove - only) < 0.0005;
+  const alone = `la sola previsione (${src.replace('previsione ', '')}) darebbe ${p(only)}`;
+  const smooth = same ? `${head} (${src})` : `${head}; ${alone}: la differenza viene dalla media con gli ultimi aggiornamenti`;
+  if (y >= 1 - 1e-9) {
+    const first = Math.min(y, fin(rateYears) && rateYears > 0 ? rateYears : 1);
+    if (first >= y - 1e-9) return smooth; // la previsione di partenza vale per tutto il periodo
+    const until = Math.abs(first - 1) < 1e-9 ? 'per il primo anno' : first < 1 ? `per i primi ${Math.max(1, Math.round(first * 12))} mesi` : `per i primi ${String(Math.round(first * 10) / 10).replace('.', ',')} anni`;
+    return `${head}, in media ${p((1 + periodMove) ** (1 / y) - 1)}/anno: la previsione di ${p(rate)}/anno vale ${until}, poi il rendimento atteso di lungo periodo${fin(rateLong) ? ` (${p(rateLong)}/anno)` : ''}${fee ? `; tolti i costi annui del fondo (${pct(fee, false, 2)})` : ''}`;
+  }
+  if (trend === 'confirmed') {
+    const how = capped ? ', fatta proseguire non oltre il rendimento annuo previsto' : '';
+    const why = '(confermata dalla previsione: va nella stessa direzione)';
+    return same ? `${head} (${src}), con la tendenza recente ${why}${how}` : `${head}; ${alone}, ${periodMove > only ? 'il resto viene' : 'la differenza viene'} dalla tendenza recente ${why}${how}`;
+  }
+  if (trend === 'manual') {
+    const w = `peso della tendenza recente impostato a mano nel Portafoglio (${fin(trendRho) ? pct(trendRho, false, 0) : 'n.d.'}): non è confrontata con la previsione`;
+    return same ? `${head} (${src}); ${w}` : `${head}; ${alone}, la differenza viene dal ${w}`;
+  }
+  const why = { rejected: 'non confermata dalla previsione: va nella direzione opposta', view: 'c’è una previsione verificata a breve: la tendenza non si aggiunge', nodata: 'dato della tendenza non disponibile', noforecast: 'manca una previsione propria dello strumento con cui confermarla' }[trend];
+  if (!why) return smooth;
+  return same ? `${smooth}, senza la tendenza recente (${why})` : `${smooth}; senza la tendenza recente (${why})`;
 }
 
 const pct1 = (x) => pct(x, false, 1);

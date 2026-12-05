@@ -15,11 +15,11 @@ const OUT_FILE = path.join(OUT_DIR, 'quotes.json');
 const STATUS_FILE = path.join(OUT_DIR, 'status.json');
 
 const TR_WS = 'wss://api.traderepublic.com';
-const EXCHANGES = ['LSX', 'XETR', 'EX', 'ZFXS'];
+const EXCHANGES = ['LSX', 'XETR'];
 const BATCH_SIZE = 150;
-const COLLECT_MS = 90_000;
-const RETRY_MS  = 25_000;
-const MIN_COVERAGE = 0.90;
+const COLLECT_MS = 45_000;   // la maggior parte dei prezzi arriva entro 30s
+const RETRY_MS  = 20_000;
+const MIN_COVERAGE = 0.85;
 
 const ISIN_RE = /^[A-Z]{2}[A-Z0-9]{9}\d$/;
 

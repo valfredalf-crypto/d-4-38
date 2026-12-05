@@ -4462,10 +4462,9 @@ function loadOcr() {
   });
   return ocrLoading;
 }
-// Lo screenshot ingrandito, in scala di grigi e con testo scuro su fondo chiaro (l'app ha il tema scuro) si legge meglio
 async function shotCanvas(file) {
   const bmp = await createImageBitmap(file);
-  const scale = Math.min(2, Math.max(1, 2200 / bmp.width));
+  const scale = Math.min(3, Math.max(1, 3000 / bmp.width));
   const c = document.createElement('canvas');
   c.width = Math.round(bmp.width * scale);
   c.height = Math.round(bmp.height * scale);
@@ -4480,7 +4479,12 @@ async function shotCanvas(file) {
     d[k] = d[k + 1] = d[k + 2] = g;
     sum += g;
   }
-  if (sum / (d.length / 4) < 128) for (let k = 0; k < d.length; k += 4) d[k] = d[k + 1] = d[k + 2] = 255 - d[k];
+  const mean = sum / (d.length / 4);
+  if (mean < 128) for (let k = 0; k < d.length; k += 4) d[k] = d[k + 1] = d[k + 2] = 255 - d[k];
+  for (let k = 0; k < d.length; k += 4) {
+    const v = Math.min(255, Math.max(0, Math.round((d[k] - 128) * 1.8 + 128)));
+    d[k] = d[k + 1] = d[k + 2] = v < 160 ? 0 : 255;
+  }
   ctx.putImageData(img, 0, 0);
   return c;
 }
@@ -4496,7 +4500,7 @@ async function importShots(files) {
   try {
     const T = await loadOcr();
     let done = 0;
-    const worker = await T.createWorker('eng', 1, { logger: (m) => { if (m.status === 'recognizing text') step(`Lettura dello screenshot ${done + 1} di ${files.length}…`, (done + m.progress) / files.length); } });
+    const worker = await T.createWorker('ita', 1, { logger: (m) => { if (m.status === 'recognizing text') step(`Lettura dello screenshot ${done + 1} di ${files.length}…`, (done + m.progress) / files.length); } });
     let text = '';
     try {
       for (const f of files) {
@@ -4549,6 +4553,17 @@ function renderShotReview() {
     </div>
     <p class="muted small-note">«Sostituisci» sostituisce ETF, azioni e obbligazioni del portafoglio con queste posizioni. «Aggiungi e aggiorna» cambia solo gli importi di quelle già presenti e aggiunge le nuove.</p>`;
 }
+function importShotText(text) {
+  const dlg = $('#pf-shot-dlg');
+  if (!dlg.open) dlg.showModal();
+  const idx = shotIndex(state.instruments);
+  shotRows = parseShotText(text).map((r) => {
+    const cands = matchShotName(r.name, idx);
+    const sure = sureMatch(cands);
+    return { ...r, cands, sure, on: sure, pick: cands.length ? 0 : -1, code: '' };
+  });
+  renderShotReview();
+}
 function initShotReview() {
   const body = $('#pf-shot-body');
   body.addEventListener('change', (e) => {
@@ -4566,6 +4581,12 @@ function initShotReview() {
     const act = e.target.closest('[data-shot]')?.dataset.shot;
     if (!act) return;
     if (act === 'again') return $('#pf-shot-file').click();
+    if (act === 'paste') {
+      const ta = $('#pf-shot-paste');
+      if (ta) { importShotText(ta.value); return; }
+      body.innerHTML = `<p><b>Incolla il testo dal portafoglio</b></p><p class="muted">Apri Trade Republic su browser → Portafoglio → seleziona tutto il testo (Ctrl+A) → copia (Ctrl+C) → incolla qui sotto.</p><textarea id="pf-shot-paste" rows="10" placeholder="Incolla qui il testo copiato dal portafoglio Trade Republic…" style="width:100%;font-size:14px;margin:8px 0"></textarea><div class="shot-actions"><button type="button" class="primary" data-shot="paste">Leggi testo</button><button type="button" class="ghost" data-shot="again">Usa screenshot</button></div>`;
+      return;
+    }
     const positions = shotRows.filter((r) => r.on && shotInst(r) && r.amount > 0).map((r) => ({ inst: shotInst(r), amount: r.amount }));
     if (!positions.length) return;
     const res = applyShot(state.portfolio || loadPortfolio(), positions, act);
@@ -4861,6 +4882,7 @@ function renderPortfolio() {
       <button id="pf-share" class="ghost small" title="Copia un link con il tuo portafoglio, da aprire su un altro dispositivo o incollare nell'app">Condividi</button>
       <button id="pf-import" class="ghost small" title="Incolla un link o codice portafoglio copiato da un altro dispositivo">Importa</button>
       <button id="pf-shot" class="ghost small" title="Carica uno o più screenshot del portafoglio di Trade Republic: le posizioni vengono lette sul dispositivo e, dopo la tua conferma, aggiornano questa sezione">📷 Da screenshot</button>
+      <button id="pf-paste" class="ghost small" title="Incolla il testo copiato dal portafoglio Trade Republic (browser o app): più preciso dello screenshot">📋 Incolla testo</button>
     </div>
     <div class="table-wrap"><table class="mini"><thead><tr><th>Strumento</th><th class="num">Importo €</th><th class="num">TER</th><th class="num">CAGR lordo</th><th class="num">Aliquota</th><th class="num" title="Drawdown massimo storico (modulo 4)">MDD storico</th><th class="num">Quota</th><th class="num" title="Guadagno netto atteso della quota (algoritmo 019: CAGR − TER, montante composto, imposta) per ogni orizzonte, e CAGR netto atteso = netto × (1 − MDD)">Guadagno netto atteso</th><th class="num" title="Netto Reale 5A del modello (simulazione), per confronto">NR5 modello</th><th></th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
     ${out ? `
@@ -5161,6 +5183,12 @@ function renderPortfolio() {
     if (!done) window.prompt('Copia questo link del portafoglio:', link);
   });
   $('#pf-shot')?.addEventListener('click', () => $('#pf-shot-file').click());
+  $('#pf-paste')?.addEventListener('click', () => {
+    const dlg = $('#pf-shot-dlg');
+    const body = $('#pf-shot-body');
+    body.innerHTML = `<p><b>Incolla il testo dal portafoglio</b></p><p class="muted">Apri Trade Republic su browser → Portafoglio → seleziona tutto il testo (Ctrl+A) → copia (Ctrl+C) → incolla qui sotto.</p><textarea id="pf-shot-paste" rows="10" placeholder="Incolla qui il testo copiato dal portafoglio Trade Republic…" style="width:100%;font-size:14px;margin:8px 0"></textarea><div class="shot-actions"><button type="button" class="primary" data-shot="paste">Leggi testo</button><button type="button" class="ghost" data-shot="again">Usa screenshot</button></div>`;
+    if (!dlg.open) dlg.showModal();
+  });
   $('#pf-import')?.addEventListener('click', () => {
     const txt = window.prompt('Incolla il link o il codice del portafoglio copiato dall\'altro dispositivo:');
     if (!txt) return;

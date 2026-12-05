@@ -4,7 +4,7 @@
 // L'immagine non lascia il telefono e non c'è alcun accesso al conto: si usa solo ciò che l'utente fotografa e conferma.
 
 // Righe dello screenshot che non sono posizioni
-const SKIP = /^(?:portafogli|patrimonio|totale|liquidit|contanti|cash\b|saldo|investiment|rendiment|guadagn|perdit|oggi\b|da sempre|valore\b|ordini\b|ordine\b|risparmi|interessi|attivit|cerca\b|esplora\b|profilo\b|trade republic|max\b|1g\b|1s\b|1m\b|1a\b)/i;
+const SKIP = /^(?:portafogli|patrimonio|totale|liquidit|contanti|cash\b|saldo|investiment|rendiment|guadagn|perdit|oggi\b|da sempre|dall.acquisto|valore\b|ordini\b|ordine\b|risparmi|interessi|attivit|cerca\b|esplora\b|profilo\b|trade republic|max\b|1g\b|1s\b|1m\b|1a\b|scopri\b|home\b|notifiche\b)/i;
 const NUM = /(\d{1,3}(?:[.  ]\d{3})+|\d+),(\d{2})(?!\d)/g;
 
 /** Primo importo in euro della riga: { value, index } oppure null. Le percentuali («+3,20 %») non contano. */

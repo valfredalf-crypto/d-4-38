@@ -20,7 +20,9 @@ test('«Più probabile»: le posizioni stabili (ordinamento e colonna #) usano i
 });
 
 test('sezioni live: ordinamento e posizione sul valore della riga (comprando adesso), non sulla previsione pubblicata', () => {
-  assert.match(body('sortRowsBase'), /shortMode\(\) && !liveMode\(\) && \/\^np/);
+  const sb = body('sortRowsBase');
+  assert.match(sb, /shortMode\(\) && \/\^np/);
+  assert.match(sb, /if \(liveMode\(\)\) return rows\.sort\(shownCompare/);
   assert.match(body('rankMap'), /if \(liveMode\(\)\) \{\s*(\/\/[^\n]*\n\s*)?const k = npSortKey\(\);/);
 });
 

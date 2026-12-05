@@ -75,6 +75,30 @@ export function buyNet(dist, base, buy) {
   return { moved: ratio - 1, gross: Math.exp(a) - 1, median, expLoss, real: median - expLoss, p: normCdf((a - Math.log(1 + costs)) / dist.sigma), p10: net(Z_P10), low: net(-1), high: net(1) };
 }
 
+/**
+ * Sezioni live, ordine per una colonna «Più probabile»: vale il valore MOSTRATO nella cella (comprando adesso, dal prezzo di
+ * acquisto), non la classifica generale calcolata sul prezzo della previsione. Valori mancanti sempre in fondo, in ogni direzione;
+ * a parità di valore, per nome.
+ * @param valueOf  valore mostrato di una riga
+ * @param dir      negativo = dal più alto, positivo = dal più basso
+ */
+export function shownCompare(valueOf, dir = -1, nameOf = (r) => r.name ?? '') {
+  return (a, b) => {
+    const va = valueOf(a);
+    const vb = valueOf(b);
+    const na = !fin(va);
+    const nb = !fin(vb);
+    if (na !== nb) return na ? 1 : -1;
+    if (na || va === vb) return String(nameOf(a)).localeCompare(String(nameOf(b)));
+    return (va < vb ? -1 : 1) * (dir < 0 ? -1 : 1);
+  };
+}
+/** Posizione (1 = valore mostrato più alto) delle righe che hanno un valore mostrato; le altre restano senza posizione. */
+export function shownRanks(rows, valueOf, idOf, nameOf) {
+  const ranked = rows.filter((r) => fin(valueOf(r))).sort(shownCompare(valueOf, -1, nameOf));
+  return new Map(ranked.map((r, k) => [idOf(r), k + 1]));
+}
+
 const pct1 = (x) => `${(x * 100).toFixed(1).replace('.', ',')}%`;
 /**
  * Frase sulla distanza tra prezzo di acquisto e prezzo della previsione, per il testo delle celle «comprando adesso».

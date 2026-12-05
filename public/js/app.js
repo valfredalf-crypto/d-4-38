@@ -26,7 +26,7 @@ import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
 import { signalView, liveTrend, SIG, LIVE, stampOf } from './signals.js';
-import { buyNet, buyReal, expectedLoss, gapNote } from './buynet.js';
+import { buyNet, buyReal, expectedLoss, gapNote, shownCompare, shownRanks } from './buynet.js';
 import { parseShotText, shotIndex, matchShotName, sureMatch, applyShot } from './portfolio-shot.js';
 import { project, mddAdjusted, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
@@ -2961,6 +2961,9 @@ function sortRowsBase(rows) {
   const { key, dir } = state.view.sort;
   const k = key === 'rank' ? (shortMode() ? npSortKey() : 'projOpt') : key;
   if (shortMode() && /^np\d+$/.test(k)) {
+    // sezioni live: vale il valore mostrato nella cella (comprando adesso, dal prezzo di acquisto), non la classifica generale
+    // calcolata sul prezzo della previsione; valori mancanti in fondo
+    if (liveMode()) return rows.sort(shownCompare((r) => r[k], dir));
     const pos = stablePositions(Number(k.slice(2)));
     return rows.sort((a, b) => {
       const pa = pos.get(a.inst.symbol);
@@ -2996,6 +2999,11 @@ function rankMap(rows) {
     return new Map(ranked.map((r, k) => [r.inst.symbol, k + 1]));
   }
   // La posizione in classifica è sempre per guadagno netto 5a (algoritmo 019) decrescente, indipendentemente dall'ordinamento scelto.
+  if (liveMode()) {
+    // sezioni live: posizione per il valore mostrato nella colonna «Più probabile» del periodo scelto (comprando adesso)
+    const k = npSortKey();
+    return shownRanks(rows, (r) => r[k], (r) => r.inst.symbol);
+  }
   if (shortMode()) {
     const pos = stablePositions(Number(npSortKey().slice(2)));
     const ranked = rows.filter((r) => pos.has(r.inst.symbol)).sort((a, b) => pos.get(a.inst.symbol) - pos.get(b.inst.symbol));

@@ -35,7 +35,7 @@ export function signalView(inst, q, r) {
   return {
     symbol: inst.symbol, isin: inst.isin || null, name: inst.name, type: inst.type, leveraged: !!inst.leveraged,
     price: num(q?.priceEur), day: num(q?.changePct), mcap: num(f.mcap), tgtUp: f.tgtN >= 3 ? num(f.tgtUp) : null, avg90: num(p.a90), hW: num(p.w), hW2: num(p.w2), hM: num(p.m), hM3: num(p.m3), hY: num(p.y), trend: trendScore(p),
-    expected: num(f.expected), net: num(s.netMedian), expLoss: num(s.expLoss), real1: real(s.mid?.[1]), real3: real(s.mid?.[3]), real5: real({ m: s.netMedian, e: s.expLoss }), balanced: num(s.balanced), probLoss: num(s.probLoss), vol: num(f.vol), vol1: num(s.vol1y),
+    expected: num(f.expected), net: num(s.netMedian), expLoss: num(s.expLoss), real1: real(s.mid?.[1]), real3: real(s.mid?.[3]), real5: real({ m: s.netMedian, e: s.expLoss }), balanced: num(s.balanced), b1: num(s.mid?.[1]?.balanced ?? null), b3: num(s.mid?.[3]?.balanced ?? null), probLoss: num(s.probLoss), vol: num(f.vol), vol1: num(s.vol1y),
   };
 }
 
@@ -149,6 +149,13 @@ export function realGain(v, years = 5) {
   return fin(base) ? base + (liveTrend(v)?.adj ?? 0) : null;
 }
 
+
+/** Punteggio validato: b1+b3+balanced per le azioni (bilanciato, pesa il rischio), real1+real3+real5 per gli ETF (mediana misura meglio). Null se incompleto. */
+export const validScore = (v) => {
+  if (!v) return null;
+  if (v.type === 'stock') return (fin(v.b1) && fin(v.b3) && fin(v.balanced)) ? v.b1 + v.b3 + v.balanced : null;
+  return (fin(v.real1) && fin(v.real3) && fin(v.real5)) ? v.real1 + v.real3 + v.real5 : null;
+};
 /** Inizio della seduta di borsa in corso o, a borsa chiusa, dell'ultima: lunedì–venerdì alle 06:00 UTC (come i dati live). */
 export function sessionStart(now = Date.now()) {
   const d = new Date(now);
@@ -206,7 +213,15 @@ export function ranked(views, key, c = LIVE) {
   const out = { stock: [], etf: [] };
   const seen = new Set();
   const size = (v) => Math.abs(g.impact(v, c) ?? 0);
-  for (const v of views.filter((x) => g.match(x, c)).sort((a, b) => size(b) - size(a) || (a.symbol < b.symbol ? -1 : 1))) {
+  const buySort = (a, b) => {
+    const sa = stretch(a) ?? 999; const sb = stretch(b) ?? 999;
+    if (Math.abs(sa - sb) > 1e-4) return sa - sb;
+    const va = validScore(a) ?? (realGain(a) ?? -99) * 3;
+    const vb = validScore(b) ?? (realGain(b) ?? -99) * 3;
+    return vb - va;
+  };
+  const sortFn = g.side === 'buy' ? buySort : (a, b) => size(b) - size(a) || (a.symbol < b.symbol ? -1 : 1);
+  for (const v of views.filter((x) => g.match(x, c)).sort(sortFn)) {
     if (seen.has(company(v))) continue;
     seen.add(company(v));
     out[v.type].push(v);
@@ -228,7 +243,10 @@ export function whyOf(v, key, c = LIVE) {
     const out = [];
     if (surging(v, c)) out.push(`🚀 Forte rialzo oggi: ${pc(v.day)} (${euro(v.day, c)} ${amount}; soglia ${pc(k.day)}), in una settimana a ${pc(v.hW)}`);
     if (steady(v, c)) out.push(`📈 Rialzo stabile e continuo: ${pc(v.hW)} a 1 settimana, ${pc(v.hM)} a 1 mese (${euro(v.hM, c)} ${amount}), ${pc(v.hM3)} a 3 mesi, tendenza a 30 giorni positiva`);
-    out.push(`✔ Prezzo conveniente: ${st} rispetto alla media a 90 giorni (limite +20%); comprando ora il guadagno netto reale a 5 anni è ${pc(realGain(v))} (${euro(realGain(v), c)} ${amount})`);
+    const stVal = stretch(v) ?? 0;
+    const priceLbl = stVal <= -0.01 ? `✔ Prezzo scontato: ${st} sotto la media a 90 giorni — il piu conveniente`
+      : stVal <= 0.05 ? `✔ Prezzo nella media: ${st} rispetto alla media a 90 giorni` : `✔ Prezzo accettabile: ${st} sopra la media a 90 giorni (limite +20%)`;
+    out.push(`${priceLbl}; guadagno netto reale: 1 anno ${pc(realGain(v, 1))}, 3 anni ${pc(realGain(v, 3))}, 5 anni ${pc(realGain(v))} (${euro(realGain(v), c)} ${amount})`);
     return [...out, ...target(v), ...verified(v)];
   }
   if (key !== 'pricey') return [...sellWhy(v, key, c), ...verified(v)];
@@ -274,7 +292,7 @@ export const RULES_TEXT = [
   `✔ Prezzo conveniente, obbligatorio per comprare: non oltre il ${Math.round(SIG.stretch * 100)}% sopra la media a 90 giorni, guadagno netto reale a 5 anni positivo comprando ora (scenario centrale meno perdite attese: lo stesso «Guadagno netto reale» dell’app), prezzo non sopra l'obiettivo degli analisti (quando almeno 3 lo seguono). Chi sale ma non lo rispetta sta in «prezzo sconveniente».`,
   `🔴 Calo significativo: oggi almeno ${pc(LIVE.stock.fallDay, 0)} (ETF ${pc(LIVE.etf.fallDay)}) in una settimana negativa, oppure calo stabile da 1 settimana a 1 mese.`,
   '🔻 Calo atteso: in discesa oggi, a 1 settimana e a 14 giorni, e il modello non prevede guadagno.',
-  'Ordine: da comprare, dal guadagno netto reale a 5 anni più alto; da vendere, dal calo in corso più grande (in euro su 10.000 €).',
+  'Ordine: da comprare, dal prezzo piu conveniente (stretch piu basso, idealmente sotto la media a 90 giorni), poi dal punteggio validato piu alto (guadagno bilanciato o reale a 1+3+5 anni); da vendere, dal calo in corso piu grande (in euro su 10.000 euro).',
   `Vale solo il prezzo di LS Exchange, la borsa di Trade Republic: ogni segnale richiede un prezzo letto dal PC negli ultimi ${LIVE.verifyMin} minuti su uno scambio di oggi. Gli strumenti senza quotazione su LS Exchange non sono segnalati.`,
   'Azioni con almeno 500 milioni di capitalizzazione, prezzo di almeno 1 €, senza leva. Il PC controlla in continuo; ogni nuovo segnale è notificato una volta al giorno.',
 ];

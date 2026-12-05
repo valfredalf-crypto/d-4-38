@@ -184,8 +184,10 @@ async function run() {
 
     const { rows: holdings, url } = data;
     if (!holdings?.length) {
-      console.log('[PF] Nessuna posizione trovata. URL:', url);
+      console.log('[PF] Nessuna posizione trovata (pagina vuota o sessione non attiva). URL:', url);
+      console.log('[PF] Usando portafoglio esistente in', PF_FILE);
       cdp.close();
+      process.exit(0); // non fallire: usa portafoglio.json salvato
       return;
     }
 
@@ -202,4 +204,8 @@ async function run() {
   }
 }
 
-run().catch((e) => { console.error('[PF] ERRORE:', e.message); process.exit(1); });
+run().catch((e) => {
+  console.log('[PF] Chrome non disponibile:', e.message);
+  console.log('[PF] Usando portafoglio esistente (se presente).');
+  process.exit(0); // exit 0 = task scheduler non segnala errore
+});

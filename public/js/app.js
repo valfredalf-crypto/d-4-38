@@ -1,4 +1,4 @@
-import { BENCHMARK_SYMBOL, CRYPTO_BENCHMARK_SYMBOL, DEFAULT_SETTINGS, fileKey, compactResult, applyLivePrice, priorEstimate, priorVol, momentumStats, zScores, leveragedArith, underlyingOf, leverageOf, isInverseProduct } from './analyze.js';
+﻿import { BENCHMARK_SYMBOL, CRYPTO_BENCHMARK_SYMBOL, DEFAULT_SETTINGS, fileKey, compactResult, applyLivePrice, priorEstimate, priorVol, momentumStats, zScores, leveragedArith, underlyingOf, leverageOf, isInverseProduct } from './analyze.js';
 import { viewFor, productViewFor } from './market-views.js';
 import { isValidIsin } from './isin.js';
 import { evaluateAlerts, dueAlerts } from './alerts.js';
@@ -1981,8 +1981,8 @@ function vmCells(r) {
 // Senza prodotti a leva o short, che hanno la loro scheda. Restituisce il tipo di strumento della sezione aperta, o null.
 const DAY_SECTIONS = { dayStock: 'stock', dayEtf: 'etf' };
 const dayMode = () => DAY_SECTIONS[state.view.funnel] || null;
-// Sezioni «Azioni in crescita live» ed «ETF in crescita live» (chieste dall'utente il 4/12/2026): gli strumenti da comprare dei
-// segnali live, cioè gli stessi di «Suggerimenti live» (prezzo di LS Exchange verificato, prezzo conveniente), pubblicati dal PC.
+// Sezioni «Azioni in crescita live» ed «ETF in crescita live»: SOLO strumenti con forte rialzo LS oggi (lista «surge»)
+// E prezzo conveniente (stretch ≤ 20% dalla media a 90 giorni). Regola permanente dal 5/12/2026.
 // Ordine: punteggio che unisce rialzo di oggi, convenienza del prezzo e netto più probabile a 1 mese, 3 mesi, 1 anno e 3 anni.
 const LIVE_SECTIONS = { liveStock: 'stock', liveEtf: 'etf' };
 const liveMode = () => LIVE_SECTIONS[state.view.funnel] || null;
@@ -1998,19 +1998,12 @@ function lvData() {
   const map = new Map();
   const inst = new Map(state.instruments.map((i) => [i.symbol, i]));
   for (const type of b?.lists ? ['stock', 'etf'] : []) {
-    // forte rialzo di oggi e rialzo stabile insieme: ogni strumento una volta, con tutti i suoi motivi
+    // SOLO forte rialzo LS oggi (surge) con prezzo conveniente (stretch ≤ 20% dalla media a 90 gg) — regola permanente 5/12/2026
     const items = new Map();
-    for (const k of ['surge', 'steady']) {
-      for (const v of b.lists[k]?.[type] || []) {
-        if (inst.has(v.symbol)) items.set(v.symbol, { ...v, buy: true, status: k === 'surge' || items.has(v.symbol) ? '🚀 da comprare: forte rialzo oggi' : '📈 da comprare: rialzo stabile e continuo', why: [...new Set([...(items.get(v.symbol)?.why || []), ...v.why])] });
-      }
-    }
-    // tutti gli strumenti interessati dalle notifiche live degli ultimi giorni restano in sezione, con lo stato di adesso
-    // (anche se non sono più da comprare) e data e ora dell'ultima verifica del prezzo
-    for (const v of b.lists.notified?.[type] || []) {
+    for (const v of b.lists['surge']?.[type] || []) {
       if (!inst.has(v.symbol)) continue;
-      const have = items.get(v.symbol);
-      items.set(v.symbol, have ? { ...have, notifiedAt: v.notifiedAt, notified: v.notified } : v);
+      if (!(Number.isFinite(v.stretch) && v.stretch <= 0.2)) continue; // prezzo sconveniente: escluso
+      items.set(v.symbol, { ...v, buy: true, status: '🚀 da comprare: forte rialzo oggi', why: [...new Set([...(items.get(v.symbol)?.why || []), ...v.why])] });
     }
     const rows = [...items.values()].map((v) => ({ v, pts: 0, x: [v.day, Number.isFinite(v.stretch) ? -v.stretch : null, ...LV_PERIODS.map((d) => npCached(inst.get(v.symbol), d)?.median ?? null)] }));
     // punteggio: media delle posizioni nei sei criteri (100 = primo in tutti; un dato mancante vale zero)
@@ -2028,7 +2021,7 @@ function lvHeads() {
     ['lvScore', 'Punteggio crescita live', 'Punteggio', 'Punteggio da 0 a 100: media delle posizioni dello strumento, tra quelli della sezione, in sei criteri: rialzo di oggi, convenienza del prezzo (distanza dalla media a 90 giorni: più basso è meglio), netto più probabile a 30 giorni, 90 giorni, 1 anno e 3 anni. 100 = primo in tutti. Tocca per ordinare; tocca le altre intestazioni per ordinare per un solo criterio.'],
     ['lvDay', 'Rialzo di oggi (LS Exchange)', 'Oggi LS', 'Variazione di oggi sul prezzo di LS Exchange, la borsa di Trade Republic, verificato dal PC negli ultimi 30 minuti. Tocca per ordinare dal rialzo più alto.'],
     ['lvPrice', 'Prezzo rispetto alla media a 90 giorni', 'Prezzo/media', 'Convenienza del prezzo: distanza del prezzo attuale dalla media degli ultimi 90 giorni (limite per comprare: +20%). Tocca per ordinare dal prezzo più conveniente.'],
-    ['lvCheck', 'Stato di adesso e ultima verifica del prezzo', 'Stato/verifica', 'Stato di adesso dello strumento (da comprare, da vendere, prezzo sconveniente, nessun segnale, in attesa di verifica), data e ora dell’ultima lettura del prezzo su LS Exchange e data e ora della notifica. Restano in sezione tutti gli strumenti interessati dalle notifiche live degli ultimi 3 giorni. Tocca per ordinare dalla verifica più recente.'],
+    ['lvCheck', 'Stato di adesso e ultima verifica del prezzo', 'Stato/verifica', 'Stato di adesso dello strumento (da comprare, da vendere, prezzo sconveniente, nessun segnale, in attesa di verifica), data e ora dell’ultima lettura del prezzo su LS Exchange e data e ora della notifica. Restano in sezione tutti gli strumenti interessati dalle notifiche live degli ultimi 3 giorni. Tocca per ordinare dalla verifica più recente.'],,
   ];
   return defs.map(([key, long, short, tip]) => {
     const th = document.createElement('th');

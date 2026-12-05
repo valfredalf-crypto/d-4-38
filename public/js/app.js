@@ -26,7 +26,7 @@ import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
 import { signalView, liveTrend, SIG, LIVE } from './signals.js';
-import { buyNet, buyReal, buyDist, expectedLoss, gapNote, shownCompare, shownRanks, buyPrices, priceNote, buyWhen, liveWords, riseNote } from './buynet.js';
+import { buyNet, buyReal, buyDist, expectedLoss, gapNote, shownCompare, shownRanks, buyPrices, priceNote, buyWhen, liveWords, riseNote, costNote } from './buynet.js';
 import { pct, eur, eur0, cls } from './format.js';
 import { parseShotText, shotIndex, matchShotName, sureMatch, applyShot } from './portfolio-shot.js';
 import { project, mddAdjusted, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, trendState, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
@@ -1763,13 +1763,13 @@ function npColsStyle(last) {
 // v = voce del quadro dei segnali (solo sezioni live): distribuzione vista dal prezzo di acquisto, la stessa della cella
 // «comprando adesso» (npBuy, buyDist in buynet.js); null se non è calcolabile su quel prezzo. Senza v: quella della previsione.
 // Parametro esplicito, nessun controllo della sezione aperta qui dentro: i criteri in memoria delle altre sezioni non cambiano.
-const buyDistMemo = new WeakMap(); // distribuzione della previsione → { key: 'prezzo della previsione|prezzo di acquisto', dist }
+const buyDistMemo = new WeakMap(); // distribuzione della previsione → { key: 'prezzo della previsione|prezzo di acquisto|spread', dist }
 function distCached(inst, d, v = null) {
   const dist = npShown(inst, d)?.dist ?? null;
   if (!dist || !v) return dist;
-  const key = `${forecastBase(v.symbol)}|${v.price}`;
+  const key = `${forecastBase(v.symbol)}|${v.price}|${buySpread()}`;
   let m = buyDistMemo.get(dist);
-  if (!m || m.key !== key) buyDistMemo.set(dist, (m = { key, dist: buyDist(dist, forecastBase(v.symbol), v.price) }));
+  if (!m || m.key !== key) buyDistMemo.set(dist, (m = { key, dist: buyDist(dist, forecastBase(v.symbol), v.price, buySpread()) }));
   return m.dist;
 }
 // Prudenza (avversione al rischio) del guadagno netto efficiente che cresce con la volatilità annua dello strumento:
@@ -2030,10 +2030,13 @@ const npCols = () => (liveMode() ? [...NP_PERIODS.filter(([d]) => LV_PERIODS.inc
 // posto un numero calcolato su un altro prezzo.
 // Prezzo su cui è calcolata la previsione di uno strumento: quello dei dati pubblicati; se manca, l'ultima quotazione
 const forecastBase = (symbol) => (state.priced[symbol] > 0 ? state.priced[symbol] : state.quotes[symbol]?.priceEur);
+// Spread di azioni ed ETF impostato dall'utente (lo stesso degli scenari simulati), in frazione: il prezzo di LS Exchange è la media
+// tra prezzo di acquisto e prezzo di vendita, quindi comprare e rivendere costa lo spread. Predefinito 0: non cambia nulla.
+const buySpread = () => Math.max(0, Number(state.settings.mc.spreadPct) || 0) / 100;
 function npBuy(x, v) {
   if (!x || !v) return null;
   const base = forecastBase(v.symbol);
-  const b = buyNet(x.dist, base, v.price);
+  const b = buyNet(x.dist, base, v.price, buySpread());
   if (!b) return null;
   const cap = state.settings.mc.amount || 10000;
   const real = Math.max(-1, b.real);
@@ -2060,7 +2063,7 @@ function npCell(r, d, l) {
     const moved = gap ? ` (${gap})` : '';
     // rialzo del periodo davvero usato (tendenza recente, rendimento di lungo periodo, media con gli ultimi aggiornamenti): riseNote in buynet.js
     const rise = riseNote({ days: d, periodMove: x.periodMove, rate: x.rate, ter: x.ter, trend: x.trend, trendRho: x.trendRho, capped: x.trendCapped, rateLong: x.rateLong, rateYears: x.rateYears });
-    const tip = `${l}, ${buyWhen(eur(b.price), b.checked)} · ${priceNote(b)}${moved} · ${rise} · volatilità ${Number.isFinite(vol) ? `${pct(vol, false, 0)} l’anno` : 'n.d.'}: circa 2 casi su 3 tra ${eurS(b.low * cap)} e ${eurS(b.high * cap)}, in 1 caso su 10 peggio di ${eurS(b.p10 * cap)} · ${sum}, dopo imposta e costi · probabilità di guadagno ${Math.round(b.p * 100)}%${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''} · ricalcolato a ogni nuova lettura del prezzo · stima, non una garanzia`;
+    const tip = `${l}, ${buyWhen(eur(b.price), b.checked)} · ${priceNote(b)}${moved} · ${rise} · volatilità ${Number.isFinite(vol) ? `${pct(vol, false, 0)} l’anno` : 'n.d.'}: circa 2 casi su 3 tra ${eurS(b.low * cap)} e ${eurS(b.high * cap)}, in 1 caso su 10 peggio di ${eurS(b.p10 * cap)} · ${sum}, ${costNote(b.spread)} · probabilità di guadagno ${Math.round(b.p * 100)}%${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''} · ricalcolato a ogni nuova lettura del prezzo · stima, non una garanzia`;
     return `<td class="num ${cls(val)}" title="${tip}"><b class="big">${eurS(val)}</b><span class="eur">${sub}</span></td>`;
   }
   const tip = `${x.penny ? 'Titolo a centesimi (prezzo sotto 0,50 €): previsione poco affidabile, fuori dalla classifica. ' : ''}${l}: ${sum} · atteso (media) ${Math.round(x.meanEur)} € · probabilità di guadagno ${x.p != null ? Math.round(x.p * 100) + '%' : 'n.d.'} · previsione ${pct(x.rate, true, 1)}/anno${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''}`;
@@ -2282,7 +2285,7 @@ function pxHeads() {
   // sezioni live: i tre prezzi della riga partono dal prezzo di acquisto (LS Exchange), come le celle «Più probabile»
   const live = !!liveMode();
   return [
-    ['price', 'Prezzo attuale', 'Prezzo', live ? `Prezzo di LS Exchange, la borsa di Trade Republic, letto dal PC: è il prezzo di acquisto su cui sono calcolati tutti i numeri della riga.${liveWords().shut ? ` Borsa chiusa: è il prezzo di chiusura della seduta di ${liveWords().shut.session}; alla riapertura (${liveWords().shut.reopens}) il prezzo può essere diverso.` : ''} Data e ora della lettura sono nella colonna «Stato/verifica». Tocca per ordinare.` : 'Ultimo prezzo in EUR. Tocca per ordinare.'],
+    ['price', 'Prezzo attuale', 'Prezzo', live ? `Prezzo di LS Exchange, la borsa di Trade Republic, letto dal PC: è il prezzo di acquisto su cui sono calcolati tutti i numeri della riga. È la media tra il prezzo a cui si compra e quello a cui si vende: chi compra paga un po’ di più, chi vende incassa un po’ di meno (spread).${liveWords().shut ? ` Borsa chiusa: è il prezzo di chiusura della seduta di ${liveWords().shut.session}; alla riapertura (${liveWords().shut.reopens}) il prezzo può essere diverso.` : ''} Data e ora della lettura sono nella colonna «Stato/verifica». Tocca per ordinare.` : 'Ultimo prezzo in EUR. Tocca per ordinare.'],
     ['pxMed', `Prezzo più probabile ${l}`, `Più prob. ${l}`, `Prezzo più probabile a ${l} secondo il modello: valore mediano della previsione (metà dei casi sopra, metà sotto), prima di costi e imposte, tolti i dividendi distribuiti nel periodo.${live ? ' Se il prezzo di acquisto è più basso del prezzo su cui è calcolata la previsione, il rialzo atteso parte dal prezzo di acquisto: la distanza tra i due prezzi non è contata come guadagno.' : ''} Il periodo è quello scelto nella barra qui sopra. Non è una garanzia. Tocca per ordinare.`],
     ['pxDiff', `Differenza ${l}`, `Diff. ${l}`, `Differenza tra il prezzo più probabile a ${l} e ${live ? 'il prezzo di acquisto (LS Exchange)' : 'il prezzo attuale'}, in percentuale e in euro per quota. Positiva = il modello vede il prezzo più in alto; negativa = più in basso. Tocca per ordinare dalla più alta.`],
   ].map(([k, lab, s, tip]) => {
@@ -3077,7 +3080,7 @@ function render() {
       th.dataset.sort = 'np' + d;
       const W = liveWords(); // parole secondo lo stato della borsa e regola sul rialzo della seduta (buynet.js)
       th.title = liveMode()
-        ? `Guadagno netto PIÙ PROBABILE a ${l} ${W.head}: dal prezzo di acquisto al prezzo più probabile della previsione (rialzo atteso${d < 365 ? ', con la tendenza recente solo se la previsione la conferma, salvo peso della tendenza impostato a mano nel Portafoglio' : d > 365 ? ': la previsione vale per il primo anno, poi il rendimento atteso di lungo periodo' : ''}), con la volatilità dello strumento (esito mediano: metà dei casi meglio, metà peggio), TOLTE LE PERDITE ATTESE (probabilità di perdere × quanto si perde), sul capitale impostato, dopo imposta e costi. ${W.rule} Si ricalcola a ogni nuova lettura del prezzo. Sotto: percentuale, i due importi e la probabilità di guadagno (P). Sui periodi brevi le perdite attese pesano spesso più del rialzo atteso: il valore può essere negativo anche con una previsione positiva. Tocca per ordinare.`
+        ? `Guadagno netto PIÙ PROBABILE a ${l} ${W.head}: dal prezzo di acquisto al prezzo più probabile della previsione (rialzo atteso${d < 365 ? ', con la tendenza recente solo se la previsione la conferma, salvo peso della tendenza impostato a mano nel Portafoglio' : d > 365 ? ': la previsione vale per il primo anno, poi il rendimento atteso di lungo periodo' : ''}), con la volatilità dello strumento (esito mediano: metà dei casi meglio, metà peggio), TOLTE LE PERDITE ATTESE (probabilità di perdere × quanto si perde), sul capitale impostato, ${costNote(buySpread())}. ${W.rule} Si ricalcola a ogni nuova lettura del prezzo. Sotto: percentuale, i due importi e la probabilità di guadagno (P). Sui periodi brevi le perdite attese pesano spesso più del rialzo atteso: il valore può essere negativo anche con una previsione positiva. Tocca per ordinare.`
         : `Guadagno netto PIÙ PROBABILE a ${l} TOLTE LE PERDITE ATTESE, sul capitale impostato, dopo imposta e costi: esito mediano della previsione (metà dei casi meglio, metà peggio) meno le perdite attese del periodo (probabilità di perdere × quanto si perde, dalla volatilità dello strumento). Sotto: percentuale, i due importi e la probabilità di guadagno (P). Sui periodi brevi le perdite attese pesano spesso più del rialzo atteso: il valore può essere negativo anche con una previsione positiva. Tocca per ordinare.`;
       th.innerHTML = `<span class="l">Più probabile ${l} (tolte le perdite attese)</span><span class="s">${l}</span>${state.view.sort.key === 'np' + d ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
       after.after(th);
@@ -3212,7 +3215,7 @@ function render() {
       const at = state.sigBoard?.checkedAt;
       const W = liveWords(); // a borsa chiusa: avviso in evidenza, «oggi» e «adesso» diventano la seduta del prezzo di chiusura
       const shut = W.shut;
-      sn.innerHTML = `<b>${etf ? 'ETF' : 'Azioni'} in crescita live: ${all.length.toLocaleString('it-IT')} ${etf ? 'ETF' : 'azioni'}</b>${W.warn ? ` · <b>⚠ ${W.warn}</b>` : ''} · solo strumenti che ${shut ? `nella seduta di ${shut.session} su LS Exchange sono saliti` : 'oggi su LS Exchange salgono'} di almeno ${pct(LIVE.sectionDay, true, 0)} (${shut ? 'prezzo di chiusura letto dal PC' : 'prezzo verificato dal PC'}) e a prezzo conveniente, cioè al massimo il 20% sopra la media a 90 giorni: ${shut ? 'quelli in forte rialzo nella seduta e quelli in rialzo stabile e continuo che nella seduta sono saliti almeno di tanto' : 'quelli in forte rialzo oggi e quelli in rialzo stabile e continuo che oggi salgono almeno di tanto'}, con data e ora dell’ultima ${shut ? 'lettura' : 'verifica'} del prezzo${at ? ` · ultimo controllo alle ${hm(at)}` : ' · segnali live non ancora caricati'} · <b>ordine per punteggio</b>: media delle posizioni in sei criteri, cioè rialzo ${W.day}, convenienza del prezzo (distanza dalla media a 90 giorni) e netto più probabile a 30 giorni, 90 giorni, 1 anno e 3 anni · <b>netto più probabile e guadagno netto reale ${W.buy}</b>: calcolati dal prezzo di acquisto (il prezzo di LS Exchange ${shut ? 'alla chiusura' : 'verificato'}) e ricalcolati a ogni nuova lettura del prezzo; il netto più probabile va dal prezzo di acquisto al prezzo più probabile della previsione, con la volatilità dello strumento, dopo imposta e costi, <b>tolte le perdite attese</b> (probabilità di perdere × quanto si perde); ${W.ruleShort}; sotto ogni importo i due addendi e la probabilità di guadagno (P) · tocca un’intestazione per ordinare per un solo criterio (rialzo ${W.day}, prezzo, 30 gg, 90 gg, 1 anno, 3 anni) · i segnali si rileggono ogni minuto, dati e previsioni ogni 5 minuti · stime del modello, non una garanzia`;
+      sn.innerHTML = `<b>${etf ? 'ETF' : 'Azioni'} in crescita live: ${all.length.toLocaleString('it-IT')} ${etf ? 'ETF' : 'azioni'}</b>${W.warn ? ` · <b>⚠ ${W.warn}</b>` : ''} · solo strumenti che ${shut ? `nella seduta di ${shut.session} su LS Exchange sono saliti` : 'oggi su LS Exchange salgono'} di almeno ${pct(LIVE.sectionDay, true, 0)} (${shut ? 'prezzo di chiusura letto dal PC' : 'prezzo verificato dal PC'}) e a prezzo conveniente, cioè al massimo il 20% sopra la media a 90 giorni: ${shut ? 'quelli in forte rialzo nella seduta e quelli in rialzo stabile e continuo che nella seduta sono saliti almeno di tanto' : 'quelli in forte rialzo oggi e quelli in rialzo stabile e continuo che oggi salgono almeno di tanto'}, con data e ora dell’ultima ${shut ? 'lettura' : 'verifica'} del prezzo${at ? ` · ultimo controllo alle ${hm(at)}` : ' · segnali live non ancora caricati'} · <b>ordine per punteggio</b>: media delle posizioni in sei criteri, cioè rialzo ${W.day}, convenienza del prezzo (distanza dalla media a 90 giorni) e netto più probabile a 30 giorni, 90 giorni, 1 anno e 3 anni · <b>netto più probabile e guadagno netto reale ${W.buy}</b>: calcolati dal prezzo di acquisto (il prezzo di LS Exchange ${shut ? 'alla chiusura' : 'verificato'}) e ricalcolati a ogni nuova lettura del prezzo; il netto più probabile va dal prezzo di acquisto al prezzo più probabile della previsione, con la volatilità dello strumento, <b>tolte le perdite attese</b> (probabilità di perdere × quanto si perde), ${costNote(buySpread(), true)}; ${W.ruleShort}; sotto ogni importo i due addendi e la probabilità di guadagno (P) · tocca un’intestazione per ordinare per un solo criterio (rialzo ${W.day}, prezzo, 30 gg, 90 gg, 1 anno, 3 anni) · i segnali si rileggono ogni minuto, dati e previsioni ogni 5 minuti · stime del modello, non una garanzia`;
     }
     if (dayMode()) {
       const etf = dayMode() === 'etf';

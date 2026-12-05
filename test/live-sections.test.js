@@ -4,7 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buyNet, shownCompare, shownRanks, buyPrices, priceNote, buyDist, expectedLoss, marketClosed, buyWhen, liveWords, riseNote } from '../public/js/buynet.js';
+import { buyNet, buyReal, shownCompare, shownRanks, buyPrices, priceNote, buyDist, expectedLoss, marketClosed, buyWhen, liveWords, riseNote, costNote } from '../public/js/buynet.js';
+import { netReturn, DEFAULT_OPTIONS } from '../public/js/montecarlo.js';
 import { projectShort, momentumTilt, autoRho, trendState } from '../public/js/projection.js';
 import { probNetAtLeast, netQuantile, riskGain } from '../public/js/riskgain.js';
 
@@ -365,4 +366,83 @@ test('app.js: nessun testo delle sezioni live dice che il rialzo di oggi è tolt
   assert.match(APP, /\$\{W\.rule\}/);
   assert.match(APP, /\$\{W\.ruleShort\}/);
   assert.match(APP, /d < 365 \? ', con la tendenza recente solo se la previsione la conferma/);
+});
+
+// ---- D7: il prezzo di LS Exchange è un prezzo medio; lo spread impostato è un costo del giro completo ----
+
+test('lo spread impostato è tolto dal netto comprando adesso (il prezzo di LS Exchange è la media tra acquisto e vendita)', () => {
+  const dist = forecast(0.12, 0.3, 7);
+  const no = buyNet(dist, 100, 100);
+  const sp = buyNet(dist, 100, 100, 0.002); // spread 0,2%
+  assert.equal(Math.round(no.median * CAP), 8);
+  assert.equal(Math.round(sp.median * CAP), -9, 'con lo spread dello 0,2% il più probabile a 7 giorni è una perdita');
+  assert.ok(sp.p < 0.5 && sp.p < no.p);
+  assert.ok(sp.real < no.real && sp.p10 < no.p10 && sp.expLoss > no.expLoss);
+  assert.equal(sp.spread, 0.002);
+  near(sp.gross, no.gross); // il rialzo del prezzo non cambia: lo spread è un costo
+  // come comprare al prezzo più alto e vendere a quello più basso
+  const ask = buyNet({ ...dist, lnMean: dist.lnMean + Math.log(1 - 0.001) }, 100, 100 * 1.001);
+  near(ask.median, sp.median, 1e-5);
+  // spread 0 (valore predefinito): non cambia nulla
+  assert.deepEqual({ ...buyNet(dist, 100, 100, 0) }, { ...no });
+  assert.deepEqual({ ...buyNet(dist, 100, 100, null) }, { ...no });
+  assert.deepEqual({ ...buyNet(dist, 100, 100, -0.01) }, { ...no }, 'uno spread negativo non è un guadagno');
+});
+
+test('lo spread pesa come negli scenari simulati (netReturn), che lo comprendono già: al guadagno netto reale non si toglie una seconda volta', () => {
+  const dist = forecast(0.12, 0.3, 365);
+  const g = Math.exp(dist.lnMean) - 1;
+  const o = { ...DEFAULT_OPTIONS, amount: CAP, orderCost: 1, taxRate: 26 };
+  const mc = netReturn(g, { ...o, spreadPct: 0 }) - netReturn(g, { ...o, spreadPct: 0.5 });
+  assert.ok(mc > 0.003, 'gli scenari simulati tolgono lo spread impostato');
+  near(mc, buyNet(dist, 100, 100).median - buyNet(dist, 100, 100, 0.005).median, 2e-5);
+  assert.equal(buyReal.length, 3, 'buyReal non ha un parametro per lo spread');
+  assert.match(fnBody('gfOf'), /buyReal\(\{[^}]*\}, base, lv\.price\)/);
+});
+
+test('più spread: mai più netto, più probabilità di guadagno o meno perdite attese (da 1 giorno a 5 anni)', () => {
+  for (const days of [1, 7, 14, 30, 60, 90, 365, 1095, 1825]) {
+    const dist = forecast(0.12, 0.3, days);
+    for (const ratio of [0.9931, 1, 1.03]) {
+      let prev = buyNet(dist, 100, 100 * ratio, 0);
+      for (const s of [0.001, 0.002, 0.005, 0.02]) {
+        const x = buyNet(dist, 100, 100 * ratio, s);
+        for (const k of ['median', 'real', 'p', 'p10', 'low', 'high']) assert.ok(x[k] <= prev[k] + 1e-12, `${days} gg, rapporto ${ratio}, spread ${s}: ${k}`);
+        assert.ok(x.expLoss >= prev.expLoss - 1e-12, `${days} gg, rapporto ${ratio}, spread ${s}: perdite attese`);
+        // gli indicatori di rischio usano la stessa distribuzione, spread compreso
+        near(netQuantile(buyDist(dist, 100, 100 * ratio, s), 0.5), x.median);
+        prev = x;
+      }
+    }
+  }
+});
+
+test('testo dei costi: dice che il prezzo è una media e che cosa è tolto e che cosa no', () => {
+  const zero = costNote(0);
+  assert.match(zero, /dopo l’imposta sulla plusvalenza e le commissioni dei due ordini/);
+  assert.match(zero, /il prezzo di LS Exchange è la media tra il prezzo a cui si compra e quello a cui si vende/);
+  assert.match(zero, /la differenza tra i due \(spread\) non è tolta/);
+  assert.match(zero, /«Spread stimato azioni\/ETF» è 0%/);
+  assert.match(zero, /imposta di bollo dello 0,20% l’anno/);
+  assert.doesNotMatch(zero, /dopo imposta e costi/);
+  const set = costNote(0.002);
+  assert.match(set, /le commissioni dei due ordini e lo spread impostato \(0,20%, «Spread stimato azioni\/ETF» nelle impostazioni\)/);
+  assert.match(set, /il prezzo di LS Exchange è la media tra il prezzo a cui si compra e quello a cui si vende/);
+  assert.match(set, /l’imposta di bollo dello 0,20% l’anno non è tolta/);
+  // versione breve per la nota della sezione
+  assert.match(costNote(0, true), /spread e imposta di bollo non sono tolti/);
+  assert.match(costNote(0.002, true), /spread impostato \(0,20%\).*imposta di bollo non è tolta/);
+});
+
+test('app.js: nelle sezioni live lo spread impostato entra nel calcolo e i testi non dicono più solo «dopo imposta e costi»', () => {
+  assert.match(APP, /const buySpread = \(\) => Math\.max\(0, Number\(state\.settings\.mc\.spreadPct\) \|\| 0\) \/ 100;/);
+  assert.match(fnBody('npBuy'), /buyNet\(x\.dist, base, v\.price, buySpread\(\)\)/);
+  assert.match(fnBody('distCached'), /buyDist\(dist, forecastBase\(v\.symbol\), v\.price, buySpread\(\)\)/);
+  assert.match(fnBody('npCell'), /\$\{sum\}, \$\{costNote\(b\.spread\)\}/);
+  const live = APP.split(/\r?\n/).filter((s) => /W\.head|W\.ruleShort/.test(s));
+  assert.equal(live.length, 2, 'intestazione e nota delle sezioni live');
+  for (const s of live) {
+    assert.doesNotMatch(s.split(' : `Guadagno netto PIÙ PROBABILE')[0], /dopo imposta e costi/);
+    assert.match(s, /costNote\(buySpread\(\)/);
+  }
 });

@@ -63,15 +63,19 @@ export function expectedLoss(lnMean, sigma, tax = 0.26, costs = 0) {
  *   p10      netto nel caso sfavorevole: in 1 caso su 10 va peggio di così
  *   low, high  netto con il prezzo una volatilità sotto e una sopra il più probabile (circa 2 casi su 3 stanno in mezzo)
  */
-export function buyNet(dist, base, buy) {
-  const d = buyDist(dist, base, buy);
+export function buyNet(dist, base, buy, spread = 0) {
+  const d = buyDist(dist, base, buy, spread);
   if (!d) return null;
   const { lnMean: a, sigma, tax, costs } = d;
   const net = (z) => netOf(Math.exp(a + z * sigma) - 1, tax, costs);
   const median = net(0);
   const expLoss = expectedLoss(a, sigma, tax, costs);
-  return { moved: buy / base - 1, gross: Math.exp(a) - 1, median, expLoss, real: median - expLoss, p: normCdf((a - Math.log(1 + costs)) / sigma), p10: net(Z_P10), low: net(-1), high: net(1) };
+  // `gross` è il rialzo del prezzo dal prezzo di acquisto (dividendi compresi), prima dello spread: lo spread è un costo, non un calo del prezzo
+  return { moved: buy / base - 1, spread: d.spread, gross: Math.exp(a - Math.log(1 - d.spread)) - 1, median, expLoss, real: median - expLoss, p: normCdf((a - Math.log(1 + costs)) / sigma), p10: net(Z_P10), low: net(-1), high: net(1) };
 }
+
+/** Spread del giro completo (comprare e rivendere) in frazione del prezzo: mai negativo, al massimo il 50%. */
+const spreadOf = (spread) => (fin(spread) && spread > 0 ? Math.min(spread, 0.5) : 0);
 
 /**
  * La distribuzione del periodo vista dal prezzo di acquisto (stessi limiti e stesso spostamento di buyNet, che parte da qui): per
@@ -79,13 +83,36 @@ export function buyNet(dist, base, buy) {
  * guadagno corretto per il rischio, asimmetria, scheda dello strumento). Prezzo di acquisto più alto del prezzo della previsione:
  * stesso prezzo più probabile in euro, visto dal prezzo di acquisto. Più basso: la previsione così com'è, mai più favorevole.
  * Oggetto nuovo: non eredita valori già calcolati sulla distribuzione della previsione.
- * @returns null se manca un dato o i prezzi non sono confrontabili; altrimenti { lnMean, sigma, tax, costs, vol }
+ * @param spread  spread impostato dall'utente, in frazione (0,002 = 0,2%). Il prezzo di LS Exchange è la media tra il prezzo a cui
+ *                si compra e quello a cui si vende: comprare e rivendere costa lo spread, tolto una volta dal capitale investito
+ *                come negli scenari simulati (netReturn in montecarlo.js). Il valore predefinito 0 non cambia nulla.
+ * @returns null se manca un dato o i prezzi non sono confrontabili; altrimenti { lnMean, sigma, tax, costs, vol, spread }
  */
-export function buyDist(dist, base, buy) {
+export function buyDist(dist, base, buy, spread = 0) {
   if (!dist || !fin(dist.lnMean) || !(dist.sigma > 0) || !(base > 0) || !(buy > 0)) return null;
   const ratio = buy / base;
   if (!(ratio > BUY_RATIO[0] && ratio < BUY_RATIO[1])) return null;
-  return { lnMean: dist.lnMean - buyShift(ratio), sigma: dist.sigma, tax: fin(dist.tax) ? dist.tax : 0.26, costs: fin(dist.costs) && dist.costs > 0 ? dist.costs : 0, vol: dist.vol };
+  const s = spreadOf(spread);
+  return { lnMean: dist.lnMean - buyShift(ratio) + Math.log(1 - s), sigma: dist.sigma, tax: fin(dist.tax) ? dist.tax : 0.26, costs: fin(dist.costs) && dist.costs > 0 ? dist.costs : 0, vol: dist.vol, spread: s };
+}
+
+/**
+ * Frase sui costi per i testi delle sezioni live: che cosa è tolto dal netto e che cosa no. Il prezzo di LS Exchange è una media
+ * tra prezzo di acquisto e prezzo di vendita; lo spread è tolto solo se l'utente lo ha impostato; l'imposta di bollo non è tolta.
+ * @param spread  spread usato nel calcolo (frazione)
+ * @param short   versione breve, per la nota della sezione
+ */
+export function costNote(spread = 0, short = false) {
+  const s = spreadOf(spread);
+  if (short) {
+    return s > 0
+      ? `dopo l’imposta sulla plusvalenza, le commissioni dei due ordini e lo spread impostato (${pct(s, false, 2)}); l’imposta di bollo non è tolta`
+      : 'dopo l’imposta sulla plusvalenza e le commissioni dei due ordini; il prezzo di LS Exchange è la media tra il prezzo a cui si compra e quello a cui si vende: spread e imposta di bollo non sono tolti (lo spread si imposta in «Spread stimato azioni/ETF»)';
+  }
+  const mid = 'il prezzo di LS Exchange è la media tra il prezzo a cui si compra e quello a cui si vende';
+  return s > 0
+    ? `dopo l’imposta sulla plusvalenza, le commissioni dei due ordini e lo spread impostato (${pct(s, false, 2)}, «Spread stimato azioni/ETF» nelle impostazioni); ${mid}; l’imposta di bollo dello 0,20% l’anno non è tolta`
+    : `dopo l’imposta sulla plusvalenza e le commissioni dei due ordini; ${mid}: la differenza tra i due (spread) non è tolta, perché nelle impostazioni «Spread stimato azioni/ETF» è 0%, e non è tolta l’imposta di bollo dello 0,20% l’anno`;
 }
 
 /**

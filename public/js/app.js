@@ -25,7 +25,7 @@ import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
 import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
-import { signalView, liveTrend, SIG, LIVE } from './signals.js';
+import { signalView, liveTrend, SIG, LIVE, validScore } from './signals.js';
 import { buyNet, buyReal, buyDist, expectedLoss, gapNote, shownCompare, shownRanks, buyPrices, priceNote, buyWhen, liveWords, riseNote, costNote } from './buynet.js';
 import { pct, pctSigned, eur, eur0, eurSigned, signClass, netLines, cls } from './format.js';
 import { parseShotText, shotIndex, matchShotName, sureMatch, applyShot } from './portfolio-shot.js';
@@ -2088,13 +2088,13 @@ function lvData() {
         items.set(v.symbol, { ...v, buy: true, surge: k === 'surge' || !!have, why: [...new Set([...(have?.why || []), ...v.why])] });
       }
     }
-    const rows = [...items.values()].map((v) => ({ v, pts: 0, x: [v.day, Number.isFinite(v.stretch) ? -v.stretch : null, ...LV_PERIODS.map((d) => npBuy(npCached(inst.get(v.symbol), d), v)?.real ?? null)] }));
-    // punteggio: media delle posizioni nei sei criteri (100 = primo in tutti; un dato mancante vale zero)
-    for (let c = 0; c < 6; c++) {
+    const rows = [...items.values()].map((v) => ({ v, pts: 0, x: [v.day, Number.isFinite(v.stretch) ? -v.stretch : null, ...LV_PERIODS.map((d) => npBuy(npCached(inst.get(v.symbol), d), v)?.real ?? null), validScore(v)] }));
+    // punteggio: media delle posizioni nei sette criteri (100 = primo in tutti; un dato mancante vale zero)
+    for (let c = 0; c < 7; c++) {
       const order = rows.filter((r) => Number.isFinite(r.x[c])).sort((p, q) => q.x[c] - p.x[c]);
       order.forEach((r, k) => { r.pts += rows.length > 1 ? 1 - k / (rows.length - 1) : 1; });
     }
-    for (const r of rows) map.set(r.v.symbol, { ...r.v, score: (r.pts / 6) * 100 });
+    for (const r of rows) map.set(r.v.symbol, { ...r.v, score: (r.pts / 7) * 100 });
   }
   lvMemo = { key, map };
   return map;
@@ -2104,7 +2104,7 @@ function lvHeads() {
   const W = liveWords();
   const shut = W.shut;
   const defs = [
-    ['lvScore', 'Punteggio crescita live', 'Punteggio', `Punteggio da 0 a 100: media delle posizioni dello strumento, tra quelli della sezione, in sei criteri: rialzo ${W.day}, convenienza del prezzo (distanza dalla media a 90 giorni: più basso è meglio), netto più probabile ${W.buy} (dal prezzo di LS Exchange, tolte le perdite attese) a 30 giorni, 90 giorni, 1 anno e 3 anni. 100 = primo in tutti. Tocca per ordinare; tocca le altre intestazioni per ordinare per un solo criterio.`],
+    ['lvScore', 'Punteggio crescita live', 'Punteggio', `Punteggio da 0 a 100: media delle posizioni dello strumento, tra quelli della sezione, in sette criteri: rialzo ${W.day}, convenienza del prezzo (distanza dalla media a 90 giorni: più basso è meglio), netto più probabile ${W.buy} (dal prezzo di LS Exchange, tolte le perdite attese) a 30 giorni, 90 giorni, 1 anno e 3 anni, punteggio validato (guadagno bilanciato a 1+3+5 anni per le azioni, guadagno più probabile a 1+3+5 anni per gli ETF). 100 = primo in tutti. Tocca per ordinare; tocca le altre intestazioni per ordinare per un solo criterio.`],
     ['lvDay', `Rialzo ${W.day} (LS Exchange)`, shut ? 'Ultima seduta LS' : 'Oggi LS', shut ? `Borsa chiusa: variazione della seduta di ${shut.session} sul prezzo di chiusura di LS Exchange, la borsa di Trade Republic, letto dal PC. Tocca per ordinare dal rialzo più alto.` : 'Variazione di oggi sul prezzo di LS Exchange, la borsa di Trade Republic, verificato dal PC negli ultimi 30 minuti. Tocca per ordinare dal rialzo più alto.'],
     ['lvPrice', 'Prezzo rispetto alla media a 90 giorni', 'Prezzo/media', `Convenienza del prezzo: distanza ${shut ? 'del prezzo di chiusura' : 'del prezzo attuale'} dalla media degli ultimi 90 giorni (limite per comprare: +20%). Tocca per ordinare dal prezzo più conveniente.`],
     ['lvCheck', shut ? 'Stato alla chiusura e ultima lettura del prezzo' : 'Stato di adesso e ultima verifica del prezzo', 'Stato/verifica', shut ? `Borsa chiusa: stato dello strumento alla chiusura della seduta di ${shut.session} (forte rialzo nella seduta o rialzo stabile e continuo), data e ora in cui il PC ha letto il prezzo di chiusura su LS Exchange. In sezione solo strumenti che in quella seduta su LS Exchange sono saliti di almeno +1% e a prezzo conveniente. Si può comprare solo dalla riapertura di ${shut.reopens}. Tocca per ordinare dalla lettura più recente.` : 'Stato di adesso dello strumento (da comprare per forte rialzo di oggi o per rialzo stabile e continuo), data e ora dell’ultima lettura del prezzo su LS Exchange. In sezione solo strumenti che oggi su LS Exchange salgono di almeno +1% e a prezzo conveniente. Tocca per ordinare dalla verifica più recente.'],

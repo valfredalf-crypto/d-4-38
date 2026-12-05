@@ -134,17 +134,11 @@ const routes = {
     }),
 };
 
-// Endpoint sensibili non esposti via tunnel (ngrok/cloudflare aggiungono x-forwarded-for)
-const PRIVATE_PATHS = new Set(['/api/portfolio']);
-function isTunnelRequest(req) {
   return !!(req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip'] || req.headers['x-real-ip']);
 }
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
-  if (PRIVATE_PATHS.has(url.pathname) && isTunnelRequest(req)) {
-    return send(res, 403, { error: 'Endpoint non disponibile esternamente' });
-  }
   const handler = routes[`${req.method} ${url.pathname}`];
   if (handler) {
     try {
@@ -168,3 +162,4 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   console.log(`TR Monte Carlo in ascolto su http://localhost:${PORT}${process.env.MOCK === '1' ? '  (MODALITÀ DEMO: dati sintetici)' : ''}`);
 });
+

@@ -29,8 +29,15 @@ if (Test-Path $localState) {
     Write-Host "Local State copiato (master key AES cookies)"
 }
 
-# Copia Cookies e sessioni (senza dati sensibili come password)
-$filesToCopy = @("Cookies", "Network\Cookies", "Local Storage", "IndexedDB", "Preferences")
+# Copia Cookies con robocopy /B (backup mode: legge file locked da Chrome)
+robocopy $mainDefault $debugDefault "Cookies" /B /NP /NFL /NDL /NJH /NJS 2>$null
+# Copia Network\Cookies (robocopy /B per file locked)
+$netSrc = Join-Path $mainDefault "Network"
+$netDst = Join-Path $debugDefault "Network"
+New-Item -ItemType Directory -Force -Path $netDst | Out-Null
+robocopy $netSrc $netDst "Cookies" /B /NP /NFL /NDL /NJH /NJS 2>$null
+# Copia il resto (non locked)
+$filesToCopy = @("Local Storage", "IndexedDB", "Preferences")
 foreach ($f in $filesToCopy) {
     $src = Join-Path $mainDefault $f
     $dst = Join-Path $debugDefault $f
@@ -40,6 +47,7 @@ foreach ($f in $filesToCopy) {
         Copy-Item -Recurse -Force $src $dst 2>$null
     }
 }
+Write-Host "Cookies copiati con backup mode"
 
 Start-Process $chrome -ArgumentList `
     "--remote-debugging-port=$port",

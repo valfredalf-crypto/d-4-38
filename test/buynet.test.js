@@ -73,3 +73,86 @@ test('senza aliquota e costi dichiarati: imposta al 26%, nessun costo', () => {
   const x = buyNet({ lnMean: dist.lnMean, sigma: dist.sigma }, 20, 20);
   near(x.median, x.gross * 0.74);
 });
+
+// ---- perdite attese e «Guadagno netto reale» dal prezzo di acquisto
+const { expectedLoss, buyReal } = await import('../public/js/buynet.js');
+const { normCdf } = await import('../public/js/projection.js');
+// perdite attese per integrazione numerica della stessa distribuzione (controllo indipendente dalla formula chiusa)
+function lossByIntegration(a, s, tax, costs, n = 200000) {
+  let sum = 0;
+  const lo = -10, hi = 10, dz = (hi - lo) / n;
+  for (let k = 0; k < n; k++) {
+    const z = lo + (k + 0.5) * dz;
+    const g = Math.exp(a + z * s) - 1;
+    const net = Math.max(-1, g - (g > 0 ? g * tax : 0) - costs);
+    sum += Math.max(-net, 0) * Math.exp((-z * z) / 2) * dz;
+  }
+  return sum / Math.sqrt(2 * Math.PI);
+}
+
+test('perdite attese: la formula chiusa coincide con l’integrazione numerica', () => {
+  for (const [a, s, tax, costs] of [[0.02, 0.08, 0.26, 0.0002], [0.2, 0.33, 0.26, 0.0002], [-0.05, 0.25, 0.26, 0.002], [0.5, 1.2, 0.125, 0.0002], [0.01, 0.05, 0.26, 0], [-1.5, 2.5, 0.26, 0.02]]) {
+    near(expectedLoss(a, s, tax, costs), lossByIntegration(a, s, tax, costs), 2e-6);
+  }
+});
+
+test('perdite attese: zero volatilità = un solo esito; più volatilità o prezzo più alto = perdite attese più alte', () => {
+  near(expectedLoss(Math.log(1.1), 0, 0.26, 0.0002), 0);
+  near(expectedLoss(Math.log(0.9), 0, 0.26, 0.0002), 0.1002);
+  assert.ok(expectedLoss(0.03, 0.3) > expectedLoss(0.03, 0.1));
+  assert.ok(expectedLoss(0.03 - Math.log(1.05), 0.2) > expectedLoss(0.03, 0.2));
+  assert.equal(expectedLoss(NaN, 0.2), null);
+  assert.equal(expectedLoss(0.1, -1), null);
+});
+
+test('comprando adesso: netto più probabile tolte le perdite attese', () => {
+  const { dist } = forecast(0.12, 0.3, 1);
+  const x = buyNet(dist, 20, 20.4);
+  near(x.expLoss, lossByIntegration(dist.lnMean - Math.log(1.02), dist.sigma, 0.26, dist.costs), 2e-6);
+  near(x.real, x.median - x.expLoss);
+  assert.ok(x.real < x.median && x.expLoss > 0);
+  // a 30 giorni le perdite attese pesano più del rialzo atteso: il valore è negativo anche con previsione positiva
+  const short = buyNet(forecast(0.12, 0.3).dist, 20, 20);
+  assert.ok(short.median > 0 && short.real < 0);
+});
+
+test('guadagno netto reale dal prezzo di acquisto: allo stesso prezzo restano i numeri pubblicati', () => {
+  const pub = { median: 0.3, expLoss: 0.06, probLoss: 0.28, sigma: 0.5, tax: 0.26, costs: 0.0002 };
+  assert.deepEqual(buyReal(pub, 50, 50), { moved: 0, median: 0.3, expLoss: 0.06, probLoss: 0.28, value: 0.24 });
+  assert.deepEqual(buyReal({ median: 0.3, expLoss: 0.06 }, 50, 50), { moved: 0, median: 0.3, expLoss: 0.06, probLoss: null, value: 0.24 }); // senza volatilità: solo a prezzo uguale
+  assert.equal(buyReal({ median: 0.3, expLoss: 0.06 }, 50, 51), null);
+});
+
+test('guadagno netto reale dal prezzo di acquisto: prezzo più alto = scenario centrale più basso, più perdite attese, più probabilità di perdita', () => {
+  const pub = { median: 0.3, expLoss: 0.06, probLoss: 0.28, sigma: 0.5, tax: 0.26, costs: 0.0002 };
+  const up = buyReal(pub, 50, 52); // comprato il 4% sopra il prezzo della previsione
+  near(up.moved, 0.04);
+  const gross0 = (0.3 + 0.0002) / 0.74;
+  near(up.median, ((1 + gross0) / 1.04 - 1) * 0.74 - 0.0002); // stesso prezzo finale in euro
+  assert.ok(up.median < 0.3 && up.expLoss > 0.06 && up.probLoss > 0.28 && up.value < 0.24);
+  const down = buyReal(pub, 50, 48);
+  assert.ok(down.median > 0.3 && down.expLoss < 0.06 && down.probLoss < 0.28 && down.value > 0.24);
+});
+
+test('guadagno netto reale dal prezzo di acquisto: esatto quando gli scenari sono lognormali', () => {
+  const tax = 0.26, costs = 0.0002, s = 0.45, a0 = 0.25;
+  const net = (a) => { const g = Math.exp(a) - 1; return g - (g > 0 ? g * tax : 0) - costs; };
+  const k = Math.log(1 + costs / (1 - tax));
+  const at = (a) => ({ median: net(a), expLoss: expectedLoss(a, s, tax, costs), probLoss: normCdf((k - a) / s) });
+  const x = buyReal({ ...at(a0), sigma: s, tax, costs }, 100, 106);
+  const want = at(a0 - Math.log(1.06));
+  near(x.median, want.median);
+  near(x.expLoss, want.expLoss);
+  near(x.probLoss, want.probLoss);
+  near(x.value, want.median - want.expLoss);
+});
+
+test('guadagno netto reale dal prezzo di acquisto: scenario centrale in perdita, limiti e dati mancanti', () => {
+  const x = buyReal({ median: -0.1, expLoss: 0.15, probLoss: 0.62, sigma: 0.4 }, 10, 10.5);
+  near(x.median, (1 - 0.1) / 1.05 - 1); // in perdita: nessuna imposta
+  assert.ok(x.expLoss > 0.15 && x.probLoss > 0.62 && x.probLoss <= 1 && x.expLoss <= 1);
+  assert.equal(buyReal({ median: NaN, expLoss: 0.1, sigma: 0.3 }, 10, 10.5), null);
+  assert.equal(buyReal({ median: 0.2, expLoss: 0.1, sigma: 0.3 }, 10, 16), null); // prezzi non confrontabili
+  assert.equal(buyReal({ median: 0.2, expLoss: 0.1, sigma: 0.3 }, 0, 10), null);
+  assert.equal(buyReal({ median: -1, expLoss: 0.9, sigma: 0.3 }, 10, 10.5), null); // capitale azzerato nello scenario centrale
+});

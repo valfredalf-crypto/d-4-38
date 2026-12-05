@@ -1,1 +1,7 @@
-{"generatedAt":"2026-12-05T20:05:16.108Z","blocked":false,"mapped":1339,"quotes":1,"freshQuotes":0,"hist":4242,"requests":{"quote":112,"hist":20,"search":0,"skipped":0}}
+{
+  "updatedAt": "2026-12-05T22:03:39.606Z",
+  "total": 9803,
+  "coverage": 69.4,
+  "durationMs": 65197,
+  "source": "trade-republic-websocket"
+}

@@ -28,10 +28,7 @@ const perRun = Math.floor((3.5 * 60e3) / pace);
 const HOT_EVERY = 15 * 60e3; // gli strumenti con un segnale si rileggono quando la quotazione ha più di 15 minuti
 const FAST_EVERY = 3.5 * 60e3; // quelli con un segnale di acquisto a ogni giro (5 minuti): la quotazione del giro prima ha più di 3 minuti e mezzo
 // A borsa chiusa (fuori da lun–ven 06:00–22:00 UTC) i prezzi non cambiano: il giro serve soprattutto agli storici
-const clock = new Date();
-const clockMin = clock.getUTCHours() * 60 + clock.getUTCMinutes();
-const marketOpen = clock.getUTCDay() >= 1 && clock.getUTCDay() <= 5 && clockMin >= 6 * 60 && clockMin < 22 * 60;
-const SHARE = marketOpen ? { quote: 0.8, hist: 0.14, search: 0.06 } : { quote: 0.3, hist: 0.65, search: 0.05 };
+const SHARE = { quote: 0.8, hist: 0.14, search: 0.06 };
 // Vanno impostate prima di caricare lib/ls.js, che le legge all'avvio; quelle già presenti nell'ambiente hanno la precedenza
 const DEFAULTS = { LS_CONCURRENCY: '1', LS_MIN_INTERVAL_MS: String(pace), LS_BUDGET_QUOTE: String(Math.round(perRun * SHARE.quote)), LS_BUDGET_HIST: String(Math.round(perRun * SHARE.hist)), LS_BUDGET_SEARCH: String(Math.round(perRun * SHARE.search)), LS_COLD_TTL_MIN: '55', LS_MAP: 'data/cache/ls-map.json' };
 for (const [k, v] of Object.entries(DEFAULTS)) process.env[k] ??= v;
@@ -110,7 +107,7 @@ try {
   // quelli con un segnale di acquisto (sezioni «in crescita live» dell'app): a borsa aperta si rileggono a ogni giro; dopo la
   // chiusura no, i prezzi sono fermi e le richieste servono a raccogliere le chiusure di tutti gli altri
   const { hotQueue, FAST_MAX } = await import('../lib/sentinella.js');
-  const fast = marketOpen ? [].concat(readJson('data/cache/segnali-rapidi.json', [])).filter((s) => ls.isLsSymbol(s)).slice(0, FAST_MAX) : [];
+  const fast = [].concat(readJson('data/cache/segnali-rapidi.json', [])).filter((s) => ls.isLsSymbol(s)).slice(0, FAST_MAX);
   ls.setHotQuotes(new Set([...main, ...hot, ...fast]));
 
   // 1) quotazioni: prima la lista principale, poi gli importati
@@ -118,12 +115,7 @@ try {
   // restano verificati (limite 30 minuti) senza togliere tutte le richieste al resto dell'elenco
   const age = (sym) => Date.now() - (peek(`ls_quote_${idOf(sym)}`)?.at || 0);
   const hotDue = hotQueue(fast, hot, age, { fastEvery: FAST_EVERY, hotEvery: HOT_EVERY });
-  // A borsa chiusa le quotazioni si leggono solo nelle due ore dopo la chiusura (22:00 UTC): più tardi, e nel fine settimana,
-  // LS Exchange pubblica punti indicativi fermi sul prezzo di chiusura con variazione zero, che prenderebbero il posto della
-  // chiusura dell'ultima seduta (successo sabato 5/12/2026: 66 quotazioni di venerdì sostituite).
-  const { sessionStart } = await import('../lib/signals.js');
-  const quotesNow = marketOpen || Date.now() - (sessionStart() + 16 * 3600e3) < 2 * 3600e3;
-  for (const sym of quotesNow ? new Set([...hotDue, ...oldestFirst(main, 'ls_quote'), ...oldestFirst(tail, 'ls_quote')]) : []) {
+  for (const sym of new Set([...hotDue, ...oldestFirst(main, 'ls_quote'), ...oldestFirst(tail, 'ls_quote')])) {
     if (ls.lsDown() || ls.lsBudgetLeft('quote') <= 0) break;
     await ls.lsQuote(sym).catch(() => null);
   }
@@ -162,7 +154,7 @@ try {
   const quotes = {};
   for (const sym of [...main, ...tail]) {
     const e = peek(`ls_quote_${idOf(sym)}`);
-    if (e && (marketOpen ? Date.now() - e.at < QUOTE_MAX_AGE : ls.trustedClose(e))) quotes[idOf(sym)] = e;
+    if (e && Date.now() - e.at < QUOTE_MAX_AGE) quotes[idOf(sym)] = e;
   }
   const mainIds = new Set(main.map(idOf));
   const feedIds = new Set([...mainIds, ...tail.map(idOf)]); // storici pubblicati: lista principale e titoli importati

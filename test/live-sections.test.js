@@ -446,3 +446,21 @@ test('app.js: nelle sezioni live lo spread impostato entra nel calcolo e i testi
     assert.match(s, /costNote\(buySpread\(\)/);
   }
 });
+
+// ---- D9: segni, cifre e righe impilate nelle celle ----
+
+test('app.js: le celle «Più probabile» e «Guadagno netto reale» scrivono gli importi con format.js e impilano le righe', () => {
+  assert.match(APP, /import \{ pct, pctSigned, eur, eur0, eurSigned, signClass, netLines, cls \} from '\.\/format\.js';/);
+  const np = fnBody('npCell');
+  // nessun formattatore locale: segno e colore dal valore arrotondato, punto delle migliaia (eurSigned, signClass in format.js)
+  assert.ok(!/toLocaleString/.test(np), 'npCell non deve scrivere importi con toLocaleString');
+  assert.ok(!/eurS\b/.test(np));
+  assert.ok(!/cls\(val\)/.test(np), 'il colore della cella segue il valore arrotondato');
+  // righe corte una sotto l'altra, uguali nelle sezioni live e nelle altre
+  assert.match(np, /const sub = netLines\(\{ real: x\.real \?\? x\.median, p: x\.p, medianEur: x\.medianEur, lossEur: x\.expLoss != null \? x\.expLoss \* cap : null \}\)\.map\(\(t\) => `<span class="eur">\$\{t\}<\/span>`\)\.join\(''\);/);
+  assert.equal(np.split('<td class="num ${signClass(val)}" title="${tip}"><b class="big">${eurSigned(val)}</b>${sub}</td>').length - 1, 2);
+  const gf = fnBody('gfCell');
+  assert.ok(!/toLocaleString/.test(gf), 'gfCell non deve scrivere importi con toLocaleString');
+  assert.match(gf, /const e = \(z\) => eurSigned\(z \* amount\);/);
+  assert.match(gf, /class="num pv-col \$\{signClass\(x\.value \* amount\)\}"/);
+});

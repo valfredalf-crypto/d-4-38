@@ -27,7 +27,7 @@ import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './mo
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
 import { signalView, liveTrend, SIG, LIVE } from './signals.js';
 import { buyNet, buyReal, buyDist, expectedLoss, gapNote, shownCompare, shownRanks, buyPrices, priceNote, buyWhen, liveWords, riseNote, costNote } from './buynet.js';
-import { pct, eur, eur0, cls } from './format.js';
+import { pct, pctSigned, eur, eur0, eurSigned, signClass, netLines, cls } from './format.js';
 import { parseShotText, shotIndex, matchShotName, sureMatch, applyShot } from './portfolio-shot.js';
 import { project, mddAdjusted, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, trendState, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
@@ -1689,7 +1689,7 @@ function gfCell(inst, col) {
   const x = gfOf(inst, state.results[inst.symbol], col[1]);
   if (!x) return `<td class="num pv-col muted" title="Non disponibile: mancano gli scenari simulati a ${col[2]} per questo strumento${liveMode() ? ', oppure non è calcolabile dal prezzo di acquisto (prezzo di LS Exchange troppo lontano dal prezzo della previsione, o volatilità sconosciuta)' : ''}">–</td>`;
   const amount = state.settings.mc.amount || 10000;
-  const e = (z) => `${z > 0 ? '+' : z < 0 ? '−' : ''}${Math.round(Math.abs(z) * amount).toLocaleString('it-IT')} €`;
+  const e = (z) => eurSigned(z * amount); // segno sul valore arrotondato (mai «−0 €» o «+0 €»), punto delle migliaia: format.js
   const p = x.probGain != null ? `${Math.round(x.probGain * 100)}%` : null;
   const t = x.trend;
   const tTip = t ? `; trend live: ${LS_LABEL[t.signal]} ${e(t.adj)}` : '; trend live: nessun segnale';
@@ -1698,7 +1698,7 @@ function gfCell(inst, col) {
   const bWhen = x.buy ? buyWhen(eur(x.buy.price), x.buy.checked) : '';
   const bGap = x.buy ? gapNote(x.buy.moved, eur(x.buy.base), (z) => pct(z, false, 1)) : '';
   const bTip = x.buy ? `${bWhen.charAt(0).toUpperCase()}${bWhen.slice(1)}${bGap ? `; ${bGap}` : ''}. Ricalcolato a ogni nuova lettura del prezzo. ` : '';
-  return `<td class="num pv-col ${cls(x.value)}" title="${bTip}Scenario centrale a ${col[2]} ${e(x.median)} − perdite attese ${e(x.expLoss).replace('+', '')}${tTip} = ${e(x.value)} (${pct(x.value, true, 1)})${p ? `; probabilità di guadagno ${p}` : ''}"><b class="big">${e(x.value)}</b><span class="eur">${pct(x.value, true, 1)} · centrale ${e(x.median)} − perdite ${e(x.expLoss).replace('+', '')}${tSub}${p ? ` · P ${p}` : ''}</span></td>`;
+  return `<td class="num pv-col ${signClass(x.value * amount)}" title="${bTip}Scenario centrale a ${col[2]} ${e(x.median)} − perdite attese ${e(x.expLoss).replace('+', '')}${tTip} = ${e(x.value)} (${pctSigned(x.value)})${p ? `; probabilità di guadagno ${p}` : ''}"><b class="big">${e(x.value)}</b><span class="eur">${pctSigned(x.value)} · centrale ${e(x.median)} − perdite ${e(x.expLoss).replace('+', '')}${tSub}${p ? ` · P ${p}` : ''}</span></td>`;
 }
 function gfHeads() {
   return GF_COLS.map((col) => {
@@ -2051,11 +2051,13 @@ function npCell(r, d, l) {
   const x = r.npShow?.(d);
   if (!x) return `<td class="num muted"${liveMode() ? ` title="Non calcolabile ${liveWords().buy}: per questo periodo manca la previsione con la volatilità, oppure il prezzo di LS Exchange è troppo lontano dal prezzo su cui è stata calcolata la previsione."` : ''}>–</td>`;
   const cap = state.settings.mc.amount || 10000;
-  const eurS = (z) => `${z > 0 ? '+' : z < 0 ? '−' : ''}${Math.round(Math.abs(z)).toLocaleString('it-IT')} €`;
-  const loss = x.expLoss != null ? `${Math.round(x.expLoss * cap).toLocaleString('it-IT')} €` : null;
+  // importi con il segno deciso sul valore arrotondato (mai «−0 €» o «+0 €»), segno meno tipografico e punto delle migliaia: format.js
+  const loss = x.expLoss != null ? eur0(x.expLoss * cap) : null;
   const val = Number.isFinite(x.realEur) ? x.realEur : x.medianEur;
-  const sum = loss ? `più probabile ${eurS(x.medianEur)} − perdite attese ${loss} = ${eurS(val)} (${pct(x.real, true, 1)}) su ${eur0(cap)}; perdite attese = probabilità di perdere × quanto si perde` : `più probabile ${eurS(x.medianEur)}; perdite attese non calcolabili (manca la volatilità)`;
-  const sub = `${pct(x.real ?? x.median, true, 1)}${loss ? ` · più prob. ${eurS(x.medianEur)} − perdite ${loss}` : ''}${x.p != null ? ` · P ${pct(x.p, false, 0)}` : ''}`;
+  const sum = loss ? `più probabile ${eurSigned(x.medianEur)} − perdite attese ${loss} = ${eurSigned(val)} (${pctSigned(x.real)}) su ${eur0(cap)}; perdite attese = probabilità di perdere × quanto si perde` : `più probabile ${eurSigned(x.medianEur)}; perdite attese non calcolabili (manca la volatilità)`;
+  // righe sotto il valore grande, una sotto l'altra (netLines in format.js): le celle non vanno a capo e una riga sola con tutto
+  // raddoppiava la larghezza della colonna sul telefono
+  const sub = netLines({ real: x.real ?? x.median, p: x.p, medianEur: x.medianEur, lossEur: x.expLoss != null ? x.expLoss * cap : null }).map((t) => `<span class="eur">${t}</span>`).join('');
   const b = x.buy;
   if (b) {
     const vol = x.dist?.vol;
@@ -2063,11 +2065,11 @@ function npCell(r, d, l) {
     const moved = gap ? ` (${gap})` : '';
     // rialzo del periodo davvero usato (tendenza recente, rendimento di lungo periodo, media con gli ultimi aggiornamenti): riseNote in buynet.js
     const rise = riseNote({ days: d, periodMove: x.periodMove, rate: x.rate, ter: x.ter, trend: x.trend, trendRho: x.trendRho, capped: x.trendCapped, rateLong: x.rateLong, rateYears: x.rateYears });
-    const tip = `${l}, ${buyWhen(eur(b.price), b.checked)} · ${priceNote(b)}${moved} · ${rise} · volatilità ${Number.isFinite(vol) ? `${pct(vol, false, 0)} l’anno` : 'n.d.'}: circa 2 casi su 3 tra ${eurS(b.low * cap)} e ${eurS(b.high * cap)}, in 1 caso su 10 peggio di ${eurS(b.p10 * cap)} · ${sum}, ${costNote(b.spread)} · probabilità di guadagno ${Math.round(b.p * 100)}%${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''} · ricalcolato a ogni nuova lettura del prezzo · stima, non una garanzia`;
-    return `<td class="num ${cls(val)}" title="${tip}"><b class="big">${eurS(val)}</b><span class="eur">${sub}</span></td>`;
+    const tip = `${l}, ${buyWhen(eur(b.price), b.checked)} · ${priceNote(b)}${moved} · ${rise} · volatilità ${Number.isFinite(vol) ? `${pct(vol, false, 0)} l’anno` : 'n.d.'}: circa 2 casi su 3 tra ${eurSigned(b.low * cap)} e ${eurSigned(b.high * cap)}, in 1 caso su 10 peggio di ${eurSigned(b.p10 * cap)} · ${sum}, ${costNote(b.spread)} · probabilità di guadagno ${Math.round(b.p * 100)}%${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''} · ricalcolato a ogni nuova lettura del prezzo · stima, non una garanzia`;
+    return `<td class="num ${signClass(val)}" title="${tip}"><b class="big">${eurSigned(val)}</b>${sub}</td>`;
   }
-  const tip = `${x.penny ? 'Titolo a centesimi (prezzo sotto 0,50 €): previsione poco affidabile, fuori dalla classifica. ' : ''}${l}: ${sum} · atteso (media) ${Math.round(x.meanEur)} € · probabilità di guadagno ${x.p != null ? Math.round(x.p * 100) + '%' : 'n.d.'} · previsione ${pct(x.rate, true, 1)}/anno${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''}`;
-  return `<td class="num ${cls(val)}" title="${tip}"><b class="big">${eurS(val)}</b><span class="eur">${sub}</span></td>`;
+  const tip = `${x.penny ? 'Titolo a centesimi (prezzo sotto 0,50 €): previsione poco affidabile, fuori dalla classifica. ' : ''}${l}: ${sum} · atteso (media) ${eurSigned(x.meanEur)} · probabilità di guadagno ${x.p != null ? Math.round(x.p * 100) + '%' : 'n.d.'} · previsione ${pct(x.rate, true, 1)}/anno${x.estimated ? ' · stima provvisoria' : ''}${x.src ? ' · ' + esc(x.src) : ''}`;
+  return `<td class="num ${signClass(val)}" title="${tip}"><b class="big">${eurSigned(val)}</b>${sub}</td>`;
 }
 let lvMemo = { key: null, map: new Map() };
 function lvData() {

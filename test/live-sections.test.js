@@ -464,3 +464,34 @@ test('app.js: le celle «Più probabile» e «Guadagno netto reale» scrivono gl
   assert.match(gf, /const e = \(z\) => eurSigned\(z \* amount\);/);
   assert.match(gf, /class="num pv-col \$\{signClass\(x\.value \* amount\)\}"/);
 });
+
+// ---- D10: legenda e voci del menu descrivono le sezioni live come sono calcolate ora ----
+
+test('index.html: le voci del menu e la legenda dicono come sono calcolate le sezioni «in crescita live»', () => {
+  const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  for (const id of ['liveStock', 'liveEtf']) {
+    const m = html.match(new RegExp(`<option value="${id}">([^<]*)</option>`));
+    assert.ok(m, `voce ${id} non trovata`);
+    // il punteggio usa il netto più probabile tolte le perdite attese, dal prezzo di LS Exchange: non «netto atteso» (la media)
+    assert.ok(!/netto atteso/.test(m[1]), m[1]);
+    assert.match(m[1], /netto più probabile \(tolte le perdite attese\) dal prezzo di LS Exchange a 30 giorni, 90 giorni, 1 anno e 3 anni/);
+    // testo fisso: non può sapere se la borsa è aperta, quindi non dice «comprando adesso»
+    assert.ok(!/comprando adesso/.test(m[1]), m[1]);
+  }
+  const legend = html.slice(html.indexOf('<details class="np-legend"'), html.indexOf('</details>', html.indexOf('<details class="np-legend"')));
+  assert.ok(legend.length > 0);
+  const items = [...legend.matchAll(/<li>(.*?)<\/li>/g)].map((x) => x[1]);
+  // 1) netto più probabile: nelle sezioni live parte dal prezzo di LS Exchange, con le due regole sulla distanza tra i prezzi
+  assert.match(items[0], /Nelle sezioni «in crescita live» è calcolato dal prezzo di LS Exchange letto dal PC/);
+  assert.match(items[0], /a borsa chiusa è il prezzo di chiusura/);
+  assert.match(items[0], /se il prezzo di LS Exchange è più alto del prezzo su cui è calcolata la previsione, la differenza è tolta dal guadagno; se è più basso, non aggiunge nulla/);
+  assert.match(items[0], /Il rialzo della seduta in sé non viene tolto/);
+  assert.ok(items[0].includes('lo spread è tolto solo se è impostato in «Spread stimato azioni/ETF»'));
+  assert.match(items[0], /media tra il prezzo a cui si compra e quello a cui si vende/);
+  assert.match(items[0], /l’imposta di bollo non è tolta/);
+  // 2) prezzi della riga: stesso prezzo di partenza della cella
+  assert.match(items[1], /Nelle sezioni «in crescita live» il prezzo attuale è quello di LS Exchange letto dal PC/);
+  assert.ok(!/comprando adesso/.test(legend), 'testo fisso: non dice «comprando adesso»');
+  // nessun testo delle sezioni live dice che il rialzo della seduta è tolto dal prezzo obiettivo degli analisti
+  assert.ok(!/già (salito|avvenuto)[^.]*(obiettivo|analisti)/.test(legend));
+});

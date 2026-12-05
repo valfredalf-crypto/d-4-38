@@ -7,6 +7,7 @@
 // più vecchia o da un quadro fermo: non è uno sconto. Funzioni pure.
 import { normCdf, Z_P10 } from './projection.js';
 import { pct, eur } from './format.js';
+import { sessionStart, nextSession, stampOf } from './signals.js';
 
 const fin = (x) => typeof x === 'number' && Number.isFinite(x);
 
@@ -149,6 +150,52 @@ export function priceNote(px) {
   return px.divs >= 0.0005
     ? `${head}, senza i dividendi distribuiti nel periodo (${pct(px.divs, true, 1)}); con i dividendi ${pct(px.gross, true, 1)}, prima di imposta e costi`
     : `${head}, prima di imposta e costi`;
+}
+
+/** Durata della seduta di LS Exchange secondo il calendario dell'app: dalle 06:00 alle 22:00 UTC, dal lunedì al venerdì (come sessionStart e i dati live). */
+export const SESSION_MS = 16 * 3600e3;
+const dayIt = (ms) => new Date(ms).toLocaleDateString('it-IT', { weekday: 'long', day: '2-digit', month: '2-digit', timeZone: 'Europe/Rome' });
+const clockIt = (ms) => new Date(ms).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Rome' });
+/**
+ * Borsa chiusa adesso? null a borsa aperta; altrimenti, già scritti in italiano e con l'ora italiana:
+ *   session  il giorno dell'ultima seduta, quella del prezzo di chiusura («venerdì 04/12»)
+ *   reopens  giorno e ora della riapertura («lunedì 07/12 alle 07:00»)
+ */
+export function marketClosed(now = Date.now()) {
+  const start = sessionStart(now);
+  if (now - start < SESSION_MS) return null;
+  const next = nextSession(now);
+  return { session: dayIt(start), reopens: `${dayIt(next)} alle ${clockIt(next)}` };
+}
+/**
+ * Da quale prezzo è calcolato un numero delle sezioni live, per il testo della cella. «Comprando adesso» solo a borsa aperta;
+ * a borsa chiusa si dice che la borsa è chiusa, che il prezzo è la chiusura di quale seduta e da quando si può comprare.
+ * @param priceText  prezzo già scritto («104,60 €»)
+ * @param checked    quando il PC ha letto il prezzo (millisecondi), se noto
+ */
+export function buyWhen(priceText, checked, now = Date.now()) {
+  const shut = marketClosed(now);
+  if (!shut) return `comprando adesso a ${priceText} (LS Exchange${checked ? `, verificato ${stampOf(checked)}` : ''})`;
+  return `borsa chiusa: calcolato sul prezzo di chiusura della seduta di ${shut.session}, ${priceText} (LS Exchange${checked ? `, letto dal PC ${stampOf(checked)}` : ''}); si può comprare solo dalla riapertura di ${shut.reopens}, a un prezzo che può essere diverso`;
+}
+/**
+ * Parole delle sezioni live secondo lo stato della borsa, per intestazioni, celle e nota della sezione:
+ *   shut  come marketClosed
+ *   buy   dopo «netto più probabile …», «calcolati …»: «comprando adesso» oppure «sul prezzo di chiusura della seduta di …»
+ *   head  lo stesso, per l'intestazione delle colonne, con l'avviso di borsa chiusa
+ *   day   dopo «rialzo …»: «di oggi» oppure «della seduta di …»
+ *   warn  avviso da mettere in evidenza a borsa chiusa (vuoto a borsa aperta)
+ */
+export function liveWords(now = Date.now()) {
+  const shut = marketClosed(now);
+  if (!shut) return { shut: null, buy: 'comprando adesso', head: 'COMPRANDO ADESSO al prezzo di LS Exchange verificato dal PC', day: 'di oggi', warn: '' };
+  return {
+    shut,
+    buy: `sul prezzo di chiusura della seduta di ${shut.session}`,
+    head: `SUL PREZZO DI CHIUSURA di LS Exchange della seduta di ${shut.session} (BORSA CHIUSA: si può comprare solo dalla riapertura di ${shut.reopens}, a un prezzo che può essere diverso)`,
+    day: `della seduta di ${shut.session}`,
+    warn: `Borsa chiusa: prezzi, rialzi e importi di questa sezione sono quelli della chiusura della seduta di ${shut.session}; si può comprare solo dalla riapertura di ${shut.reopens}, a un prezzo che può essere diverso, e gli importi cambiano con quel prezzo`,
+  };
 }
 
 const pct1 = (x) => pct(x, false, 1);

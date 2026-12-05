@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buyNet, shownCompare, shownRanks, buyPrices, priceNote, buyDist, expectedLoss } from '../public/js/buynet.js';
+import { buyNet, shownCompare, shownRanks, buyPrices, priceNote, buyDist, expectedLoss, marketClosed, buyWhen, liveWords } from '../public/js/buynet.js';
 import { projectShort } from '../public/js/projection.js';
 import { probNetAtLeast, netQuantile, riskGain } from '../public/js/riskgain.js';
 
@@ -203,4 +203,62 @@ test('app.js: nelle sezioni live gli indicatori della riga e della scheda ricevo
   const detail = fnBody('renderDetail');
   assert.ok(detail.includes("probCardShort(inst, 365, '1 anno', lv)") && detail.includes("probCardShort(inst, 1095, '3 anni', lv)"));
   assert.ok(detail.includes('rgCached(inst, d, lv)') && detail.includes('distCached(inst, 365, lv)'));
+});
+
+// ---- D5: a borsa chiusa i testi non dicono «comprando adesso» ----
+
+const FRI_OPEN = Date.parse('2026-12-04T14:02:00Z'); // venerdì, seduta in corso
+const SAT = Date.parse('2026-12-05T09:12:00Z'); // sabato mattina: borsa chiusa
+
+test('borsa aperta o chiusa secondo il calendario dell’app (lunedì–venerdì, 06:00–22:00 UTC)', () => {
+  assert.equal(marketClosed(FRI_OPEN), null);
+  assert.deepEqual(marketClosed(SAT), { session: 'venerdì 04/12', reopens: 'lunedì 07/12 alle 07:00' });
+  assert.deepEqual(marketClosed(Date.parse('2026-12-04T22:30:00Z')), { session: 'venerdì 04/12', reopens: 'lunedì 07/12 alle 07:00' });
+  assert.deepEqual(marketClosed(Date.parse('2026-12-03T23:30:00Z')), { session: 'giovedì 03/12', reopens: 'venerdì 04/12 alle 07:00' });
+  assert.equal(marketClosed(Date.parse('2026-12-07T06:00:00Z')), null, 'lunedì all’apertura');
+  assert.equal(marketClosed(Date.parse('2026-12-04T21:59:00Z')), null, 'venerdì, ultimo minuto di seduta');
+  assert.ok(marketClosed(Date.parse('2026-12-04T22:00:00Z')), 'venerdì alla chiusura');
+  // con l'ora legale la riapertura è alle 08:00 italiane
+  assert.equal(marketClosed(Date.parse('2026-07-04T10:00:00Z')).reopens, 'lunedì 06/07 alle 08:00');
+});
+
+test('a borsa aperta il testo dice «comprando adesso» e quando il prezzo è stato verificato', () => {
+  assert.equal(buyWhen('104,60 €', FRI_OPEN, FRI_OPEN), 'comprando adesso a 104,60 € (LS Exchange, verificato il 04/12 alle 15:02)');
+  assert.equal(buyWhen('104,60 €', null, FRI_OPEN), 'comprando adesso a 104,60 € (LS Exchange)');
+  const w = liveWords(FRI_OPEN);
+  assert.equal(w.shut, null);
+  assert.equal(w.buy, 'comprando adesso');
+  assert.equal(w.day, 'di oggi');
+  assert.equal(w.warn, '');
+});
+
+test('a borsa chiusa il testo non dice «comprando adesso»: dice borsa chiusa, prezzo di chiusura di quale seduta e quando riapre', () => {
+  const t = buyWhen('104,60 €', SAT, SAT);
+  assert.doesNotMatch(t, /adesso|verificato|oggi/i);
+  assert.match(t, /^borsa chiusa: /);
+  assert.match(t, /prezzo di chiusura della seduta di venerdì 04\/12, 104,60 €/);
+  assert.match(t, /letto dal PC il 05\/12 alle 10:12/);
+  assert.match(t, /si può comprare solo dalla riapertura di lunedì 07\/12 alle 07:00, a un prezzo che può essere diverso/);
+  const w = liveWords(SAT);
+  assert.deepEqual(w.shut, marketClosed(SAT));
+  for (const k of ['buy', 'head', 'day', 'warn']) {
+    assert.doesNotMatch(w[k], /adesso|oggi/i, k);
+    assert.match(w[k], /venerdì 04\/12/, k);
+  }
+  assert.match(w.head, /BORSA CHIUSA/);
+  assert.match(w.head, /riapertura di lunedì 07\/12 alle 07:00/);
+  assert.match(w.warn, /^Borsa chiusa: /);
+  assert.match(w.warn, /riapertura di lunedì 07\/12 alle 07:00, a un prezzo che può essere diverso/);
+});
+
+test('app.js: nelle sezioni live «comprando adesso» è scritto solo dalle funzioni che guardano se la borsa è aperta', () => {
+  // fuori dai commenti, app.js non scrive più da solo «comprando adesso»: lo scrivono buyWhen e liveWords (buynet.js)
+  const code = APP.split(/\r?\n/).filter((s) => !/^\s*\/\//.test(s)).join('\n');
+  assert.doesNotMatch(code, /comprando adesso/i);
+  assert.match(fnBody('npCell'), /buyWhen\(eur\(b\.price\), b\.checked\)/);
+  assert.match(fnBody('gfCell'), /buyWhen\(eur\(x\.buy\.price\), x\.buy\.checked\)/);
+  assert.match(fnBody('lvCells'), /liveWords\(\)/);
+  assert.match(fnBody('lvHeads'), /liveWords\(\)/);
+  // la nota della sezione, l'unico testo che sul telefono si legge senza toccare, porta l'avviso di borsa chiusa
+  assert.match(APP, /\$\{W\.warn \? ` · <b>⚠ \$\{W\.warn\}<\/b>` : ''\}/);
 });

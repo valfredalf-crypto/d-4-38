@@ -111,7 +111,7 @@ test('testi delle notifiche e lettura dei dati pubblicati', () => {
   const m = liveMessages({ surge: [up()], fall: [down({ type: 'etf' })] }, [], now);
   assert.deepEqual(m.map((x) => x.title), ['🚀 Da comprare (azione): Alfa', '🔴 Da vendere (ETF): Alfa']);
   // la scheda completa: ISIN, perché, tutti i dati
-  assert.match(m[0].body, /^US0000000001\n🚀 Forte rialzo oggi: \+4,0%[^\n]*\n📈 Rialzo stabile e continuo[^\n]*\n✔ Prezzo conveniente: \+10% rispetto[^\n]*\nPrezzo attuale: 110,00 €\nOggi: \+4,0%\n[\s\S]*Probabilità di guadagno a 5 anni \(modello\): 62%\n[\s\S]*non una garanzia\.$/);
+  assert.match(m[0].body, /^US0000000001\n🚀 Forte rialzo oggi: \+4,0%[^\n]*\n📈 Rialzo stabile e continuo[^\n]*\n✔ Prezzo accettabile: \+10% sopra la media a 90 giorni[^\n]*\nPrezzo attuale: 110,00 €\nOggi: \+4,0%\n[\s\S]*Probabilità di guadagno a 5 anni \(modello\): 62%\n[\s\S]*non una garanzia\.$/);
   assert.match(m[1].body, /^US0000000001\n🔴 Forte calo oggi: −7,0%/);
   assert.ok(Buffer.byteLength(JSON.stringify(m[0])) < 3000);
   const v = signalView({ symbol: 'X', isin: 'I', name: 'N', type: 'etf' }, { priceEur: 10, changePct: 0.02, perf: { w: 0.01, w2: 0.02, m: 0.1, m3: 0.3, y: 0.2, sl: 0.002, wm: 0.004, a90: 9 } }, { sim: { netMedian: 0.2 }, forward: { mcap: 5 } });
@@ -181,11 +181,11 @@ test('ogni suggerimento dice perché e porta tutti i dati; ordine per importanza
   assert.deepEqual(b.pricey.etf.map((v) => v.symbol), ['C']);
   const [first] = b.surge.etf;
   assert.match(first.why[0], /Forte rialzo oggi: \+2,5% \(\+250 € su 10\.000 €; soglia \+1,5%\)/);
-  assert.match(first.why.join('|'), /Rialzo stabile e continuo.*Prezzo conveniente: \+10% rispetto alla media a 90 giorni/);
+  assert.match(first.why.join('|'), /Rialzo stabile e continuo.*Prezzo accettabile: \+10% sopra la media a 90 giorni/);
   assert.equal(first.data.length, DATA_LABELS.length);
   assert.deepEqual([first.data[0], first.data[1], first.data[8]], ['110,00 €', '+2,5%', '100,00 € (prezzo +10%)']);
   assert.match(whyOf(down(), 'fall')[0], /Forte calo oggi: −7,0% \(−700 € su 10\.000 €/);
-  assert.match(first.why.join('|'), /comprando ora il guadagno netto reale a 5 anni è \+20,0% \(\+2\.000 € su 10\.000 €\)/);
+  assert.match(first.why.join('|'), /5 anni \+20,0% \(\+2\.000 € su 10\.000 €\)/);
   assert.equal(dataOf(up({ avg90: null }))[8], 'n.d.');
   // nelle notifiche: ETF prima delle azioni, una scheda per strumento
   const m = liveMessages({ surge: [up({ name: 'Alfa' }), ...ranked(list, 'surge').etf] }, [], now);

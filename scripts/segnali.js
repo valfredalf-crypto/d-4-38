@@ -20,6 +20,7 @@ import { lsIdOf, freshQuotes, overlay, fastList } from '../lib/sentinella.js';
 import { generateVapidKeys, sendPush } from '../lib/webpush.js';
 import { signalView, evaluateLive, liveMessages, liveBoard, ranked, GROUPS, SECTIONS, DATA_LABELS, RULES_TEXT, nextSession, sessionStart, noteNotified, notifiedBoard, LIVE as RULES } from '../lib/signals.js';
 import { evaluatePortfolio } from '../lib/portfolio-signals.js';
+import { parseShotText, shotIndex, matchShotName, sureMatch } from '../public/js/portfolio-shot.js';
 import { isMarketHours } from './live-loop.js';
 import { trustedClose } from '../lib/ls.js';
 
@@ -255,7 +256,7 @@ async function publishBoard(live, vs, stamp, c, waiting, notified) {
 }
 
 const arg = (name) => process.argv.includes(name);
-const KNOWN = ['--sempre', '--chiavi', '--iscrivi', '--prova', '--elenco', '--adesso'];
+const KNOWN = ['--sempre', '--chiavi', '--iscrivi', '--prova', '--elenco', '--adesso', '--portafoglio'];
 const unknown = process.argv.slice(2).filter((a) => a.startsWith('--') && !KNOWN.includes(a));
 if (unknown.length) {
   console.error(`opzione sconosciuta: ${unknown.join(' ')}`);
@@ -416,6 +417,38 @@ try {
     subs.push({ endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } });
     writeJson(SUBS, subs);
     log(`telefono registrato (${new URL(sub.endpoint).host}); telefoni registrati: ${subs.length}`);
+  } else if (arg('--portafoglio')) {
+    // Importa il portafoglio da testo incollato (stdin) o da un file
+    const next = process.argv[process.argv.indexOf('--portafoglio') + 1] || '';
+    let text;
+    if (next && !next.startsWith('--') && fs.existsSync(next)) {
+      text = fs.readFileSync(next, 'utf8');
+    } else {
+      const chunks = [];
+      process.stdin.setEncoding('utf8');
+      console.log('Incolla il testo del portafoglio (dal browser TR o dallo screenshot) e premi Ctrl+Z poi Invio:');
+      for await (const chunk of process.stdin) chunks.push(chunk);
+      text = chunks.join('');
+    }
+    const rows = parseShotText(text);
+    if (!rows.length) { console.error('Nessuna posizione trovata nel testo.'); process.exit(1); }
+    const list = await instruments();
+    const idx = shotIndex(list);
+    const holdings = [];
+    for (const r of rows) {
+      const cands = matchShotName(r.name, idx);
+      if (!cands.length) { console.log(`  ✗ ${r.name} (${r.amount} €): non trovato`); continue; }
+      const sure = sureMatch(cands);
+      const best = cands[0];
+      const mark = sure ? '✔' : '?';
+      console.log(`  ${mark} ${r.name} → ${best.inst.name} (${best.inst.isin || best.inst.symbol}) ${r.amount} € [score ${best.score}]`);
+      if (sure) holdings.push({ isin: best.inst.isin || best.inst.symbol, name: best.inst.name, amount: r.amount });
+    }
+    if (!holdings.length) { console.error('Nessun abbinamento sicuro.'); process.exit(1); }
+    const portfolio = { holdings, capital: holdings.reduce((a, h) => a + h.amount, 0), at: new Date().toISOString() };
+    writeJson(PF_FILE, portfolio);
+    console.log(`\nPortafoglio salvato: ${holdings.length} posizioni, ${portfolio.capital.toLocaleString('it-IT')} € totali.`);
+    console.log(`File: ${PF_FILE}`);
   } else if (arg('--prova')) {
     const r = await notifyAll([{ kind: 'test', tag: 'prova', title: '✅ TR Segnali attivo', body: 'Le notifiche funzionano: riceverai qui i segnali di acquisto e di vendita.' }]);
     log(`prova: ${r.sent} spedite, ${r.failed} non riuscite, telefoni ${r.phones}${r.missing ? ` (mancano: ${r.missing})` : ''}`);

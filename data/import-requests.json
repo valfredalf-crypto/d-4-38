@@ -2,11 +2,11 @@
 "meta": {
 "description": "ISIN importati dai file \"rendimento-vault-backup-csv-v1\" (azioni parti 1,3,4,6,7,12,15 di 20; ETF parti 1,3,4,6,7,9,12,15 di 17). Le obbligazioni singole non sono supportate.",
 "createdAt": "2026-10-23",
-"updatedAt": "2026-12-04",
+"updatedAt": "2026-12-05",
 "radarImport": "+50 ISIN dal dataset radar-classifica-2026-11-22 (ETF/ETP, 2978 ISIN totali)",
 "catalogImport": "+2035 ISIN dal catalogo \"Trade Republic - Catalogo completo DEFINITIVO\" (sezione ETF/ETC, 2959 ISIN)",
 "universeImport": "+7229 ISIN dal file ufficiale Trade Republic Instrument_Universe_IT_en.pdf del 22/11/2026 (7227 azioni, 2 ETF/ETP; 14542 ISIN nel file)",
-"universeUpdate": "+5 ISIN dal file ufficiale Trade Republic Instrument_Universe_IT_en.pdf del 04/12/2026 (5 azioni, 0 ETF/ETP; 14524 ISIN nel file)"
+"universeUpdate": "+1 ISIN dal file ufficiale Trade Republic Instrument_Universe_IT_en.pdf del 05/12/2026 (1 azioni, 0 ETF/ETP; 14520 ISIN nel file)"
 },
 "instruments": [
 {
@@ -76610,6 +76610,11 @@
 {
 "isin": "US1347482010",
 "name": "Canaan Inc. Reg.Shares Cl.A(Sp.ADRs) o.N.",
+"type": "stock"
+},
+{
+"isin": "IL0012498957",
+"name": "Innoviz Technologies Ltd. Registered Shares o.N.",
 "type": "stock"
 }
 ]

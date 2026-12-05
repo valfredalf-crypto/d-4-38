@@ -122,6 +122,7 @@ export const LIVE = {
   cooldown: 5 * 60e3, // tra due notifiche dello stesso gruppo e tipo
   trackDays: 90,
   verifyMin: 30, // il prezzo deve essere stato letto su LS Exchange (la borsa di Trade Republic) negli ultimi 30 minuti
+  sectionDay: 0.01, // sezioni «in crescita live» dell'app: rialzo minimo di oggi su LS Exchange (+1%, scelto dall'utente il 5/12/2026)
 };
 /**
  * Azione o ETF senza leva con dati utilizzabili. Con `c.since` (impostato dal PC che spedisce i segnali) serve anche un prezzo

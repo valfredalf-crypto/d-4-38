@@ -25,7 +25,7 @@ import { VM_MIN_PCT, vmTop, evaluateVm } from './vm-alerts.js';
 import { DIGEST_MS, DIGEST_SECTIONS, rankTop, digestAlerts } from './digest.js';
 import { netReturn, DEFAULT_OPTIONS, PROB_THRESHOLDS, LOSS_AVERSION } from './montecarlo.js';
 import { funnelCheck, aumEur, purityOk, phase1Check, maxGrowthScore } from './funnel.js';
-import { signalView, liveTrend, SIG } from './signals.js';
+import { signalView, liveTrend, SIG, LIVE } from './signals.js';
 import { parseShotText, shotIndex, matchShotName, sureMatch, applyShot } from './portfolio-shot.js';
 import { project, mddAdjusted, projectAny, projectShort, portfolioTax, momentumTilt, MOMENTUM_RHO, autoRho, leveredScenario, projectPortfolio, portfolioRisk, stressTest, stressTotal, classifyPortfolio, portfolioStress, totalPortfolioStress, GEMINI_PORTFOLIO, HORIZON_PRESETS, daysToYears, isShortHorizon, horizonShort, horizonLong, horizonExp, normalizeHorizons } from './projection.js';
 
@@ -1981,9 +1981,9 @@ function vmCells(r) {
 // Senza prodotti a leva o short, che hanno la loro scheda. Restituisce il tipo di strumento della sezione aperta, o null.
 const DAY_SECTIONS = { dayStock: 'stock', dayEtf: 'etf' };
 const dayMode = () => DAY_SECTIONS[state.view.funnel] || null;
-// Sezioni «Azioni in crescita live» ed «ETF in crescita live». Regola permanente (utente, 5/12/2026): solo strumenti in rialzo
-// oggi su LS Exchange e a prezzo conveniente, cioè quelli in forte rialzo oggi e quelli in rialzo stabile e continuo che oggi
-// su LS sono in rialzo. Gli strumenti notificati nei giorni scorsi non restano più in sezione se non rispettano la regola.
+// Sezioni «Azioni in crescita live» ed «ETF in crescita live». Regola permanente (utente, 5/12/2026): solo strumenti che oggi su
+// LS Exchange salgono di almeno +1% (LIVE.sectionDay) e a prezzo conveniente, cioè quelli in forte rialzo oggi e quelli in rialzo
+// stabile e continuo che oggi salgono almeno di tanto. Gli strumenti notificati nei giorni scorsi non restano più in sezione.
 // Ordine: punteggio che unisce rialzo di oggi, convenienza del prezzo e netto più probabile a 1 mese, 3 mesi, 1 anno e 3 anni.
 const LIVE_SECTIONS = { liveStock: 'stock', liveEtf: 'etf' };
 const liveMode = () => LIVE_SECTIONS[state.view.funnel] || null;
@@ -1999,11 +1999,11 @@ function lvData() {
   const map = new Map();
   const inst = new Map(state.instruments.map((i) => [i.symbol, i]));
   for (const type of b?.lists ? ['stock', 'etf'] : []) {
-    // ogni strumento una volta, con tutti i suoi motivi; fuori chi oggi su LS non sale o ha il prezzo oltre il limite sulla media a 90 giorni
+    // ogni strumento una volta, con tutti i suoi motivi; fuori chi oggi su LS sale meno del minimo o ha il prezzo oltre il limite sulla media a 90 giorni
     const items = new Map();
     for (const k of ['surge', 'steady']) {
       for (const v of b.lists[k]?.[type] || []) {
-        if (!inst.has(v.symbol) || !(v.day > 0) || !(Number.isFinite(v.stretch) && v.stretch <= SIG.stretch)) continue;
+        if (!inst.has(v.symbol) || !(v.day >= LIVE.sectionDay) ||!(Number.isFinite(v.stretch) && v.stretch <= SIG.stretch)) continue;
         const have = items.get(v.symbol);
         items.set(v.symbol, { ...v, buy: true, status: k === 'surge' || have ? '🚀 da comprare: forte rialzo oggi' : '📈 da comprare: rialzo stabile e continuo', why: [...new Set([...(have?.why || []), ...v.why])] });
       }
@@ -2024,7 +2024,7 @@ function lvHeads() {
     ['lvScore', 'Punteggio crescita live', 'Punteggio', 'Punteggio da 0 a 100: media delle posizioni dello strumento, tra quelli della sezione, in sei criteri: rialzo di oggi, convenienza del prezzo (distanza dalla media a 90 giorni: più basso è meglio), netto più probabile a 30 giorni, 90 giorni, 1 anno e 3 anni. 100 = primo in tutti. Tocca per ordinare; tocca le altre intestazioni per ordinare per un solo criterio.'],
     ['lvDay', 'Rialzo di oggi (LS Exchange)', 'Oggi LS', 'Variazione di oggi sul prezzo di LS Exchange, la borsa di Trade Republic, verificato dal PC negli ultimi 30 minuti. Tocca per ordinare dal rialzo più alto.'],
     ['lvPrice', 'Prezzo rispetto alla media a 90 giorni', 'Prezzo/media', 'Convenienza del prezzo: distanza del prezzo attuale dalla media degli ultimi 90 giorni (limite per comprare: +20%). Tocca per ordinare dal prezzo più conveniente.'],
-    ['lvCheck', 'Stato di adesso e ultima verifica del prezzo', 'Stato/verifica', 'Stato di adesso dello strumento (da comprare per forte rialzo di oggi o per rialzo stabile e continuo), data e ora dell’ultima lettura del prezzo su LS Exchange. In sezione solo strumenti in rialzo oggi su LS Exchange e a prezzo conveniente. Tocca per ordinare dalla verifica più recente.'],
+    ['lvCheck', 'Stato di adesso e ultima verifica del prezzo', 'Stato/verifica', 'Stato di adesso dello strumento (da comprare per forte rialzo di oggi o per rialzo stabile e continuo), data e ora dell’ultima lettura del prezzo su LS Exchange. In sezione solo strumenti che oggi su LS Exchange salgono di almeno +1% e a prezzo conveniente. Tocca per ordinare dalla verifica più recente.'],
   ];
   return defs.map(([key, long, short, tip]) => {
     const th = document.createElement('th');
@@ -3106,7 +3106,7 @@ function render() {
     if (liveMode()) {
       const etf = liveMode() === 'etf';
       const at = state.sigBoard?.checkedAt;
-      sn.innerHTML = `<b>${etf ? 'ETF' : 'Azioni'} in crescita live: ${all.length.toLocaleString('it-IT')} ${etf ? 'ETF' : 'azioni'}</b> · solo strumenti in rialzo oggi su LS Exchange (prezzo verificato dal PC) e a prezzo conveniente, cioè al massimo il 20% sopra la media a 90 giorni: quelli in forte rialzo oggi e quelli in rialzo stabile e continuo che oggi su LS sono in rialzo, con data e ora dell’ultima verifica del prezzo${at ? ` · ultimo controllo alle ${hm(at)}` : ' · segnali live non ancora caricati'} · <b>ordine per punteggio</b>: media delle posizioni in sei criteri, cioè rialzo di oggi, convenienza del prezzo (distanza dalla media a 90 giorni) e netto più probabile a 30 giorni, 90 giorni, 1 anno e 3 anni · tocca un’intestazione per ordinare per un solo criterio (rialzo di oggi, prezzo, 30 gg, 90 gg, 1 anno, 3 anni) · i segnali si rileggono ogni minuto, dati e previsioni ogni 5 minuti · stime del modello, non una garanzia`;
+      sn.innerHTML = `<b>${etf ? 'ETF' : 'Azioni'} in crescita live: ${all.length.toLocaleString('it-IT')} ${etf ? 'ETF' : 'azioni'}</b> · solo strumenti che oggi su LS Exchange salgono di almeno ${pct(LIVE.sectionDay, true, 0)} (prezzo verificato dal PC) e a prezzo conveniente, cioè al massimo il 20% sopra la media a 90 giorni: quelli in forte rialzo oggi e quelli in rialzo stabile e continuo che oggi salgono almeno di tanto, con data e ora dell’ultima verifica del prezzo${at ? ` · ultimo controllo alle ${hm(at)}` : ' · segnali live non ancora caricati'} · <b>ordine per punteggio</b>: media delle posizioni in sei criteri, cioè rialzo di oggi, convenienza del prezzo (distanza dalla media a 90 giorni) e netto più probabile a 30 giorni, 90 giorni, 1 anno e 3 anni · tocca un’intestazione per ordinare per un solo criterio (rialzo di oggi, prezzo, 30 gg, 90 gg, 1 anno, 3 anni) · i segnali si rileggono ogni minuto, dati e previsioni ogni 5 minuti · stime del modello, non una garanzia`;
     }
     if (dayMode()) {
       const etf = dayMode() === 'etf';

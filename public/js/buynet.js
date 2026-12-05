@@ -63,17 +63,28 @@ export function expectedLoss(lnMean, sigma, tax = 0.26, costs = 0) {
  *   low, high  netto con il prezzo una volatilità sotto e una sopra il più probabile (circa 2 casi su 3 stanno in mezzo)
  */
 export function buyNet(dist, base, buy) {
+  const d = buyDist(dist, base, buy);
+  if (!d) return null;
+  const { lnMean: a, sigma, tax, costs } = d;
+  const net = (z) => netOf(Math.exp(a + z * sigma) - 1, tax, costs);
+  const median = net(0);
+  const expLoss = expectedLoss(a, sigma, tax, costs);
+  return { moved: buy / base - 1, gross: Math.exp(a) - 1, median, expLoss, real: median - expLoss, p: normCdf((a - Math.log(1 + costs)) / sigma), p10: net(Z_P10), low: net(-1), high: net(1) };
+}
+
+/**
+ * La distribuzione del periodo vista dal prezzo di acquisto (stessi limiti e stesso spostamento di buyNet, che parte da qui): per
+ * gli indicatori che devono dare gli stessi numeri della cella «comprando adesso» (probabilità di perdita, guadagno tipico,
+ * guadagno corretto per il rischio, asimmetria, scheda dello strumento). Prezzo di acquisto più alto del prezzo della previsione:
+ * stesso prezzo più probabile in euro, visto dal prezzo di acquisto. Più basso: la previsione così com'è, mai più favorevole.
+ * Oggetto nuovo: non eredita valori già calcolati sulla distribuzione della previsione.
+ * @returns null se manca un dato o i prezzi non sono confrontabili; altrimenti { lnMean, sigma, tax, costs, vol }
+ */
+export function buyDist(dist, base, buy) {
   if (!dist || !fin(dist.lnMean) || !(dist.sigma > 0) || !(base > 0) || !(buy > 0)) return null;
   const ratio = buy / base;
   if (!(ratio > BUY_RATIO[0] && ratio < BUY_RATIO[1])) return null;
-  const tax = fin(dist.tax) ? dist.tax : 0.26;
-  const costs = fin(dist.costs) && dist.costs > 0 ? dist.costs : 0;
-  // prezzo di acquisto più alto: stesso prezzo più probabile in euro, visto dal prezzo di acquisto; più basso: la previsione così com'è
-  const a = dist.lnMean - buyShift(ratio);
-  const net = (z) => netOf(Math.exp(a + z * dist.sigma) - 1, tax, costs);
-  const median = net(0);
-  const expLoss = expectedLoss(a, dist.sigma, tax, costs);
-  return { moved: ratio - 1, gross: Math.exp(a) - 1, median, expLoss, real: median - expLoss, p: normCdf((a - Math.log(1 + costs)) / dist.sigma), p10: net(Z_P10), low: net(-1), high: net(1) };
+  return { lnMean: dist.lnMean - buyShift(ratio), sigma: dist.sigma, tax: fin(dist.tax) ? dist.tax : 0.26, costs: fin(dist.costs) && dist.costs > 0 ? dist.costs : 0, vol: dist.vol };
 }
 
 /**

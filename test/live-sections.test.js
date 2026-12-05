@@ -4,8 +4,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buyNet, shownCompare, shownRanks, buyPrices, priceNote } from '../public/js/buynet.js';
+import { buyNet, shownCompare, shownRanks, buyPrices, priceNote, buyDist, expectedLoss } from '../public/js/buynet.js';
 import { projectShort } from '../public/js/projection.js';
+import { probNetAtLeast, netQuantile, riskGain } from '../public/js/riskgain.js';
 
 const APP = fs.readFileSync(new URL('../public/js/app.js', import.meta.url), 'utf8');
 /** Corpo di una funzione di app.js (dalla riga `function nome(` alla prossima riga che comincia con `function ` o `const `). */
@@ -143,4 +144,63 @@ test('app.js: nelle sezioni live prezzo attuale, prezzo più probabile e differe
   }
   assert.match(fnBody('npBuy'), /buyPrices\(base, v\.price, /);
   assert.match(fnBody('npCell'), /priceNote\(b\)/);
+});
+
+// ---- D3: gli indicatori «gli stessi del netto più probabile» usano la distribuzione vista dal prezzo di acquisto ----
+
+test('sezioni live: probabilità di perdita, guadagno tipico e caso sfavorevole vengono dalla stessa distribuzione della cella «comprando adesso»', () => {
+  const dist = forecast(0.08, 0.25, 365); // +8% l'anno, volatilità 25%, 1 anno
+  dist.rg = { median: 123 }; // valore già calcolato sulla distribuzione della previsione: non deve passare a quella spostata
+  const cell = buyNet(dist, 100, 105); // previsione calcolata a 100 €, prezzo di acquisto 105 €
+  const d = buyDist(dist, 100, 105);
+  assert.equal(d.rg, undefined);
+  near(netQuantile(d, 0.5), cell.median); // guadagno tipico e mediana della scheda = netto più probabile della cella
+  near(riskGain(d).median, cell.median);
+  near(netQuantile(d, 0.1), cell.p10, 1e-6);
+  near(expectedLoss(d.lnMean, d.sigma, d.tax, d.costs), cell.expLoss);
+  // la distribuzione della previsione è più favorevole: guadagno tipico positivo e perdita meno probabile
+  const lossAtBase = 1 - probNetAtLeast(dist, 0);
+  const lossAtBuy = 1 - probNetAtLeast(d, 0);
+  assert.ok(cell.median < 0 && netQuantile(dist, 0.5) > 0.03);
+  assert.equal(Math.round(lossAtBase * 100), 43);
+  assert.equal(Math.round(lossAtBuy * 100), 51);
+  assert.ok(riskGain(d).riskAdj < riskGain({ lnMean: dist.lnMean, sigma: dist.sigma, tax: dist.tax, costs: dist.costs }).riskAdj);
+  assert.equal(buyDist(dist, 100, 150), null, 'prezzi non confrontabili: nessuna distribuzione');
+  assert.equal(buyDist(dist, 100, 70), null);
+  assert.equal(buyDist({ ...dist, sigma: 0 }, 100, 105), null);
+  assert.equal(buyDist(null, 100, 105), null);
+});
+
+test('sezioni live: la distribuzione vista dal prezzo di acquisto non è mai più favorevole di quella della previsione (da 1 giorno a 5 anni)', () => {
+  for (const days of [1, 7, 14, 30, 60, 90, 365, 1095, 1825]) {
+    const dist = forecast(0.12, 0.3, days);
+    for (const ratio of [0.72, 0.9931, 1, 1.03, 1.3]) {
+      const d = buyDist(dist, 100, 100 * ratio);
+      const cell = buyNet(dist, 100, 100 * ratio);
+      assert.ok(d.lnMean <= dist.lnMean + 1e-15, `${days} gg, rapporto ${ratio}`);
+      if (ratio <= 1) near(d.lnMean, dist.lnMean); // prezzo più basso: la previsione così com'è, nessun guadagno in più
+      near(netQuantile(d, 0.5), cell.median);
+      assert.ok(probNetAtLeast(d, 0.25) <= probNetAtLeast(dist, 0.25) + 1e-12);
+      assert.ok(1 - probNetAtLeast(d, 0) >= 1 - probNetAtLeast(dist, 0) - 1e-12);
+    }
+  }
+});
+
+test('app.js: nelle sezioni live gli indicatori della riga e della scheda ricevono la voce del quadro (prezzo di acquisto)', () => {
+  assert.match(fnBody('distCached'), /function distCached\(inst, d, v = null\)/);
+  assert.match(fnBody('distCached'), /buyDist\(dist, forecastBase\(v\.symbol\), v\.price/);
+  assert.match(fnBody('rgCached'), /distCached\(inst, d, v\)/);
+  assert.match(fnBody('probDiff'), /distCached\(inst, d, v\)/);
+  assert.match(fnBody('evOf'), /rgCached\(inst, days, lv\)/);
+  assert.match(fnBody('pvOf'), /distCached\(inst, days, lv\)/);
+  assert.match(fnBody('probCardShort'), /distCached\(inst, days, v\)/);
+  const calc = fnBody('rowValuesCalc');
+  for (const s of ['evOf(i, d, lvRow).ratio', 'pvOf(i, col, lvRow).ratio', 'distCached(i, 365, lvRow)', 'asymQuick(distCached(i, d, lvRow))', 'probDiff(i, d, sim, lvRow)']) assert.ok(calc.includes(s), s);
+  assert.equal(calc.split('rgCached(i, d, lvRow)').length - 1, 2, 'guadagno bilanciato e guadagno corretto per il rischio');
+  // nessun indicatore della riga resta sulla distribuzione della previsione
+  assert.doesNotMatch(calc, /(distCached|rgCached)\(i, (d|365)\)/);
+  assert.doesNotMatch(calc, /probDiff\(i, d, sim\)/);
+  const detail = fnBody('renderDetail');
+  assert.ok(detail.includes("probCardShort(inst, 365, '1 anno', lv)") && detail.includes("probCardShort(inst, 1095, '3 anni', lv)"));
+  assert.ok(detail.includes('rgCached(inst, d, lv)') && detail.includes('distCached(inst, 365, lv)'));
 });

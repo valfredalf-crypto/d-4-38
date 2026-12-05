@@ -4617,6 +4617,16 @@ function savePortfolio(p) {
   } catch {
     /* niente */
   }
+  syncPortfolioToServer(p);
+}
+function syncPortfolioToServer(p) {
+  if (!p) return;
+  const holdings = [...(p.rows || []), ...(p.stocks || []), ...(p.bonds || [])]
+    .filter((r) => r.isin && r.amount > 0)
+    .map((r) => ({ isin: r.isin, name: r.name, amount: r.amount, section: r.section || (p.rows?.includes(r) ? 'etf' : p.stocks?.includes(r) ? 'stock' : 'bond') }));
+  if (!holdings.length) return;
+  const body = JSON.stringify({ holdings, capital: p.capital || 10000, at: new Date().toISOString() });
+  fetch('/api/portfolio', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).catch(() => {});
 }
 // Indice per codice (ISIN, simbolo, simbolo senza borsa, crypto senza valuta): con oltre 13.000 strumenti la ricerca
 // lineare, ripetuta per ogni riga e periodo, bloccava l'app. Si ricostruisce quando cambia l'elenco degli strumenti.

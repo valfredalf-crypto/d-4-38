@@ -19,6 +19,7 @@ import { guard } from '../lib/guardiano.js';
 import { lsIdOf, freshQuotes, overlay, fastList } from '../lib/sentinella.js';
 import { generateVapidKeys, sendPush } from '../lib/webpush.js';
 import { signalView, evaluateLive, liveMessages, liveBoard, ranked, GROUPS, SECTIONS, DATA_LABELS, RULES_TEXT, nextSession, sessionStart, noteNotified, notifiedBoard, LIVE as RULES } from '../lib/signals.js';
+import { evaluatePortfolio } from '../lib/portfolio-signals.js';
 import { isMarketHours } from './live-loop.js';
 import { trustedClose } from '../lib/ls.js';
 
@@ -35,6 +36,8 @@ const STATE = path.join(CACHE, 'segnali-stato.json');
 const WATCH = path.join(CACHE, 'segnali-osservati.json'); // ["ISIN o simbolo", …] scelti dall'utente
 const INST = path.join(CACHE, 'segnali-strumenti.json');
 const NOTIFIED = path.join(CACHE, 'segnali-notificati.json'); // strumenti interessati dalle notifiche degli ultimi giorni
+const PF_FILE = path.join(CACHE, 'portafoglio.json'); // portafoglio dell'utente (scritto dall'app)
+const PF_STATE = path.join(CACHE, 'segnali-portafoglio-stato.json'); // stato notifiche portfolio
 const LOG = path.join(CACHE, 'segnali.log');
 const GUARDSTATE = path.join(CACHE, 'guardiano-stato.json');
 const LIVE_REF = process.env.SITE_BRANCH || 'claude/trade-republic-monte-carlo-app-ysf7po';
@@ -302,6 +305,17 @@ async function round(live, { views: vs, ids, updated, checked, open, c, stamp })
       writeJson(STATE, { ...res.state, at: Date.now() });
       writeJson(NOTIFIED, noteNotified(notified, vs, res.news, res.sells));
     }
+    // Notifiche portfolio con --adesso
+    const portfolio = readJson(PF_FILE, null);
+    if (portfolio?.holdings?.length) {
+      const pfState = readJson(PF_STATE, {});
+      const pfRes = evaluatePortfolio(portfolio, vs, { ...pfState, notified: {} }, { c: { ...c, confirm: 1 }, now: Date.now() });
+      if (pfRes.messages.length) {
+        const pfSent = await notifyAll(pfRes.messages.reverse());
+        if (pfSent.sent > 0) writeJson(PF_STATE, pfRes.state);
+        log(`portafoglio adesso: ${pfRes.messages.length} segnali; ${pfSent.sent} spedite`);
+      }
+    }
     return log(`situazione di adesso: ${count(res)}; notifiche ${sent.sent} spedite, ${sent.failed} non riuscite`);
   }
   if (!readJson(SUBS, []).length) return log('nessun telefono registrato: nessuna valutazione');
@@ -314,6 +328,17 @@ async function round(live, { views: vs, ids, updated, checked, open, c, stamp })
   if (!messages.length || sent.sent > 0) writeJson(STATE, { ...res.state, at: Date.now() });
   if (sent.sent > 0) writeJson(NOTIFIED, noteNotified(notified, vs, res.news, res.sells));
   if (messages.length) log(`dati ${live.generatedAt} (${checked} prezzi di LS verificati, ${waiting} in attesa): nuovi ${count(res)}; vendite di segnalati ${res.sells.length}; notifiche ${sent.sent} spedite, ${sent.failed} non riuscite`);
+  // Notifiche specifiche per il portafoglio dell'utente
+  const portfolio = readJson(PF_FILE, null);
+  if (portfolio?.holdings?.length) {
+    const pfState = readJson(PF_STATE, {});
+    const pfRes = evaluatePortfolio(portfolio, vs, pfState, { c, now: Date.now() });
+    if (pfRes.messages.length) {
+      const pfSent = await notifyAll(pfRes.messages.reverse());
+      if (pfSent.sent > 0) writeJson(PF_STATE, pfRes.state);
+      log(`portafoglio (${portfolio.holdings.length} posizioni): ${pfRes.messages.length} segnali; notifiche ${pfSent.sent} spedite, ${pfSent.failed} non riuscite`);
+    }
+  }
   return null;
 }
 

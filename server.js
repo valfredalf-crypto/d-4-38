@@ -103,6 +103,16 @@ const routes = {
     return Object.fromEntries(symbols.map((s, k) => [s, list[k]]));
   },
   'POST /api/import': async (req) => importCsv(await readBody(req)),
+  'POST /api/portfolio': async (req) => {
+    const body = await readBody(req);
+    const p = JSON.parse(body);
+    fs.mkdirSync('data/cache', { recursive: true });
+    fs.writeFileSync('data/cache/portafoglio.json', JSON.stringify(p));
+    return { ok: true, at: new Date().toISOString() };
+  },
+  'GET /api/portfolio': async () => {
+    try { return JSON.parse(fs.readFileSync('data/cache/portafoglio.json', 'utf8')); } catch { return null; }
+  },
   'GET /api/backtest': async () =>
     cached('backtest_local', 12 * 3600e3, async () => {
       const list = listInstruments();

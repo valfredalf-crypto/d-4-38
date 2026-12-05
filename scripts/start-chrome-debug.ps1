@@ -18,10 +18,18 @@ try {
     exit 0
 } catch {}
 
-# Copia cookies+localStorage dal profilo principale al profilo debug (solo se debug non esiste o è vecchio)
 $debugDefault = "$debugProfile\Default"
 $mainDefault  = "$mainProfile\Default"
 New-Item -ItemType Directory -Force -Path $debugDefault | Out-Null
+
+# CRITICO: copia Local State (master key AES per decriptare cookies)
+$localState = "$mainProfile\Local State"
+if (Test-Path $localState) {
+    Copy-Item -Force $localState "$debugProfile\Local State"
+    Write-Host "Local State copiato (master key AES cookies)"
+}
+
+# Copia Cookies e sessioni (senza dati sensibili come password)
 $filesToCopy = @("Cookies", "Network\Cookies", "Local Storage", "IndexedDB", "Preferences")
 foreach ($f in $filesToCopy) {
     $src = Join-Path $mainDefault $f

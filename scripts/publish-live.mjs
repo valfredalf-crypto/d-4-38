@@ -38,14 +38,41 @@ function run(script, extraEnv = {}) {
 console.log('\n[1/3] Scarico prezzi da Trade Republic WebSocket...');
 run('scripts/aggiorna-tr-live.js');
 
-// ── Step 2: aggiorna ramo ls-feed su GitHub ────────────────────────────────
-console.log('\n[2/3] Aggiorno ramo ls-feed su GitHub...');
-const FEED = 'ls-feed';
-
+// ── Converti quotes.json da ISIN-keyed a LS-ID-keyed (formato seedFromFeed) ─
 const quotesPath = path.join(ROOT, 'data', 'cache', 'ls-feed', 'quotes.json');
 const statusPath = path.join(ROOT, 'data', 'cache', 'ls-feed', 'status.json');
 
 if (!fs.existsSync(quotesPath)) throw new Error('quotes.json non trovato — aggiorna-tr-live.js fallito?');
+
+{
+  const lsMapPath = path.join(ROOT, 'data', 'ls-map.json');
+  const lsMap = JSON.parse(fs.readFileSync(lsMapPath, 'utf8'));
+  const rawQuotes = JSON.parse(fs.readFileSync(quotesPath, 'utf8'));
+  const now = Date.now();
+  const converted = {};
+  for (const [isin, q] of Object.entries(rawQuotes)) {
+    const lsId = lsMap[isin];
+    if (!lsId) continue;
+    const at = q.timestamp ? Date.parse(q.timestamp) : now;
+    converted[String(lsId)] = {
+      at: Number.isFinite(at) ? at : now,
+      value: {
+        priceEur: q.price,
+        changePct: typeof q.change_pct === 'number' ? q.change_pct / 100 : 0,
+        currency: 'EUR',
+        source: 'tr-websocket-live',
+      },
+    };
+  }
+  fs.writeFileSync(quotesPath, JSON.stringify(converted));
+  const generatedAt = new Date().toISOString();
+  fs.writeFileSync(statusPath, JSON.stringify({ generatedAt, quotes: Object.keys(converted).length }));
+  console.log(`Convertiti ${Object.keys(converted).length} prezzi in formato LS-ID`);
+}
+
+// ── Step 2: aggiorna ramo ls-feed su GitHub ────────────────────────────────
+console.log('\n[2/3] Aggiorno ramo ls-feed su GitHub...');
+const FEED = 'ls-feed';
 
 // Fetch ramo attuale per usarlo come base
 git(['fetch', '--quiet', '--depth=1', 'origin', FEED]);

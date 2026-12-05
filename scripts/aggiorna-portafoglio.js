@@ -80,50 +80,58 @@ class CDP {
   close() { this.ws?.close(); }
 }
 
-// Estrai portafoglio dal DOM di TR portfolio page
+// Estrai portafoglio dal DOM TR usando il testo strutturato della tabella
+// Strategia: i nomi degli strumenti precedono i valori numerici nella struttura DOM
 const EXTRACT_JS = `
 (function() {
-  // Prova selettori comuni della pagina TR portfolio
-  const rows = [];
-
-  // Formato 1: lista posizioni con data-testid
-  document.querySelectorAll('[data-testid="portfolio-instrument-row"], .portfolioInstrumentRow, .instrument-row').forEach(el => {
-    const name = el.querySelector('[class*="name"], [class*="title"], h3, h4')?.textContent?.trim();
-    const isin = el.querySelector('[class*="isin"], [data-isin]')?.textContent?.trim() || el.getAttribute('data-isin');
-    const val = el.querySelector('[class*="value"], [class*="amount"], [class*="total"]')?.textContent?.trim();
-    if (name && val) rows.push({ name, isin, rawVal: val });
-  });
-
-  // Formato 2: tabella generica
-  if (!rows.length) {
-    document.querySelectorAll('tr, [role="row"]').forEach(el => {
-      const cells = [...el.querySelectorAll('td, [role="cell"]')];
-      if (cells.length >= 2) {
-        const name = cells[0]?.textContent?.trim();
-        const val = cells[cells.length-1]?.textContent?.trim();
-        if (name && val && val.includes('€')) rows.push({ name, rawVal: val });
-      }
-    });
-  }
-
-  // Formato 3: cerca pattern testo con importi EUR
-  if (!rows.length) {
-    const allText = document.body.innerText;
-    return { raw: allText.slice(0, 3000), rows: [], url: location.href };
-  }
-
-  // Converti importi
   const parseEur = (s) => {
-    const m = s.replace(/[^0-9,.]/g, '').replace(',', '.');
+    if (!s) return null;
+    const m = s.replace(/\\./g,'').replace(',','.').replace(/[^0-9\\-]/g,'');
     const n = parseFloat(m);
     return isNaN(n) ? null : n;
   };
 
-  const holdings = rows
-    .map(r => ({ name: r.name, isin: r.isin || null, amount: parseEur(r.rawVal) }))
-    .filter(h => h.name && h.amount > 0);
+  // Nomi strumenti: classe instrumentSelector__instrumentName (unica per TR)
+  const nameEls = [...document.querySelectorAll('.instrumentSelector__instrumentName')];
+  // Deduplicazione: ogni nome compare 2 volte (widget + tabella), prendi solo valori univoci in ordine
+  const seenNames = new Set();
+  const uniqueNames = [];
+  for (const el of nameEls) {
+    const n = el.innerText.trim();
+    if (n && !seenNames.has(n)) { seenNames.add(n); uniqueNames.push(n); }
+  }
 
-  return { rows: holdings, url: location.href, title: document.title };
+  // Righe tabella: [role="row"] con celle, filtra solo quelle con valori EUR > 100 (valore di mercato)
+  const tableRows = [...document.querySelectorAll('[role="row"], tr')].filter(r => {
+    const t = r.innerText;
+    return t && t.match(/\\d{3,}[,.]\\d{2}\\s*€/);
+  });
+
+  // Per ogni riga, estrai il valore di mercato (il più grande valore EUR nella riga ETF)
+  const rowValues = tableRows.map(r => {
+    const cells = [...r.querySelectorAll('[role="cell"], td')];
+    const vals = cells.map(c => {
+      const t = c.innerText.trim();
+      if (!t.includes('€')) return null;
+      return parseEur(t);
+    }).filter(v => v !== null && v > 100);
+    // Valore di mercato: il più alto (non il prezzo unitario)
+    return vals.length ? Math.max(...vals) : null;
+  }).filter(v => v !== null);
+
+  // Associa nome → valore nella stessa sequenza (uno ad uno)
+  const holdings = uniqueNames.slice(0, rowValues.length).map((name, i) => ({
+    name,
+    isin: null,
+    amount: rowValues[i],
+  })).filter(h => h.amount > 50);
+
+  if (holdings.length) {
+    return { rows: holdings, url: location.href };
+  }
+
+  // Fallback: ritorna testo grezzo per diagnostica
+  return { raw: document.body.innerText.slice(0, 4000), rows: [], url: location.href };
 })()
 `;
 

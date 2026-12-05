@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { guard } from '../lib/guardiano.js';
-import { lsIdOf, freshQuotes, overlay } from '../lib/sentinella.js';
+import { lsIdOf, freshQuotes, overlay, fastList } from '../lib/sentinella.js';
 import { generateVapidKeys, sendPush } from '../lib/webpush.js';
 import { signalView, evaluateLive, liveMessages, liveBoard, ranked, GROUPS, SECTIONS, DATA_LABELS, RULES_TEXT, nextSession, sessionStart, noteNotified, notifiedBoard, LIVE as RULES } from '../lib/signals.js';
 import { isMarketHours } from './live-loop.js';
@@ -161,7 +161,7 @@ async function buildViews(live) {
 }
 
 // Gli strumenti con un segnale passano in testa alla raccolta dei prezzi sul PC (stesso numero di richieste, ordine diverso)
-function writeHot(vs, ids, state, watchlist, notified = {}) {
+function writeHot(vs, ids, state, watchlist, notified = {}, open = true) {
   const watched = new Set(watchlist);
   // Candidati dai dati pubblicati (senza la verifica), in ordine di precedenza: ETF da comprare, azioni da comprare, strumenti
   // sotto osservazione, i primi 15 di ogni gruppo di vendita, poi gli strumenti notificati negli ultimi giorni (restano nelle sezioni live con la data della verifica) e gli ultimi 30 già segnalati.
@@ -175,8 +175,15 @@ function writeHot(vs, ids, state, watchlist, notified = {}) {
   }
   const tracked = Object.entries(state.track || {}).sort((a, b) => b[1].at - a[1].at).slice(0, 30).map(([sym]) => sym);
   const syms = [...[...buys.etf, ...buys.stock].map((v) => v.symbol), ...vs.filter((v) => watched.has(v.symbol) || watched.has(v.isin)).map((v) => v.symbol), ...sells.map((v) => v.symbol), ...Object.entries(notified).sort((a, b) => b[1].last - a[1].last).map(([sym]) => sym), ...tracked];
-  const hot = [...new Set(syms.map((s) => ids.get(s)).filter(Boolean))].slice(0, 200);
+  // Strumenti con un segnale di acquisto: a borsa aperta il raccoglitore li rilegge a ogni giro (5 minuti), prima quelli che
+  // entrano nelle sezioni «in crescita live» dell'app (rialzo di oggi almeno RULES.sectionDay). Ognuno costa tre letture ogni
+  // 15 minuti invece di una: l'elenco si accorcia di due posti per ciascuno, così le richieste a LS Exchange restano le stesse.
+  const inSection = (v) => v.day >= RULES.sectionDay;
+  const first = (list) => [...list.filter(inSection), ...list.filter((v) => !inSection(v))].map((v) => ids.get(v.symbol)).filter(Boolean);
+  const fast = open ? fastList(first(buys.etf), first(buys.stock)) : [];
+  const hot = [...new Set([...fast, ...syms.map((s) => ids.get(s)).filter(Boolean)])].slice(0, 200 - 2 * fast.length);
   writeJson(path.join(CACHE, 'segnali-caldi.json'), hot.map((id) => `LS:${id}`));
+  writeJson(path.join(CACHE, 'segnali-rapidi.json'), fast.map((id) => `LS:${id}`));
   return Math.max(0, hot.length - vs.filter((v) => v.checked && hot.includes(ids.get(v.symbol))).length);
 }
 
@@ -283,7 +290,7 @@ async function round(live, { views: vs, ids, updated, checked, open, c, stamp })
     }
   }
   writeJson(NOTIFIED, notified);
-  const waiting = writeHot(vs, ids, state, watchlist, notified);
+  const waiting = writeHot(vs, ids, state, watchlist, notified, open);
   const last = Math.max(0, ...Object.values(notified).map((e) => e.last));
   await publishBoard(live, vs, `${stamp}|${Object.keys(notified).length}|${last}`, c, waiting, notified);
   if (!open && !arg('--adesso')) return null; // a borsa chiusa niente nuove notifiche: i prezzi sono fermi

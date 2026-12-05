@@ -1,6 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lsIdOf, overlay } from '../lib/sentinella.js';
+import { lsIdOf, overlay, fastList, hotQueue, FAST_MAX } from '../lib/sentinella.js';
+
+test('strumenti con segnale di acquisto: ETF e azioni alternati, senza doppioni, entro il tetto', () => {
+  assert.deepEqual(fastList(['e1', 'e2', 'e3'], ['s1'], 3), ['e1', 's1', 'e2']);
+  assert.deepEqual(fastList(['a', 'a'], ['a', 'b']), ['a', 'b']);
+  assert.deepEqual(fastList([], []), []);
+  const many = (p) => Array.from({ length: 50 }, (_, k) => `${p}${k}`);
+  assert.equal(fastList(many('e'), many('s')).length, FAST_MAX);
+});
+
+test('ordine di rilettura: prima i rapidi oltre 3 minuti e mezzo, poi gli altri oltre 15, dai letti da più tempo', () => {
+  const min = 60e3;
+  const age = { a: 5 * min, b: 2 * min, c: 20 * min, d: 10 * min, e: 30 * min, f: 9e12 };
+  const every = { fastEvery: 3.5 * min, hotEvery: 15 * min };
+  // f mai letto e a del giro prima: subito; b letto 2 minuti fa: aspetta; d non è rapido e ha meno di 15 minuti: aspetta
+  assert.deepEqual(hotQueue(['a', 'b', 'f'], ['a', 'c', 'd', 'e', 'b'], (s) => age[s], every), ['f', 'a', 'e', 'c']);
+  // senza rapidi (borsa chiusa) resta il comportamento di prima
+  assert.deepEqual(hotQueue([], ['a', 'c', 'd', 'e'], (s) => age[s], every), ['e', 'c']);
+  // le letture richieste per giro non superano mai rapidi + altri scaduti: nessun simbolo due volte
+  const q = hotQueue(['a', 'c'], ['c', 'a', 'e'], (s) => age[s], every);
+  assert.equal(new Set(q).size, q.length);
+});
 
 test('identificativo LS dal simbolo, dal simbolo del prezzo o dall’ISIN', () => {
   assert.equal(lsIdOf({ symbol: 'LS:12' }), '12');

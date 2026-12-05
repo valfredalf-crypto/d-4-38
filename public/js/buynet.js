@@ -59,7 +59,7 @@ export function expectedLoss(lnMean, sigma, tax = 0.26, costs = 0) {
  *   median   netto più probabile, dopo imposta e costi (metà dei casi meglio, metà peggio)
  *   expLoss  perdite attese (probabilità di perdere × quanto si perde)
  *   real     netto più probabile tolte le perdite attese (median − expLoss)
- *   p        probabilità di chiudere in guadagno dopo i costi
+ *   p        probabilità di chiudere in guadagno dopo imposta e costi: quota dei casi in cui il netto di questa cella è positivo
  *   p10      netto nel caso sfavorevole: in 1 caso su 10 va peggio di così
  *   low, high  netto con il prezzo una volatilità sotto e una sopra il più probabile (circa 2 casi su 3 stanno in mezzo)
  */
@@ -71,7 +71,7 @@ export function buyNet(dist, base, buy, spread = 0) {
   const median = net(0);
   const expLoss = expectedLoss(a, sigma, tax, costs);
   // `gross` è il rialzo del prezzo dal prezzo di acquisto (dividendi compresi), prima dello spread: lo spread è un costo, non un calo del prezzo
-  return { moved: buy / base - 1, spread: d.spread, gross: Math.exp(a - Math.log(1 - d.spread)) - 1, median, expLoss, real: median - expLoss, p: normCdf((a - Math.log(1 + costs)) / sigma), p10: net(Z_P10), low: net(-1), high: net(1) };
+  return { moved: buy / base - 1, spread: d.spread, gross: Math.exp(a - Math.log(1 - d.spread)) - 1, median, expLoss, real: median - expLoss, p: normCdf((a - Math.log(1 + costs / (1 - Math.min(Math.max(tax, 0), 0.99)))) / sigma), p10: net(Z_P10), low: net(-1), high: net(1) };
 }
 
 /** Spread del giro completo (comprare e rivendere) in frazione del prezzo: mai negativo, al massimo il 50%. */

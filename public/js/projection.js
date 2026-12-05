@@ -255,7 +255,9 @@ export function projectShort(params, capital, years, { vol = null, orderCost = 1
     // `taxPrudent` (solo ETF UCITS): perdite non compensate → imposta sui soli scenari in guadagno (più alta con σ grande).
     const prudent = params.taxPrudent && !params.symTax;
     expTaxRate = prudent ? tax * Math.max(0, m1 * normCdf(d1) - normCdf(d2)) : tax * Math.max(0, mu); // mai imposta negativa
-    pProfit = normCdf((a - Math.log(1 + costs / Math.max(capital, 1e-9))) / sigma); // guadagno dopo i costi degli ordini
+    // probabilità che il netto sia positivo dopo imposta e costi: lo stesso netto di at() qui sotto. L'imposta si paga sul
+    // guadagno lordo, quindi per chiudere in guadagno il lordo deve superare costi ÷ (1 − aliquota), non i soli costi.
+    pProfit = normCdf((a - Math.log(1 + costs / Math.max(capital, 1e-9) / (1 - Math.min(Math.max(tax, 0), 0.99)))) / sigma);
     const at = (z) => {
       const g = capital * (Math.exp(a + z * sigma) - 1);
       return g - (g > 0 ? g * tax : 0) - costs;

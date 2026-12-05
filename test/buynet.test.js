@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buyNet, BUY_RATIO } from '../public/js/buynet.js';
 import { projectShort } from '../public/js/projection.js';
+import { probNetAtLeast } from '../public/js/riskgain.js';
 
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} ≠ ${b}`);
 const CAP = 10000;
@@ -261,4 +262,62 @@ test('guadagno netto reale dal prezzo di acquisto: scenario centrale in perdita,
   assert.equal(buyReal({ median: 0.2, expLoss: 0.1, sigma: 0.3 }, 10, 16), null); // prezzi non confrontabili
   assert.equal(buyReal({ median: 0.2, expLoss: 0.1, sigma: 0.3 }, 0, 10), null);
   assert.equal(buyReal({ median: -1, expLoss: 0.9, sigma: 0.3 }, 10, 10.5), null); // capitale azzerato nello scenario centrale
+});
+
+// ---------- probabilità di guadagno (C4): è la probabilità che il netto mostrato nella stessa cella sia positivo
+// Conteggio diretto, senza formule chiuse: quota degli esiti (pesati con la densità normale) in cui il netto della cella,
+// cioè guadagno lordo − imposta sulla plusvalenza − costi dei due ordini, è sopra zero.
+const shareNetPositive = (lnMean, sigma, tax, costs) => {
+  const dz = 0.0005;
+  let p = 0;
+  for (let z = -8; z <= 8; z += dz) {
+    const g = Math.exp(lnMean + z * sigma) - 1;
+    if (g - (g > 0 ? g * tax : 0) - costs > 0) p += Math.exp((-z * z) / 2) * dz;
+  }
+  return p / Math.sqrt(2 * Math.PI);
+};
+const fcCap = (net, vol, days, cap) => {
+  const h = projectShort({ cagr: net, ter: 0, tax: 0.26, net }, cap, days / 365, { vol, orderCost: 1, positions: 1 });
+  return { h, dist: { lnMean: h.lnMean, sigma: h.sigma, tax: 0.26, costs: h.costs / cap } };
+};
+// [capitale, giorni, volatilità, previsione annua, prezzo di acquisto ÷ prezzo della previsione, spread]
+const P_CASES = [
+  [500, 1, 0.2, 0.12, 1, 0],
+  [200, 7, 0.2, 0.12, 1, 0],
+  [1000, 1, 0.3, 0.12, 1, 0],
+  [1000, 7, 0.1, 0.12, 1, 0],
+  [10000, 1, 0.3, 0.12, 1, 0],
+  [10000, 30, 0.3, 0.12, 1.03, 0],
+  [200, 1, 0.1, 0.05, 0.9885, 0],
+  [500, 7, 0.1, 0.05, 0.9955, 0],
+  [10000, 7, 0.25, 0.4, 1, 0.002],
+  [10000, 365, 0.3, 0.12, 1, 0],
+];
+
+test('probabilità di guadagno: è la quota degli esiti in cui il netto della stessa cella (dopo imposta e costi) è positivo', () => {
+  for (const [cap, days, vol, net, ratio, spread] of P_CASES) {
+    const { dist } = fcCap(net, vol, days, cap);
+    const x = buyNet(dist, 100, 100 * ratio, spread);
+    const lnMean = dist.lnMean - Math.max(0, Math.log(ratio)) + Math.log(1 - spread);
+    const why = `capitale ${cap}, ${days} gg, volatilità ${vol}, rapporto ${ratio}, spread ${spread}`;
+    near(x.p, shareNetPositive(lnMean, dist.sigma, dist.tax, dist.costs), 5e-4);
+    near(x.p, probNetAtLeast({ ...dist, lnMean }, 0), 1e-12); // la stessa soglia degli altri indicatori (riskgain.js)
+    // il più probabile è l'esito mediano: se è in perdita la probabilità di guadagno non può superare il 50%, e viceversa
+    if (x.median < 0) assert.ok(x.p < 0.5, `${why}: netto più probabile ${x.median} in perdita ma P ${x.p}`);
+    if (x.median > 0) assert.ok(x.p > 0.5, `${why}: netto più probabile ${x.median} in guadagno ma P ${x.p}`);
+  }
+});
+
+test('probabilità di guadagno della previsione (projectShort): stesso netto, stessa soglia, uguale a quella della cella a prezzo invariato', () => {
+  for (const [cap, days, vol, net] of P_CASES) {
+    const { h, dist } = fcCap(net, vol, days, cap);
+    const why = `capitale ${cap}, ${days} gg, volatilità ${vol}`;
+    near(h.pProfit, shareNetPositive(h.lnMean, h.sigma, 0.26, h.costs / cap), 5e-4);
+    near(buyNet(dist, 100, 100).p, h.pProfit, 1e-12);
+    if (h.medianNet < 0) assert.ok(h.pProfit < 0.5, `${why}: netto mediano ${h.medianNet} in perdita ma probabilità di guadagno ${h.pProfit}`);
+    if (h.medianNet > 0) assert.ok(h.pProfit > 0.5, `${why}: netto mediano ${h.medianNet} in guadagno ma probabilità di guadagno ${h.pProfit}`);
+  }
+  // capitale 1.000 €, 7 giorni, volatilità 10%: il lordo mediano (+0,21%) copre i costi (0,20%) ma non l'imposta
+  const { h } = fcCap(0.12, 0.1, 7, 1000);
+  assert.ok(h.medianNet < 0 && h.pProfit < 0.5);
 });

@@ -162,6 +162,9 @@ td .ids { color: var(--muted); font-size: 12px; font-family: var(--mono); }
 .empty { padding: 30px; text-align: center; color: var(--muted); }
 .more { display: block; margin: 12px auto; }
 .ratio-bar { display: inline-block; width: 48px; height: 6px; border-radius: 3px; background: var(--line); margin-right: 8px; vertical-align: middle; overflow: hidden; }
+.sort-bar { display: flex; align-items: center; gap: 6px; padding: 4px 8px; flex-wrap: wrap; font-size: .9em; }
+.sort-bar select { flex: 1 1 160px; min-width: 0; font-size: inherit; }
+#sort-dir { white-space: nowrap; }
 .ratio-bar i { display: block; height: 100%; background: var(--accent); }
 
 .foot { padding: 0 20px 30px; color: var(--muted); font-size: 12px; max-width: 980px; }

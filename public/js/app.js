@@ -3504,11 +3504,12 @@ function render() {
     if (l) l.textContent = mg ? 'Max Growth Score' : 'Rendimento netto corretto per il rischio';
     if (sh) sh.textContent = mg ? 'Max Growth' : 'Rend. rischio';
   }
-  $$('#table th').forEach((th) => {
+  $('#table th').forEach((th) => {
     const on = th.dataset.sort === state.view.sort.key;
     th.classList.toggle('sorted', on);
     th.dataset.dir = on ? (state.view.sort.dir > 0 ? '▲' : '▼') : '';
   });
+  { const _ss = $('#sort-sel'); if (_ss && [..._ss.options].some(o => o.value === state.view.sort.key)) _ss.value = state.view.sort.key; const _sd = $('#sort-dir'); if (_sd) _sd.textContent = state.view.sort.dir < 0 ? '▼ Decr.' : '▲ Cresc.'; }
 }
 
 function visibleSymbols() {
@@ -6272,6 +6273,7 @@ function bind() {
       render();
     }
   });
+  { const _ss = $('#sort-sel'); if (_ss && !_ss.dataset.inited) { _ss.dataset.inited = '1'; const _opts = [['rank','# Posizione in classifica'],['name','Nome strumento (A→Z)'],['type','Tipo (azione / ETF / crypto)'],...INDICATORS.map(ind => [ind.key, ind.label.length > 80 ? ind.label.slice(0,80)+'…' : ind.label]),...NP_PERIODS.map(([d,l]) => ['np'+d,'Netto più probabile '+l]),...HIST_COLS.map(([k,,tip]) => [k,tip])]; _ss.innerHTML = _opts.map(([k,l]) => '<option value="'+k+'">'+l+'</option>').join(''); _ss.value = state.view.sort.key; _ss.addEventListener('change', () => { const _k = _ss.value; if (/^np\d+$/.test(_k)) { state.view.np = Number(_k.slice(2)); try { localStorage.setItem('trmc.np', String(state.view.np)); } catch {} } const _s = state.view.sort; _s.key = _k; _s.dir = (_k === 'name' || _k === 'type') ? 1 : -1; state.view.limit = PAGE; render(); }); const _sd = $('#sort-dir'); if (_sd) _sd.addEventListener('click', () => { state.view.sort.dir = -state.view.sort.dir; state.view.limit = PAGE; render(); }); } }
   $('#table tbody').addEventListener('click', (e) => {
     const tr = e.target.closest('tr[data-symbol]');
     if (tr) openDetail(tr.dataset.symbol);

@@ -1733,10 +1733,10 @@ function nr5Cell(r, col) {
   const np = r.npx?.(days);
   if (!np?.real) return `<td class="num pv-col muted" title="Netto più probabile non disponibile a ${period}">–</td>`;
   const amount = state.settings.mc.amount || 10000;
-  const npFrac = np.real / amount;
+  const npFrac = np.real; // già frazione (es. 0,15 = 15%)
   const x = npFrac - nr5Weight(r.inst.type) * es5;
   const euros = Math.round(x * amount);
-  const tip = `NR5 a ${period}: netto più probabile (prezzi TR live + previsioni Yahoo) ${pct(npFrac, true, 1)} (${eur0(np.real)}) − ${fracLabel(nr5Weight(r.inst.type))} × ES5 ${pct(es5, true, 1)} = ${pct(x, true, 1)}. Stima del modello, non una garanzia.`;
+  const tip = `NR5 a ${period}: netto più probabile (prezzi TR live + previsioni Yahoo) ${pct(npFrac, true, 1)} (${eur0(np.realEur ?? np.real * amount)}) − ${fracLabel(nr5Weight(r.inst.type))} × ES5 ${pct(es5, true, 1)} = ${pct(x, true, 1)}. Stima del modello, non una garanzia.`;
   return `<td class="num pv-col ${cls(x)}" title="${tip}"><b class="big">${euros > 0 ? '+' : ''}${euros.toLocaleString('it-IT')} €</b><span class="eur">${pct(x, true, 1)}</span></td>`;
 }
 function nr5Heads() {
@@ -2792,9 +2792,9 @@ function rowValuesCalc(i) {
       return egain - vol * vol * 5 - conc; // equivalente certo: rendimento atteso − rischio (volatilità) − concentrazione
     })(),
     // Netto Reale (NR5): netto più probabile (live da TR + previsioni Yahoo) − weight × ES5 (perdita media nel 5% peggiore)
-    overall: (() => { if (!sim?.es5) return null; const amount = state.settings.mc.amount || 10000; const np = npx ? npx(1825) : null; return np?.real != null ? np.real / amount - nr5Weight(i.type) * sim.es5 : null; })(),
-    nr5_1y: (() => { const x = sim?.mid?.[1]; if (!x?.es5) return null; const amount = state.settings.mc.amount || 10000; const np = npx ? npx(365) : null; return np?.real != null ? np.real / amount - nr5Weight(i.type) * x.es5 : null; })(),
-    nr5_3y: (() => { const x = sim?.mid?.[3]; if (!x?.es5) return null; const amount = state.settings.mc.amount || 10000; const np = npx ? npx(1095) : null; return np?.real != null ? np.real / amount - nr5Weight(i.type) * x.es5 : null; })(),
+    overall: (() => { if (!sim?.es5) return null; const np = npx ? npx(1825) : null; return np?.real != null ? np.real - nr5Weight(i.type) * sim.es5 : null; })(),
+    nr5_1y: (() => { const x = sim?.mid?.[1]; if (!x?.es5) return null; const np = npx ? npx(365) : null; return np?.real != null ? np.real - nr5Weight(i.type) * x.es5 : null; })(),
+    nr5_3y: (() => { const x = sim?.mid?.[3]; if (!x?.es5) return null; const np = npx ? npx(1095) : null; return np?.real != null ? np.real - nr5Weight(i.type) * x.es5 : null; })(),
     es5: sim?.es5 ?? null,
     sharpe: sim?.sharpe ?? null,
     sortino: sim?.sortino ?? null,

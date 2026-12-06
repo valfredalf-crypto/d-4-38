@@ -1,0 +1,26 @@
+// Notifica push al telefono tramite l'app «TR Segnali» (chiavi e iscrizioni del clone tr-montecarlo-live).
+// Uso: node tr-push.mjs "<titolo>" "<testo>" [etichetta] [ttl secondi]
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+
+const LIVE = process.env.TR_LIVE || 'C:\\Users\\utente\\tr-montecarlo-live';
+const SITE = 'https://valfredalf-crypto.github.io/d-4-38';
+const { sendPush } = await import(pathToFileURL(path.join(LIVE, 'lib', 'webpush.js')).href);
+const read = (f) => JSON.parse(fs.readFileSync(path.join(LIVE, 'data', 'cache', f), 'utf8'));
+const [title, body, tag = 'tr-screener', ttlArg] = process.argv.slice(2);
+if (!title) { console.error('titolo mancante'); process.exit(2); }
+const keys = read('push-vapid.json');
+const subs = read('push-iscritti.json');
+const ttl = Number(ttlArg) || 4 * 3600;
+const topic = createHash('sha256').update(tag).digest('base64url').slice(0, 24);
+let sent = 0, failed = 0;
+for (const s of subs) {
+  try {
+    const r = await sendPush(s, { kind: 'test', tag, title, body, at: Date.now(), url: `${SITE}/segnali/` }, keys, { subject: `${SITE}/`, ttl, topic });
+    if (r.ok) sent++; else { failed++; console.error(`rifiutata HTTP ${r.status}`); }
+  } catch (e) { failed++; console.error(String(e.message).split('\n')[0]); }
+}
+console.log(`spedite ${sent}, non riuscite ${failed}, telefoni ${subs.length}`);
+process.exitCode = sent ? 0 : 1;

@@ -1,7 +1,7 @@
 (function () {
   'use strict';
-  if (window.__trSortV46) return;
-  window.__trSortV46 = true;
+  if (window.__trSortV47) return;
+  window.__trSortV47 = true;
 
   const MONTHS = { gen: 0, feb: 1, mar: 2, apr: 3, mag: 4, giu: 5, lug: 6, ago: 7, set: 8, ott: 9, nov: 10, dic: 11 };
   const LABELS = {
@@ -883,6 +883,33 @@
     if (baseRows(ast).length < total(ast)) loadAll(ast);
   }, true);
 
+  // Stato nel titolo della finestra: lo legge il watchdog sul PC (avvisi sul telefono con TR Segnali)
+  const TSEP = ' \u00b7 ';
+  function statusTitle() {
+    const now = Date.now();
+    let st;
+    if (/^\/login/.test(location.pathname)) st = 'accesso richiesto';
+    else {
+      const isins = new Set();
+      astCache.forEach((a) => { for (const r of baseRows(a)) isins.add(String(r.isin || r.id)); });
+      if (!isins.size) st = 'collegato';
+      else {
+        let fresh = 0, last = 0;
+        for (const i of isins) {
+          const e = perf[i];
+          if (!e || e.f || !('nh' in e)) continue;
+          last = Math.max(last, e.t);
+          if (now - e.t <= ttlFor(i, now) + 300e3) fresh++;
+        }
+        const hm = last ? new Date(last).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }) : '--:--';
+        st = 'aggiornato ' + hm + TSEP + fresh + '/' + isins.size;
+      }
+    }
+    const t = (document.title.split(TSEP)[0] || 'Trade Republic') + TSEP + st;
+    if (document.title !== t) document.title = t;
+  }
+  window.__trsortStatus = () => document.title;
+
   setInterval(() => {
     addStyle();
     collectLive();
@@ -894,6 +921,7 @@
       astCache.forEach((a) => { for (const r of baseRows(a)) rowByIsin.set(String(r.isin || r.id), r); });
       updateButton();
       perfRun();
+      try { statusTitle(); } catch (e) { /* riprova al giro dopo */ }
     }
     if (Date.now() - lastLiveSort > 60000) {
       lastLiveSort = Date.now();

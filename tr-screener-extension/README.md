@@ -1,4 +1,4 @@
-# Trade Republic Screener Sort (estensione Chrome) v4.6
+# Trade Republic Screener Sort (estensione Chrome) v4.7
 
 Vale in tutti gli Screener di app.traderepublic.com (ETF, azioni, crypto, bond) e nella PWA desktop:
 - clic su qualsiasi intestazione = ordinamento crescente/decrescente (Performance = variazione di oggi)
@@ -16,7 +16,13 @@ Aggiornamento automatico
 - se la connessione dati dell'app cade, l'estensione apre una propria connessione ai prezzi pubblici di Trade Republic (v4.6)
 - cache condivisa tra finestre (app desktop e scheda Chrome)
 
-Autorun (autorun/tr-watchdog.ps1): attivita pianificata "TR Screener - Autorun app" al login di Windows;
-apre l'app Trade Republic e la riapre se resta chiusa (controllo ogni 90 secondi).
+Autorun (autorun/tr-watchdog.ps1, installato in Documenti\TR-Screener-Autorun): attivita pianificata "TR Screener - Autorun app" al login di Windows.
+- apre l'app Trade Republic e la riapre se resta chiusa (controllo ogni 90 secondi)
+- lun-ven alle 7:25 la porta in primo piano e la ricarica (se la sessione e scaduta compare l'accesso, con numero e PIN salvati in Chrome)
+- l'estensione scrive lo stato nel titolo della finestra ("accesso richiesto" / "aggiornato HH:MM · n/tot");
+  il watchdog lo legge e manda notifiche al telefono con l'app TR Segnali (autorun/tr-push.mjs): serve l'accesso (lun-ven 7-23, ogni 2 ore),
+  TR Screener attivo (dopo l'accesso o all'apertura della borsa, una volta al giorno), indicatori fermi (oltre 45 minuti a borsa aperta).
+- l'accesso lo conferma sempre l'utente dal telefono: nessuno script invia numero o PIN.
 
 Installazione: cartella "TR Screener App" su Google Drive -> "Installa TR Screener.bat".
+

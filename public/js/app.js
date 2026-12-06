@@ -2138,13 +2138,15 @@ function lvData() {
     const f90 = npCached(i, 90)?.rate;
     const f180 = npCached(i, 180)?.rate;
     const f365 = npCached(i, 365)?.rate;
-    if (!(f90 > 0 && f180 > 0 && f365 > 0)) continue;
+    const fs = [f90, f180, f365].filter(Number.isFinite);
+    if (!fs.length || fs.some((f) => f <= 0)) continue;
 
     // Criterio 2: tutti e 3 i segnali di crescita attiva (changePct + trendScore + forward.growth)
     const change = q.changePct ?? 0;
     const trend = trendScore(q.perf) ?? 0;
-    const fwGrowth = r.forward?.growth ?? 0;
-    if (!(change > 0 && trend > 0 && fwGrowth > 0)) continue;
+    const fwGrowth = growthOf(r);
+    const growthOk = fwGrowth == null ? i.type === 'etf' : fwGrowth > 0;
+    if (!(change > 0 && trend > 0 && growthOk)) continue;
 
     const sim = r.sim;
     map.set(i.symbol, {

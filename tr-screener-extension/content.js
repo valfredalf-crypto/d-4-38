@@ -1,7 +1,7 @@
 (function () {
   'use strict';
-  if (window.__trSortV3) return;
-  window.__trSortV3 = true;
+  if (window.__trSortV4) return;
+  window.__trSortV4 = true;
 
   const MONTHS = { gen: 0, feb: 1, mar: 2, apr: 3, mag: 4, giu: 5, lug: 6, ago: 7, set: 8, ott: 9, nov: 10, dic: 11 };
   const LABELS = {
@@ -16,6 +16,238 @@
   const PCT = new Set(['ter', 'yield', 'dividendYield']);
   // La colonna Performance (grafico di oggi) si ordina sulla variazione di oggi.
   const SORT_AS = { sparkline: 'change' };
+
+  /* ---------- colonne performance 1 settimana / 1 mese / 3 mesi (dati Trade Republic) ---------- */
+  const PERF_COLS = [
+    { id: 'perf1w', key: 'w', label: 'Perf. 1 settimana (%)' },
+    { id: 'perf1m', key: 'm', label: 'Perf. 1 mese (%)' },
+    { id: 'perf3m', key: 'm3', label: 'Perf. 3 mesi (%)' }
+  ];
+  const PERF_BY_ID = Object.fromEntries(PERF_COLS.map((p) => [p.id, p]));
+  const PERF_IDS = new Set(PERF_COLS.map((p) => p.id));
+  PERF_COLS.forEach((p) => { LABELS[p.id] = p.label; });
+  const PERF_TTL = 6 * 3600e3;
+  let perf = {};
+  try { perf = JSON.parse(localStorage.getItem('trsort.perf') || '{}') || {}; } catch (e) { perf = {}; }
+  for (const k of Object.keys(perf)) { const e = perf[k]; if (!e || (e.w == null && e.m == null && e.m3 == null && e.d == null)) delete perf[k]; }
+  let ws = null, nid = 900000, perfBusy = false, perfDirty = false, lastPerfApply = 0, perfSaved = 0;
+  const pend = new Map();
+  const dtCache = new WeakMap();
+
+  function attachWs(s) {
+    ws = s;
+    s.addEventListener('message', (ev) => {
+      if (typeof ev.data !== 'string') return;
+      const m = ev.data.match(/^(\d+) ([ADCE])(?: ([\s\S]*))?$/);
+      if (!m) return;
+      const id = Number(m[1]);
+      const p = pend.get(id);
+      if (!p) return;
+      pend.delete(id);
+      try { s.send('unsub ' + id); } catch (e) { /* socket chiuso */ }
+      let v = null;
+      if (m[2] === 'A') { try { v = JSON.parse(m[3]); } catch (e) { v = null; } }
+      p(v);
+    });
+  }
+  (function hookWs() {
+    const os = WebSocket.prototype.send;
+    WebSocket.prototype.send = function () {
+      if (this !== ws && String(this.url || '').indexOf('traderepublic') >= 0) attachWs(this);
+      return os.apply(this, arguments);
+    };
+  })();
+
+  function q(o, ms) {
+    return new Promise((res) => {
+      const s = ws;
+      if (!s || s.readyState !== 1) return res(null);
+      const id = nid++;
+      pend.set(id, res);
+      try { s.send('sub ' + id + ' ' + JSON.stringify(o)); } catch (e) { pend.delete(id); return res(null); }
+      setTimeout(() => {
+        if (!pend.has(id)) return;
+        pend.delete(id);
+        try { s.send('unsub ' + id); } catch (e) { /* socket chiuso */ }
+        res(null);
+      }, ms || 6000);
+    });
+  }
+
+  async function fetchPerf(isin) {
+    const both = (ex) => Promise.all([q({ type: 'performance', id: isin + '.' + ex }), q({ type: 'ticker', id: isin + '.' + ex })]);
+    let [pf, tk] = await both('TIB');
+    if (!pf || !tk) {
+      const he = await q({ type: 'homeInstrumentExchange', id: isin }, 5000);
+      const ex = he && he.exchangeId;
+      if (ex && ex !== 'TIB') [pf, tk] = await both(ex);
+    }
+    const last = tk && tk.last ? parseFloat(tk.last.price) : NaN;
+    const r = (ref) => {
+      const b = parseFloat(ref);
+      return last > 0 && b > 0 ? Math.round((last / b - 1) * 10000) / 100 : null;
+    };
+    if (!pf && !tk) {
+      // nessuna risposta: si riprova fra 90 secondi
+      perf[isin] = { t: Date.now() - PERF_TTL + 90e3, f: 1, w: null, m: null, m3: null, d: null };
+      perfDirty = true;
+      return;
+    }
+    perf[isin] = {
+      t: Date.now(),
+      w: pf ? r(pf.price_5d) : null,
+      m: pf ? r(pf.price_1m) : null,
+      m3: pf ? r(pf.price_3m) : null,
+      d: tk && tk.pre ? r(tk.pre.price) : null
+    };
+    perfDirty = true;
+  }
+
+  function savePerf() {
+    perfSaved = Date.now();
+    try { localStorage.setItem('trsort.perf', JSON.stringify(perf)); } catch (e) { /* spazio pieno */ }
+  }
+
+  async function perfRun() {
+    if (perfBusy || !ws || ws.readyState !== 1) return;
+    const now = Date.now();
+    const want = [], seen = new Set();
+    for (const ast of astCache) {
+      const st = state.get(ast);
+      const list = st && st.view && ast.props.rows === st.view ? st.view : baseRows(ast);
+      for (const r of list) {
+        const i = String(r.isin || r.id || '');
+        if (!i || seen.has(i)) continue;
+        seen.add(i);
+        const e = perf[i];
+        if (!e || now - e.t > PERF_TTL) want.push(i);
+      }
+    }
+    if (!want.length) return;
+    perfBusy = true;
+    let k = 0, done = 0;
+    const worker = async () => {
+      while (k < want.length) {
+        const i = want[k++];
+        try { await fetchPerf(i); } catch (e) { /* salta lo strumento */ }
+        done++;
+        if (done % 25 === 0) badge('Trade Republic: performance ' + done + '/' + want.length + '…', 'perf');
+        if (Date.now() - perfSaved > 15000) savePerf();
+      }
+    };
+    badge('Trade Republic: performance 0/' + want.length + '…', 'perf');
+    await Promise.all(Array.from({ length: 12 }, worker));
+    badge('', 'perf');
+    savePerf();
+    perfBusy = false;
+  }
+
+  function perfVal(row, key) {
+    const e = perf[String(row.isin || row.id)];
+    return e && e[key] !== undefined ? e[key] : null;
+  }
+
+  function findDT(ast) {
+    const c = dtCache.get(ast);
+    if (c && !c.isUnmounted) return c;
+    let hit = null;
+    const seen = new WeakSet();
+    const inst = (i, d) => {
+      if (hit || !i || seen.has(i) || d > 14) return;
+      seen.add(i);
+      const p = i.props;
+      if (p && 'tableMode' in p && Array.isArray(p.columns) && p.columns.some((x) => x.id === 'isin' || x.id === 'name') && p.columns.length >= ast.props.columns.length - 3) { hit = i; return; }
+      visit(i.subTree, d + 1);
+    };
+    const visit = (n, d) => {
+      if (hit || !n || typeof n !== 'object') return;
+      if (n.component) { inst(n.component, d); return; }
+      if (Array.isArray(n.children)) n.children.forEach((x) => visit(x, d));
+      if (Array.isArray(n.dynamicChildren)) n.dynamicChildren.forEach((x) => visit(x, d));
+    };
+    visit(ast.subTree, 0);
+    if (hit) dtCache.set(ast, hit);
+    return hit;
+  }
+
+  // Aggancia una prop di un componente Vue: ogni valore che arriva dall'app passa da fix().
+  function patchProp(inst, key, fix) {
+    const raw = inst.props && inst.props.__v_raw;
+    if (!raw || !(key in raw)) return false;
+    const d = Object.getOwnPropertyDescriptor(raw, key);
+    if (!d || d.get) return false;
+    let stored = d.value, src = {}, out;
+    Object.defineProperty(raw, key, {
+      configurable: true,
+      enumerable: true,
+      get() { if (stored !== src) { src = stored; out = fix(stored); } return out; },
+      set(v) { stored = v; }
+    });
+    // forza un nuovo rendering con il valore corretto
+    const cur = stored;
+    inst.props[key] = Array.isArray(cur) ? cur.slice() : (cur && typeof cur === 'object' ? Object.assign({}, cur) : cur);
+    return true;
+  }
+
+  function fixColumns(cols) {
+    if (!Array.isArray(cols) || !cols.length || PERF_COLS.every((p) => cols.some((c) => c.id === p.id))) return cols;
+    const base = cols.find((c) => c.id === 'change') || cols.find((c) => c.id === 'ter') || cols[cols.length - 1];
+    const add = PERF_COLS.filter((p) => !cols.some((c) => c.id === p.id))
+      .map((p) => Object.assign({}, base, { id: p.id, accessorKey: p.id, header: p.label, size: 80, enableSorting: false }));
+    const n = cols.slice();
+    n.splice(n.indexOf(base) + 1, 0, ...add);
+    return n;
+  }
+
+  function fixVisibility(vis) {
+    if (!vis || typeof vis !== 'object' || PERF_COLS.every((p) => vis[p.id] === true)) return vis;
+    const nv = Object.assign({}, vis);
+    PERF_COLS.forEach((p) => { nv[p.id] = true; });
+    return nv;
+  }
+
+  function fixOrder(ord) {
+    if (!Array.isArray(ord) || !ord.length || PERF_COLS.every((p) => ord.includes(p.id))) return ord;
+    const o = ord.filter((x) => !PERF_IDS.has(x));
+    let at = o.indexOf('change');
+    if (at < 0) at = o.indexOf('price');
+    o.splice(at < 0 ? o.length : at + 1, 0, ...PERF_COLS.map((p) => p.id));
+    return o;
+  }
+
+  const patched = new WeakSet();
+  function ensureColumns(ast) {
+    if (!patched.has(ast) && patchProp(ast, 'columns', fixColumns)) patched.add(ast);
+    const dt = findDT(ast);
+    if (!dt || patched.has(dt)) return;
+    patchProp(dt, 'columnVisibility', fixVisibility);
+    patchProp(dt, 'columnOrder', fixOrder);
+    patched.add(dt);
+  }
+
+  function paintPerf() {
+    document.querySelectorAll('[role="gridcell"][data-column-id^="perf"]').forEach((c) => {
+      const pc = PERF_BY_ID[c.getAttribute('data-column-id')];
+      if (!pc) return;
+      const r = c.closest('[data-row-id]');
+      if (!r) return;
+      const e = perf[r.getAttribute('data-row-id')];
+      const v = e ? e[pc.key] : null;
+      const txt = v === null || v === undefined ? (e && !e.f ? '-' : '…') : (v > 0 ? '+' : '') + v.toFixed(2).replace('.', ',') + '%';
+      let s = c.querySelector('.trsort-pv');
+      if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
+      if (s.textContent !== txt) {
+        s.textContent = txt;
+        s.style.color = v === null || v === undefined ? '' : (v >= 0 ? '#2ecc71' : '#ff5a5f');
+      }
+    });
+  }
+  let paintQueued = false;
+  new MutationObserver(() => {
+    if (paintQueued) return;
+    paintQueued = true;
+    requestAnimationFrame(() => { paintQueued = false; paintPerf(); });
+  }).observe(document.documentElement, { childList: true, subtree: true });
 
   const state = new Map();
   const live = new Map();
@@ -57,15 +289,19 @@
       #trsort-panel .trf-enum { max-height: 120px; overflow: auto; border: 1px solid #333; border-radius: 4px; padding: 4px 6px; }
       #trsort-panel .trf-enum label { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
       #trsort-panel .trf-on .trf-label { color: #2196F3; }
+      .trsort-pv { display: block; width: 100%; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
     `;
     (document.head || document.documentElement).appendChild(s);
   }
 
-  function badge(text) {
+  const badges = {};
+  function badge(text, k) {
+    badges[k || 'load'] = text;
+    const all = Object.values(badges).filter(Boolean).join('  ·  ');
     let b = document.getElementById('trsort-badge');
     if (!b) { b = document.createElement('div'); b.id = 'trsort-badge'; document.body.appendChild(b); }
-    b.textContent = text;
-    b.style.display = text ? 'block' : 'none';
+    b.textContent = all;
+    b.style.display = all ? 'block' : 'none';
   }
 
   function findASTs() {
@@ -136,8 +372,10 @@
   }
 
   function val(row, colId, key) {
+    if (PERF_BY_ID[colId]) return perfVal(row, PERF_BY_ID[colId].key);
     let v = row[key];
     if (v === undefined) { const o = live.get(String(row.id)); v = o ? o[colId] : undefined; }
+    if ((v === undefined || v === null) && colId === 'change') v = perfVal(row, 'd');
     if (v === undefined || v === null || v === '') return null;
     if (colId === 'inceptionDate' && typeof v === 'string') {
       const m = v.toLowerCase().match(/([a-z]{3})[a-z]*\.?\s+(\d{4})/);
@@ -239,7 +477,7 @@
     st.liveDone = true;
     for (const c of ast.props.columns) {
       const k = c.accessorKey || c.id;
-      if (c.id !== 'sparkline' && !rows.some((r) => r[k] !== undefined)) liveIds.add(c.id);
+      if (c.id !== 'sparkline' && !PERF_IDS.has(c.id) && !rows.some((r) => r[k] !== undefined)) liveIds.add(c.id);
     }
   }
 
@@ -496,7 +734,18 @@
       lastScan = Date.now();
       astCache = findASTs();
       astCache.forEach(getState);
+      astCache.forEach((a) => { try { ensureColumns(a); } catch (e) { /* riprova al giro dopo */ } });
       updateButton();
+      perfRun();
+    }
+    if (perfDirty && Date.now() - lastPerfApply > 3000) {
+      perfDirty = false;
+      lastPerfApply = Date.now();
+      for (const [ast, st] of state) {
+        const k = st.key;
+        if ((k && (PERF_IDS.has(k) || k === 'change' || k === 'sparkline')) || activeFilters(st).some(([id]) => PERF_IDS.has(id) || id === 'change')) applyView(ast, true);
+      }
+      paintPerf();
     }
     for (const [ast, st] of state) {
       if (ast.isUnmounted) { state.delete(ast); continue; }

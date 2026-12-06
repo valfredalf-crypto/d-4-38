@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Trade Republic Screener Sort",
-  "version": "3.0",
-  "description": "Ordinamento e filtri per tutte le colonne dello Screener di Trade Republic",
+  "version": "4.0",
+  "description": "Ordinamento, filtri e performance 1S/1M/3M nello Screener di Trade Republic",
   "content_scripts": [
     {
       "matches": ["https://app.traderepublic.com/*"],

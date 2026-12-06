@@ -7,10 +7,10 @@ export const NP_FILTER_LEVELS = [0, 1000, 2000, 3000];
 export const npFilterKey = (days) => 'npEur' + days;
 export const SIM_KEY = 'simMed';
 // Stessi scenari letti a 1 e 3 anni: [giorni, anni, nome]
-export const SIM_MID = [[365, 1, '1 anno'], [1095, 3, '3 anni']];
+export const SIM_MID = [[365, 1, '1 anno'], [730, 2, '2 anni'], [1095, 3, '3 anni']];
 export const simMidKey = (days) => SIM_KEY + days;
 // Mediano degli scenari tolte le perdite attese (media delle perdite su tutti gli scenari), a 1, 3 e 5 anni
-export const SIM_ADJ = [[365, '1 anno'], [1095, '3 anni'], [1825, '5 anni']];
+export const SIM_ADJ = [[365, '1 anno'], [730, '2 anni'], [1095, '3 anni'], [1825, '5 anni']];
 export const simAdjKey = (days) => 'simAdj' + days;
 export const SIM_ADJ_KEYS = SIM_ADJ.map(([d]) => simAdjKey(d));
 export const SIM_P_KEY = 'simP';

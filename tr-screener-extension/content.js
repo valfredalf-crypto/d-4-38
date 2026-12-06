@@ -1,7 +1,7 @@
 (function () {
   'use strict';
-  if (window.__trSortV48) return;
-  window.__trSortV48 = true;
+  if (window.__trSortV49) return;
+  window.__trSortV49 = true;
 
   const MONTHS = { gen: 0, feb: 1, mar: 2, apr: 3, mag: 4, giu: 5, lug: 6, ago: 7, set: 8, ott: 9, nov: 10, dic: 11 };
   const LABELS = {
@@ -128,9 +128,12 @@
   //  - CAPM se c'e il beta (risk free 2,5% + beta x premio 4,5%)
   //  - storico composto 5/3/1 anni (pesi 0,5/0,3/0,2) con peso prudente 25% (shrinkage)
   //  - penalita di volatilita (sigma^2/2) da ATR 14 giorni o dall'escursione 52 settimane
-  //  - breve periodo: momentum 12-1 mesi, vicinanza al massimo 52 settimane, inversione a 1 settimana
-  //  - costi: TER annuo, spread reale denaro/lettera (o 0,2%), commissione 1 EUR (~0,1% su 1.000 EUR),
-  //    tasse sui dividendi distribuiti, tassa sul guadagno finale 26% (12,5% titoli di Stato)
+  //  - breve periodo (fino a 1 anno): momentum 12-1 mesi, vicinanza al massimo 52 settimane, inversione a 1 settimana
+  //  - costi annui: TER, imposta di bollo 0,2% sul valore (Trade Republic Italia), tassa sui dividendi
+  //    (azioni: 26% Italia, estere ~37% = ritenuta 15% + 26% sul netto; ETF a distribuzione 26%)
+  //  - costi una tantum: spread reale denaro/lettera (o 0,2%), commissioni 1 EUR acquisto + 1 EUR vendita (~0,2% su 1.000 EUR)
+  //  - tassa sul guadagno finale: 26%, titoli di Stato 12,5%, cripto 33% (dal 2026)
+  //  Orizzonti: 3 mesi, 6 mesi, 1 anno, 3 anni, 5 anni. Stima statistica, non una previsione certa.
   const LEV_RE = /(\d(?:[.,]\d)?x\b|\blev\b|leverag|\bshort\b|\bdaily\b|inverse|\bultra\b|\bbear\b|\bbull\b)/i;
   const GOV_RE = /(gov|treasur|bund|\bbtp|sovereign|staatsanl|t-bill|gilt|oat\b)/i;
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -171,17 +174,21 @@
     mu += hist === null ? 0.25 * anchor : 0.25 * hist;
     // volatilita (annua) da ATR o escursione 52 settimane
     let sig = null;
-    if (atr > 0) sig = (atr / 100) / 1.25 * Math.sqrt(252);
+    if (atr > 0) sig = (atr > 1 ? atr / 100 : atr) / 1.25 * Math.sqrt(252);
     else if (e.rng > 1) sig = Math.log(e.rng) / 2.5;
     if (sig !== null) mu -= clamp(sig * sig / 2, 0, 0.08) * (hist === null ? 1 : 0.75);
     // costi annui
     mu -= ter;
-    if (/distribut/i.test(String(F(row, 'distribution') || ''))) mu -= dy * 0.26;
+    mu -= 0.002; // imposta di bollo annua
+    const isEtf = row.ter !== undefined || row.etfType !== undefined || row.distribution !== undefined;
+    if (isEtf) { if (/distribut/i.test(String(F(row, 'distribution') || ''))) mu -= dy * 0.26; }
+    else if (!isCrypto && dy > 0) mu -= dy * (/^IT/.test(String(row.isin || '')) ? 0.26 : 0.371);
     let gross = Math.pow(1 + clamp(mu, -0.5, 0.6), h) - 1;
     // segnali di breve periodo
     if (e.y != null && e.m != null) {
       const mom = clamp((1 + e.y / 100) / (1 + e.m / 100) - 1, -0.6, 0.6);
       if (h <= 0.25) gross += clamp(0.1 * mom, -0.03, 0.03);
+      else if (h <= 0.5) gross += clamp(0.075 * mom, -0.03, 0.03);
       else if (h <= 1) gross += clamp(0.05 * mom, -0.03, 0.03);
     }
     if (h <= 0.25) {
@@ -190,14 +197,16 @@
     }
     // costi di ingresso/uscita e tasse
     const spread = e.sp > 0 && e.sp < 0.05 ? e.sp : 0.002;
-    let net = gross - spread - 0.001;
-    if (net > 0) net *= 1 - (isBond && GOV_RE.test(label) ? 0.125 : 0.26);
+    let net = gross - spread - 0.002;
+    if (net > 0) net *= 1 - (isCrypto ? 0.33 : isBond && GOV_RE.test(label) ? 0.125 : 0.26);
     return Math.round(net * 10000) / 100;
   }
   const PERF_COLS = [
     { id: 'exp3m', calc: (r) => expected(r, 0.25), label: 'Netto atteso 3 mesi (%)' },
+    { id: 'exp6m', calc: (r) => expected(r, 0.5), label: 'Netto atteso 6 mesi (%)' },
     { id: 'exp1y', calc: (r) => expected(r, 1), label: 'Netto atteso 1 anno (%)' },
     { id: 'exp3y', calc: (r) => expected(r, 3), label: 'Netto atteso 3 anni (%)' },
+    { id: 'exp5y', calc: (r) => expected(r, 5), label: 'Netto atteso 5 anni (%)' },
     { id: 'perf1w', key: 'w', label: 'Perf. 1 settimana (%)' },
     { id: 'perf1m', key: 'm', label: 'Perf. 1 mese (%)' },
     { id: 'perf3m', key: 'm3', label: 'Perf. 3 mesi (%)' },

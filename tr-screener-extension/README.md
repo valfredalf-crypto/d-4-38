@@ -1,12 +1,14 @@
-# Trade Republic Screener Sort (estensione Chrome) v4.8
+# Trade Republic Screener Sort (estensione Chrome) v4.9
 
 Vale in tutti gli Screener di app.traderepublic.com (ETF, azioni, crypto, bond) e nella PWA desktop:
 - clic su qualsiasi intestazione = ordinamento crescente/decrescente (Performance = variazione di oggi)
 - pulsante "Filtri colonne": un filtro per ogni colonna, salvato per screener
 - colonne Perf. 1 settimana / 1 mese / 3 mesi / 1 anno / 3 anni / 5 anni (prezzi Trade Republic)
-- colonne Netto atteso 3 mesi / 1 anno / 3 anni: valutazione (1/P/E, dividendo, P/B), CAPM (beta),
-  storico 5/3/1 anni con shrinkage, penalita di volatilita (ATR o escursione 52 settimane), momentum 12-1,
-  vicinanza al massimo 52 settimane, inversione a 1 settimana; al netto di TER, spread, commissione e tasse (26% / 12,5%).
+- colonne Netto atteso 3 mesi / 6 mesi / 1 anno / 3 anni / 5 anni (tutti gli screener, ETF compresi): valutazione (1/P/E, dividendo, P/B), CAPM (beta),
+  storico 5/3/1 anni con shrinkage, penalita di volatilita (ATR % o escursione 52 settimane), momentum 12-1,
+  vicinanza al massimo 52 settimane, inversione a 1 settimana; al netto di TER, imposta di bollo 0,2% annua,
+  tasse sui dividendi (azioni italiane 26%, estere ~37% con ritenuta alla fonte, ETF a distribuzione 26%),
+  spread denaro/lettera, commissioni 1 EUR acquisto + 1 EUR vendita e tassa sul guadagno (26%, titoli di Stato 12,5%, cripto 33%) (v4.9).
   Stima statistica, non una previsione certa.
 
 Aggiornamento automatico

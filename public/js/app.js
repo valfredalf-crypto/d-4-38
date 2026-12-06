@@ -1580,6 +1580,17 @@ const CG_COLS = [['cg365', 1, '1 anno', '1a'], ['cg730', 2, '2 anni', '2a'], ['c
 const CG_STATIC = CG_COLS.filter((c) => c[1] !== 5); // nella classifica classica il 5 anni c'è già
 function cgOf(i, r, y) {
   if (!r || r.error) return null;
+  // In live mode: prezzi TR live + previsioni Yahoo Finance (npBuy), come per NR5 e GF
+  const lv = liveMode() ? lvData().get(i.symbol) : null;
+  if (lv) {
+    const days = Math.round(y * 365.25);
+    const np = npBuy(npCached(i, days), lv);
+    if (!np?.real) return null;
+    const m = r.sim?.histMdd;
+    const value = mddAdjusted(np.real, m);
+    if (value == null) return null;
+    return { net: np.real, mdd: m != null && Number.isFinite(m) ? Math.min(1, Math.max(0, m)) : null, value };
+  }
   const pp = poPP(i, r, scenarioCagr(r));
   if (!pp) return null;
   const net = project(pp, state.settings.mc.amount || 10000, y).netPct;

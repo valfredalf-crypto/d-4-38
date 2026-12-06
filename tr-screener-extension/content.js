@@ -1,7 +1,7 @@
 (function () {
   'use strict';
-  if (window.__trSortV43) return;
-  window.__trSortV43 = true;
+  if (window.__trSortV46) return;
+  window.__trSortV46 = true;
 
   const MONTHS = { gen: 0, feb: 1, mar: 2, apr: 3, mag: 4, giu: 5, lug: 6, ago: 7, set: 8, ott: 9, nov: 10, dic: 11 };
   const LABELS = {
@@ -105,16 +105,36 @@
   const PERF_IDS = new Set(PERF_COLS.map((p) => p.id));
   PERF_COLS.forEach((p) => { LABELS[p.id] = p.label; });
   const PERF_TTL = 6 * 3600e3;
+  const LIVE_TTL = 20 * 60e3;
+  function marketOpen(now) {
+    try {
+      const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
+        .formatToParts(new Date(now)).map((x) => [x.type, x.value]));
+      if (p.weekday === 'Sat' || p.weekday === 'Sun') return false;
+      const mins = Number(p.hour) * 60 + Number(p.minute);
+      return mins >= 7 * 60 + 30 && mins < 23 * 60;
+    } catch (e) { return true; }
+  }
+  window.__trsortMarketOpen = marketOpen;
+  function ttlFor(isin, now) { return /^XF000/.test(isin) || marketOpen(now) ? LIVE_TTL : PERF_TTL; }
   let perf = {};
   try { perf = JSON.parse(localStorage.getItem('trsort.perf') || '{}') || {}; } catch (e) { perf = {}; }
-  for (const k of Object.keys(perf)) { const e = perf[k]; if (!e || (e.w == null && e.m == null && e.m3 == null && e.d == null)) delete perf[k]; }
-  let ws = null, nid = 900000, perfBusy = false, perfDirty = false, lastPerfApply = 0, perfSaved = 0;
+  for (const k of Object.keys(perf)) { const e = perf[k]; if (!e || (e.w == null && e.m == null && e.m3 == null && e.d == null) || Date.now() - e.t > 3 * 86400e3) delete perf[k]; }
+  let lastLiveSort = Date.now(), ws = null, nid = 900000, perfBusy = false, perfDirty = false, lastPerfApply = 0, perfSaved = 0;
   const pend = new Map();
   const rowByIsin = new Map();
   const dtCache = new WeakMap();
 
+  const attached = new WeakSet();
+  let ownWs = null;
   function attachWs(s) {
     ws = s;
+    if (s !== ownWs && ownWs) { try { ownWs.close(); } catch (e) { /* gia chiuso */ } ownWs = null; }
+    if (attached.has(s)) return;
+    attached.add(s);
+    attachListener(s);
+  }
+  function attachListener(s) {
     s.addEventListener('message', (ev) => {
       if (typeof ev.data !== 'string') return;
       const m = ev.data.match(/^(\d+) ([ADCE])(?: ([\s\S]*))?$/);
@@ -132,10 +152,24 @@
   (function hookWs() {
     const os = WebSocket.prototype.send;
     WebSocket.prototype.send = function () {
-      if (this !== ws && String(this.url || '').indexOf('traderepublic') >= 0) attachWs(this);
+      if (this !== ws && this !== ownWs && String(this.url || '').indexOf('traderepublic') >= 0) attachWs(this);
       return os.apply(this, arguments);
     };
   })();
+
+  // Connessione di riserva: se quella dell'app e chiusa, l'estensione ne apre una propria (dati pubblici dei prezzi).
+  function ensureWs() {
+    if (ws && ws.readyState === 1) return true;
+    if (ownWs && ownWs.readyState <= 1) return false;
+    try {
+      const s = new WebSocket('wss://api.traderepublic.com/');
+      ownWs = s;
+      s.addEventListener('open', () => { try { s.send('connect 31 {"locale":"it"}'); } catch (e) { /* chiuso */ } });
+      s.addEventListener('message', (ev) => { if (ev.data === 'connected' && ownWs === s) { ws = s; if (!attached.has(s)) { attached.add(s); attachListener(s); } } });
+      s.addEventListener('close', () => { if (ownWs === s) ownWs = null; });
+    } catch (e) { /* riprova al giro dopo */ }
+    return false;
+  }
 
   function q(o, ms) {
     return new Promise((res) => {
@@ -168,7 +202,7 @@
     };
     if (!pf && !tk) {
       // nessuna risposta: si riprova fra 90 secondi
-      perf[isin] = { t: Date.now() - PERF_TTL + 90e3, f: 1, w: null, m: null, m3: null, y: null, y3: null, y5: null, nh: null, rng: null, sp: null, d: null };
+      perf[isin] = { t: Date.now() - ttlFor(isin, Date.now()) + 90e3, f: 1, w: null, m: null, m3: null, y: null, y3: null, y5: null, nh: null, rng: null, sp: null, d: null };
       perfDirty = true;
       return;
     }
@@ -188,13 +222,22 @@
     perfDirty = true;
   }
 
+  // Salva unendo con la cache delle altre finestre aperte: per ogni strumento vince il dato piu recente.
   function savePerf() {
     perfSaved = Date.now();
-    try { localStorage.setItem('trsort.perf', JSON.stringify(perf)); } catch (e) { /* spazio pieno */ }
+    try {
+      const disk = JSON.parse(localStorage.getItem('trsort.perf') || '{}') || {};
+      for (const k in disk) {
+        const d = disk[k], m = perf[k];
+        if (d && d.t && (!m || d.t > m.t)) { perf[k] = d; perfDirty = true; }
+      }
+      localStorage.setItem('trsort.perf', JSON.stringify(perf));
+    } catch (e) { /* spazio pieno */ }
   }
+  window.__trsortPerf = (isin) => perf[isin];
 
   async function perfRun() {
-    if (perfBusy || !ws || ws.readyState !== 1) return;
+    if (perfBusy || !ensureWs()) return;
     const now = Date.now();
     const want = [], seen = new Set();
     for (const ast of astCache) {
@@ -205,7 +248,7 @@
         if (!i || seen.has(i)) continue;
         seen.add(i);
         const e = perf[i];
-        if (!e || now - e.t > PERF_TTL || !('nh' in e)) want.push(i);
+        if (!e || now - e.t > ttlFor(i, now) || !('nh' in e)) want.push(i);
       }
     }
     if (!want.length) return;
@@ -851,6 +894,14 @@
       astCache.forEach((a) => { for (const r of baseRows(a)) rowByIsin.set(String(r.isin || r.id), r); });
       updateButton();
       perfRun();
+    }
+    if (Date.now() - lastLiveSort > 60000) {
+      lastLiveSort = Date.now();
+      if (!perfBusy) savePerf();
+      for (const [ast, st] of state) {
+        const k = st.key;
+        if (k && (liveIds.has(k) || SORT_AS[k] || PERF_IDS.has(k))) applyView(ast, true);
+      }
     }
     if (perfDirty && Date.now() - lastPerfApply > 3000) {
       perfDirty = false;

@@ -240,8 +240,8 @@ test('differenziali delle probabilità a 1, 3 e 5 anni: chiavi, indicatori e fil
 
 test('netto mediano degli scenari tolte le perdite a 1, 3 e 5 anni: chiavi, indicatori in euro e filtro', async () => {
   const { INDICATORS, SIM_ADJ, SIM_ADJ_KEYS, simAdjKey, activeFilters, passes } = await import('../public/js/filters.js');
-  assert.deepEqual(SIM_ADJ.map(([d]) => d), [365, 1095, 1825]);
-  assert.deepEqual(SIM_ADJ_KEYS, ['simAdj365', 'simAdj1095', 'simAdj1825']);
+  assert.deepEqual(SIM_ADJ.map(([d]) => d), [365, 730, 1095, 1825]);
+  assert.deepEqual(SIM_ADJ_KEYS, ['simAdj365', 'simAdj730', 'simAdj1095', 'simAdj1825']);
   assert.equal(simAdjKey(1095), 'simAdj1095');
   for (const k of SIM_ADJ_KEYS) assert.ok(INDICATORS.some((x) => x.key === k && x.eur && x.strict && !x.pct && /tolte le perdite/.test(x.label)), k);
   assert.equal(new Set(INDICATORS.map((x) => x.key)).size, INDICATORS.length, 'nessun indicatore doppio');

@@ -1,7 +1,7 @@
 (function () {
   'use strict';
-  if (window.__trSortV4) return;
-  window.__trSortV4 = true;
+  if (window.__trSortV41) return;
+  window.__trSortV41 = true;
 
   const MONTHS = { gen: 0, feb: 1, mar: 2, apr: 3, mag: 4, giu: 5, lug: 6, ago: 7, set: 8, ott: 9, nov: 10, dic: 11 };
   const LABELS = {
@@ -21,7 +21,10 @@
   const PERF_COLS = [
     { id: 'perf1w', key: 'w', label: 'Perf. 1 settimana (%)' },
     { id: 'perf1m', key: 'm', label: 'Perf. 1 mese (%)' },
-    { id: 'perf3m', key: 'm3', label: 'Perf. 3 mesi (%)' }
+    { id: 'perf3m', key: 'm3', label: 'Perf. 3 mesi (%)' },
+    { id: 'perf1y', key: 'y', label: 'Perf. 1 anno (%)' },
+    { id: 'perf3y', key: 'y3', label: 'Perf. 3 anni (%)' },
+    { id: 'perf5y', key: 'y5', label: 'Perf. 5 anni (%)' }
   ];
   const PERF_BY_ID = Object.fromEntries(PERF_COLS.map((p) => [p.id, p]));
   const PERF_IDS = new Set(PERF_COLS.map((p) => p.id));
@@ -89,7 +92,7 @@
     };
     if (!pf && !tk) {
       // nessuna risposta: si riprova fra 90 secondi
-      perf[isin] = { t: Date.now() - PERF_TTL + 90e3, f: 1, w: null, m: null, m3: null, d: null };
+      perf[isin] = { t: Date.now() - PERF_TTL + 90e3, f: 1, w: null, m: null, m3: null, y: null, y3: null, y5: null, d: null };
       perfDirty = true;
       return;
     }
@@ -98,6 +101,9 @@
       w: pf ? r(pf.price_5d) : null,
       m: pf ? r(pf.price_1m) : null,
       m3: pf ? r(pf.price_3m) : null,
+      y: pf ? r(pf.price_1y) : null,
+      y3: pf ? r(pf.price_3y) : null,
+      y5: pf ? r(pf.price_5y) : null,
       d: tk && tk.pre ? r(tk.pre.price) : null
     };
     perfDirty = true;
@@ -120,7 +126,7 @@
         if (!i || seen.has(i)) continue;
         seen.add(i);
         const e = perf[i];
-        if (!e || now - e.t > PERF_TTL) want.push(i);
+        if (!e || now - e.t > PERF_TTL || !('y' in e)) want.push(i);
       }
     }
     if (!want.length) return;
@@ -233,7 +239,7 @@
       if (!r) return;
       const e = perf[r.getAttribute('data-row-id')];
       const v = e ? e[pc.key] : null;
-      const txt = v === null || v === undefined ? (e && !e.f ? '-' : '…') : (v > 0 ? '+' : '') + v.toFixed(2).replace('.', ',') + '%';
+      const txt = v === null || v === undefined ? (e && !e.f && v !== undefined ? '-' : '…') : (v > 0 ? '+' : '') + v.toFixed(2).replace('.', ',') + '%';
       let s = c.querySelector('.trsort-pv');
       if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
       if (s.textContent !== txt) {

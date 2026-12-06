@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-11-29T16:28:17.125Z",
+ "generatedAt": "2026-12-06T16:37:37.418Z",
  "adopted": true,
  "params": {
   "before": {
@@ -17,9 +17,9 @@
    "equityPremium": 6,
    "priorUncertainty": 2,
    "regimeUncertainty": 2,
-   "minStockBeta": 0.5,
+   "minStockBeta": 0.7,
    "ewmaWeight": 0.2,
-   "volScale": 1.1,
+   "volScale": 1.2,
    "volDrag": 0.5
   }
  },
@@ -78,57 +78,57 @@
   8
  ],
  "sample": {
-  "pool": 6246,
-  "train": 1042,
-  "validation": 458,
+  "pool": 5039,
+  "train": 1052,
+  "validation": 448,
   "sims": 400
  },
  "loss": {
-  "trainBefore": 0.24805882773555102,
-  "trainAfter": 0.23144133574587405,
-  "validationBefore": 0.23851331314276625,
-  "validationAfter": 0.22369366011845812,
-  "improvement": 0.062133441647500676
+  "trainBefore": 0.24631753849398694,
+  "trainAfter": 0.23621539354902904,
+  "validationBefore": 0.2509631417812561,
+  "validationAfter": 0.24464943318116295,
+  "improvement": 0.025157911856221182
  },
  "validation": {
   "before": {
    "risk": {
-    "mddAboveP95": 0.0931,
-    "mddAboveMedian": 0.4479,
-    "mddRankCorr": 0.6485,
-    "volRankCorr": 0.7708
+    "mddAboveP95": 0.1057,
+    "mddAboveMedian": 0.4563,
+    "mddRankCorr": 0.6559,
+    "volRankCorr": 0.7691
    },
    "returns": {
-    "inside90": 0.8623,
-    "belowP5": 0.0669,
-    "aboveP95": 0.0708,
-    "aboveMedian": 0.6379,
-    "medianRankCorr": 0.2078,
-    "proj019RankCorr": 0.0189,
-    "proj019MddRankCorr": 0.1525,
-    "nr5RankCorr": 0.18,
-    "realNetMedian": 0.0961,
-    "predNetMedian": -0.0524
+    "inside90": 0.8711,
+    "belowP5": 0.0607,
+    "aboveP95": 0.0681,
+    "aboveMedian": 0.6227,
+    "medianRankCorr": 0.288,
+    "proj019RankCorr": 0.0324,
+    "proj019MddRankCorr": 0.2349,
+    "nr5RankCorr": 0.264,
+    "realNetMedian": 0.1076,
+    "predNetMedian": -0.0078
    }
   },
   "after": {
    "risk": {
-    "mddAboveP95": 0.0819,
-    "mddAboveMedian": 0.4333,
-    "mddRankCorr": 0.6466,
-    "volRankCorr": 0.7686
+    "mddAboveP95": 0.0662,
+    "mddAboveMedian": 0.3822,
+    "mddRankCorr": 0.6548,
+    "volRankCorr": 0.7677
    },
    "returns": {
-    "inside90": 0.9069,
-    "belowP5": 0.062,
-    "aboveP95": 0.031,
-    "aboveMedian": 0.5414,
-    "medianRankCorr": 0.2199,
-    "proj019RankCorr": 0.0227,
-    "proj019MddRankCorr": 0.1539,
-    "nr5RankCorr": 0.155,
-    "realNetMedian": 0.0961,
-    "predNetMedian": 0.0582
+    "inside90": 0.9225,
+    "belowP5": 0.0528,
+    "aboveP95": 0.0247,
+    "aboveMedian": 0.5244,
+    "medianRankCorr": 0.2994,
+    "proj019RankCorr": 0.0385,
+    "proj019MddRankCorr": 0.2386,
+    "nr5RankCorr": 0.2114,
+    "realNetMedian": 0.1076,
+    "predNetMedian": 0.104
    }
   }
  }

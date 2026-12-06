@@ -2057,7 +2057,7 @@ const dayMode = () => DAY_SECTIONS[state.view.funnel] || null;
 const LIVE_SECTIONS = { liveStock: 'stock', liveEtf: 'etf' };
 const liveMode = () => LIVE_SECTIONS[state.view.funnel] || null;
 const LV_PERIODS = [30, 90, 365, 1095];
-const LV_KEYS = ['lvScore', 'lvDay', 'lvPrice', 'lvCheck'];
+const LV_KEYS = ['lvDay', 'lvScore', 'lvPrice', 'lvCheck'];
 // Colonne dei periodi: nelle sezioni live prima i quattro del punteggio (1 mese, 3 mesi, 1 anno, 3 anni), poi gli altri
 const npCols = () => (liveMode() ? [...NP_PERIODS.filter(([d]) => LV_PERIODS.includes(d)), ...NP_PERIODS.filter(([d]) => !LV_PERIODS.includes(d))] : NP_PERIODS);
 // Netto più probabile COMPRANDO ADESSO (regola dell'utente, 5/12/2026; calcolo in buynet.js): la previsione del periodo vista dal
@@ -2178,8 +2178,8 @@ function lvHeads() {
   const W = liveWords();
   const shut = W.shut;
   const defs = [
-    ['lvScore', 'Punteggio crescita live', 'Punteggio', `Punteggio da 0 a 100: media delle posizioni dello strumento, tra quelli della sezione, in sette criteri: rialzo ${W.day}, convenienza del prezzo (distanza dalla media a 90 giorni: più basso è meglio), netto più probabile ${W.buy} (dal prezzo di LS Exchange, tolte le perdite attese) a 30 giorni, 90 giorni, 1 anno e 3 anni, punteggio validato (guadagno bilanciato a 1+3+5 anni per le azioni, guadagno più probabile a 1+3+5 anni per gli ETF). 100 = primo in tutti. Tocca per ordinare; tocca le altre intestazioni per ordinare per un solo criterio.`],
-    ['lvDay', `Rialzo ${W.day} (LS Exchange)`, shut ? 'Ultima seduta LS' : 'Oggi LS', shut ? `Borsa chiusa: variazione della seduta di ${shut.session} sul prezzo di chiusura di LS Exchange, la borsa di Trade Republic, letto dal PC. Tocca per ordinare dal rialzo più alto.` : 'Variazione di oggi sul prezzo di LS Exchange, la borsa di Trade Republic, verificato dal PC negli ultimi 30 minuti. Tocca per ordinare dal rialzo più alto.'],
+    ['lvDay', `Rialzo ${W.day}`, shut ? 'Ultima seduta' : 'Rialzo oggi', shut ? `Borsa chiusa: variazione della seduta di ${shut.session} sul prezzo di chiusura. Tocca per ordinare dal rialzo più alto.` : 'Variazione di oggi dal prezzo precedente. Tocca per ordinare dal rialzo più alto.'],
+    ['lvScore', 'Punteggio crescita live', 'Punteggio', `Punteggio da 0 a 100: media delle posizioni dello strumento, tra quelli della sezione, in sette criteri: rialzo ${W.day}, convenienza del prezzo (distanza dalla media a 90 giorni: più basso è meglio), netto più probabile ${W.buy} (dal prezzo di acquisto, tolte le perdite attese) a 30 giorni, 90 giorni, 1 anno e 3 anni, punteggio validato (guadagno bilanciato a 1+3+5 anni per le azioni, guadagno più probabile a 1+3+5 anni per gli ETF). 100 = primo in tutti. Tocca per ordinare; tocca le altre intestazioni per ordinare per un solo criterio.`],
     ['lvPrice', 'Prezzo rispetto alla media a 90 giorni', 'Prezzo/media', `Convenienza del prezzo: distanza ${shut ? 'del prezzo di chiusura' : 'del prezzo attuale'} dalla media degli ultimi 90 giorni (limite per comprare: +20%). Tocca per ordinare dal prezzo più conveniente.`],
     ['lvCheck', shut ? 'Stato alla chiusura e ultima lettura del prezzo' : 'Stato di adesso e ultima verifica del prezzo', 'Stato/verifica', shut ? `Borsa chiusa: stato dello strumento alla chiusura della seduta di ${shut.session} (forte rialzo nella seduta o rialzo stabile e continuo), data e ora in cui il PC ha letto il prezzo di chiusura su LS Exchange. In sezione solo strumenti che in quella seduta su LS Exchange sono saliti di almeno +1% e a prezzo conveniente. Si può comprare solo dalla riapertura di ${shut.reopens}. Tocca per ordinare dalla lettura più recente.` : 'Stato di adesso dello strumento (da comprare per forte rialzo di oggi o per rialzo stabile e continuo), data e ora dell’ultima lettura del prezzo su LS Exchange. In sezione solo strumenti che oggi su LS Exchange salgono di almeno +1% e a prezzo conveniente. Tocca per ordinare dalla verifica più recente.'],
   ];
@@ -2200,10 +2200,10 @@ function lvCells(r) {
   // a borsa chiusa non si può comprare: lo stato dice che la borsa è chiusa e il prezzo è la chiusura dell'ultima seduta
   const shut = liveWords().shut;
   const status = shut ? (x.surge ? '🚀 forte rialzo nell’ultima seduta · borsa chiusa' : '📈 rialzo stabile e continuo · borsa chiusa') : x.surge ? '🚀 da comprare: forte rialzo oggi' : '📈 da comprare: rialzo stabile e continuo';
-  return `<td class="num trend-col" title="${esc(x.why.join(' · '))}"><b class="big">${Math.round(x.score)}</b><span class="eur">su 100</span></td>`
-    + `<td class="num trend-col ${cls(x.day)}"><b class="big">${pct(x.day, true, 2)}</b><span class="eur">${x.price > 0 ? `${shut ? 'chiusura LS' : 'prezzo LS'} ${eur(x.price)}` : 'prezzo di LS Exchange'}</span></td>`
+  return `<td class="num trend-col ${cls(x.day)}"><b class="big">${pct(x.day, true, 2)}</b><span class="eur">${x.price > 0 ? `${shut ? 'chiusura' : 'prezzo'} ${eur(x.price)}` : ''}</span></td>`
+    + `<td class="num trend-col" title="${esc(x.why.join(' · '))}"><b class="big">${Math.round(x.score)}</b><span class="eur">su 100</span></td>`
     + `<td class="num trend-col"><b class="big">${pct(x.stretch, true, 0)}</b><span class="eur">sulla media a 90 gg</span></td>`
-    + `<td class="trend-col" title="${esc(x.why.join(' · '))}"><b>${status}</b><span class="eur">${at && at !== 'n.d.' ? (shut ? `chiusura di ${shut.session}, letta ${esc(at)}` : `prezzo verificato ${esc(at)}`) : 'prezzo non ancora verificato'}</span></td>`;
+    + `<td class="trend-col" title="${esc(x.why.join(' · '))}"><b>${status}</b><span class="eur">${at && at !== 'n.d.' ? (shut ? `chiusura di ${shut.session}, letta ${esc(at)}` : `prezzo verificato ${esc(at)}`) : ''}</span></td>`;
 }
 const todayOf = (i) => histValues(i, state.quotes[i.symbol]).hD;
 function dayHead() {

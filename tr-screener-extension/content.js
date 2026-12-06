@@ -1,7 +1,7 @@
 (function () {
   'use strict';
-  if (window.__trSortV41) return;
-  window.__trSortV41 = true;
+  if (window.__trSortV43) return;
+  window.__trSortV43 = true;
 
   const MONTHS = { gen: 0, feb: 1, mar: 2, apr: 3, mag: 4, giu: 5, lug: 6, ago: 7, set: 8, ott: 9, nov: 10, dic: 11 };
   const LABELS = {
@@ -15,10 +15,85 @@
   };
   const PCT = new Set(['ter', 'yield', 'dividendYield']);
   // La colonna Performance (grafico di oggi) si ordina sulla variazione di oggi.
-  const SORT_AS = { sparkline: 'change' };
+  const SORT_AS = { sparkline: 'change', 'local.sparkline1d': 'technical.deltaClosingPricePct1d' };
 
   /* ---------- colonne performance 1 settimana / 1 mese / 3 mesi (dati Trade Republic) ---------- */
+  // Netto atteso (stima annua composta, poi orizzonte):
+  //  - ancora di valutazione: rendimento degli utili 1/P/E e dividendo + crescita reale (metodo building-block / CAPE),
+  //    correzione value con P/B, + inflazione 2%; obbligazioni: rendimento a scadenza (yield); altri: 2% + premio 1%
+  //  - CAPM se c'e il beta (risk free 2,5% + beta x premio 4,5%)
+  //  - storico composto 5/3/1 anni (pesi 0,5/0,3/0,2) con peso prudente 25% (shrinkage)
+  //  - penalita di volatilita (sigma^2/2) da ATR 14 giorni o dall'escursione 52 settimane
+  //  - breve periodo: momentum 12-1 mesi, vicinanza al massimo 52 settimane, inversione a 1 settimana
+  //  - costi: TER annuo, spread reale denaro/lettera (o 0,2%), commissione 1 EUR (~0,1% su 1.000 EUR),
+  //    tasse sui dividendi distribuiti, tassa sul guadagno finale 26% (12,5% titoli di Stato)
+  const LEV_RE = /(\d(?:[.,]\d)?x\b|\blev\b|leverag|\bshort\b|\bdaily\b|inverse|\bultra\b|\bbear\b|\bbull\b)/i;
+  const GOV_RE = /(gov|treasur|bund|\bbtp|sovereign|staatsanl|t-bill|gilt|oat\b)/i;
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const F = (row, ...keys) => { for (const k of keys) { const v = row[k]; if (v !== null && v !== undefined && v !== '') return v; } return null; };
+  const N = (v) => { const n = Number(v); return isFinite(n) ? n : null; };
+  function expected(row, h) {
+    if (!row) return undefined;
+    const e = perf[String(row.isin || row.id)];
+    if (!e || !('nh' in e)) return undefined;
+    const name = String(F(row, 'name', 'core.shortName') || '');
+    if (e.f || LEV_RE.test(name)) return null;
+    const pe = N(F(row, 'peRatio', 'fundamental.peRatio'));
+    const pb = N(F(row, 'pbRatio', 'fundamental.pbRatio'));
+    let dy = N(F(row, 'yield', 'dividendYield', 'fundamental.dividendYield')) || 0;
+    if (dy > 0.3) dy /= 100;
+    const ter = N(row.ter) || 0;
+    const beta = N(F(row, 'beta', 'fundamental.beta'));
+    const atr = N(F(row, 'technical.atrPct14d'));
+    const type = String(F(row, 'etfType') || '');
+    const label = name + ' ' + String(F(row, 'underlyingIndex', 'index') || '');
+    const isBond = /fixed/i.test(type) || /\bbond|obbligaz|treasur|govt|aggregate|corporate/i.test(label);
+    const isCrypto = /^XF000/.test(String(row.isin || ''));
+    // ancora di valutazione
+    let anchor;
+    if (pe > 3 && pe < 80 && !isBond) {
+      anchor = 0.5 * (1 / pe) + 0.5 * (dy + 0.015) + 0.02;
+      if (pb > 0.2 && pb < 50) anchor += 0.01 * clamp(Math.log(2.5 / pb), -1, 1);
+    } else if (isBond && dy > 0 && dy < 0.15) anchor = dy;
+    else anchor = isCrypto ? 0.02 : 0.03;
+    // CAPM
+    const capm = beta !== null && beta > -1 && beta < 4 ? 0.025 + beta * 0.045 : null;
+    // storico composto
+    const cg = (p, y) => (p === null || p === undefined || p <= -100) ? null : Math.pow(1 + p / 100, 1 / y) - 1;
+    const hs = [[cg(e.y5, 5), 0.5], [cg(e.y3, 3), 0.3], [cg(e.y, 1), 0.2]].filter(([v]) => v !== null);
+    const wsum = hs.reduce((a, [, w]) => a + w, 0);
+    const hist = wsum ? clamp(hs.reduce((a, [v, w]) => a + v * w, 0) / wsum, -0.4, 0.4) : null;
+    let mu = capm === null ? 0.75 * anchor : 0.6 * anchor + 0.15 * capm;
+    mu += hist === null ? 0.25 * anchor : 0.25 * hist;
+    // volatilita (annua) da ATR o escursione 52 settimane
+    let sig = null;
+    if (atr > 0) sig = (atr / 100) / 1.25 * Math.sqrt(252);
+    else if (e.rng > 1) sig = Math.log(e.rng) / 2.5;
+    if (sig !== null) mu -= clamp(sig * sig / 2, 0, 0.08) * (hist === null ? 1 : 0.75);
+    // costi annui
+    mu -= ter;
+    if (/distribut/i.test(String(F(row, 'distribution') || ''))) mu -= dy * 0.26;
+    let gross = Math.pow(1 + clamp(mu, -0.5, 0.6), h) - 1;
+    // segnali di breve periodo
+    if (e.y != null && e.m != null) {
+      const mom = clamp((1 + e.y / 100) / (1 + e.m / 100) - 1, -0.6, 0.6);
+      if (h <= 0.25) gross += clamp(0.1 * mom, -0.03, 0.03);
+      else if (h <= 1) gross += clamp(0.05 * mom, -0.03, 0.03);
+    }
+    if (h <= 0.25) {
+      if (e.nh > 0) gross += clamp(0.03 * (e.nh - 0.85), -0.015, 0.015);
+      if (e.w != null) gross -= clamp(0.1 * e.w / 100, -0.01, 0.01);
+    }
+    // costi di ingresso/uscita e tasse
+    const spread = e.sp > 0 && e.sp < 0.05 ? e.sp : 0.002;
+    let net = gross - spread - 0.001;
+    if (net > 0) net *= 1 - (isBond && GOV_RE.test(label) ? 0.125 : 0.26);
+    return Math.round(net * 10000) / 100;
+  }
   const PERF_COLS = [
+    { id: 'exp3m', calc: (r) => expected(r, 0.25), label: 'Netto atteso 3 mesi (%)' },
+    { id: 'exp1y', calc: (r) => expected(r, 1), label: 'Netto atteso 1 anno (%)' },
+    { id: 'exp3y', calc: (r) => expected(r, 3), label: 'Netto atteso 3 anni (%)' },
     { id: 'perf1w', key: 'w', label: 'Perf. 1 settimana (%)' },
     { id: 'perf1m', key: 'm', label: 'Perf. 1 mese (%)' },
     { id: 'perf3m', key: 'm3', label: 'Perf. 3 mesi (%)' },
@@ -35,6 +110,7 @@
   for (const k of Object.keys(perf)) { const e = perf[k]; if (!e || (e.w == null && e.m == null && e.m3 == null && e.d == null)) delete perf[k]; }
   let ws = null, nid = 900000, perfBusy = false, perfDirty = false, lastPerfApply = 0, perfSaved = 0;
   const pend = new Map();
+  const rowByIsin = new Map();
   const dtCache = new WeakMap();
 
   function attachWs(s) {
@@ -92,7 +168,7 @@
     };
     if (!pf && !tk) {
       // nessuna risposta: si riprova fra 90 secondi
-      perf[isin] = { t: Date.now() - PERF_TTL + 90e3, f: 1, w: null, m: null, m3: null, y: null, y3: null, y5: null, d: null };
+      perf[isin] = { t: Date.now() - PERF_TTL + 90e3, f: 1, w: null, m: null, m3: null, y: null, y3: null, y5: null, nh: null, rng: null, sp: null, d: null };
       perfDirty = true;
       return;
     }
@@ -104,6 +180,9 @@
       y: pf ? r(pf.price_1y) : null,
       y3: pf ? r(pf.price_3y) : null,
       y5: pf ? r(pf.price_5y) : null,
+      nh: pf && last > 0 && parseFloat(pf.high_52w) > 0 ? Math.round(last / parseFloat(pf.high_52w) * 10000) / 10000 : null,
+      rng: pf && parseFloat(pf.low_52w) > 0 && parseFloat(pf.high_52w) > 0 ? Math.round(parseFloat(pf.high_52w) / parseFloat(pf.low_52w) * 10000) / 10000 : null,
+      sp: tk && tk.bid && tk.ask && parseFloat(tk.bid.price) > 0 ? Math.round((parseFloat(tk.ask.price) - parseFloat(tk.bid.price)) / ((parseFloat(tk.ask.price) + parseFloat(tk.bid.price)) / 2) * 1e5) / 1e5 : null,
       d: tk && tk.pre ? r(tk.pre.price) : null
     };
     perfDirty = true;
@@ -126,7 +205,7 @@
         if (!i || seen.has(i)) continue;
         seen.add(i);
         const e = perf[i];
-        if (!e || now - e.t > PERF_TTL || !('y' in e)) want.push(i);
+        if (!e || now - e.t > PERF_TTL || !('nh' in e)) want.push(i);
       }
     }
     if (!want.length) return;
@@ -153,7 +232,32 @@
     return e && e[key] !== undefined ? e[key] : null;
   }
 
+  const adapters = new WeakMap();
+  function adaptDT(dt) {
+    let a = adapters.get(dt);
+    if (a) return a;
+    const P = dt.props, sc = dt.parent;
+    a = {
+      _dt: dt,
+      subTree: null,
+      get isUnmounted() { return dt.isUnmounted; },
+      props: {
+        get rows() { return P.data; },
+        set rows(v) { P.data = v; },
+        get columns() { return P.columns; },
+        set columns(v) { P.columns = v; },
+        get totalCount() { return Array.isArray(P.data) ? P.data.length : 0; },
+        handleScrollEnd() {},
+        get screener() { return { id: 'w-' + ((sc && sc.props && sc.props.screenerId) || 'x'), name: 'Screener azioni' }; },
+        get __v_raw() { return P.__v_raw; }
+      }
+    };
+    adapters.set(dt, a);
+    return a;
+  }
+
   function findDT(ast) {
+    if (ast._dt) return ast._dt.isUnmounted ? null : ast._dt;
     const c = dtCache.get(ast);
     if (c && !c.isUnmounted) return c;
     let hit = null;
@@ -197,9 +301,9 @@
 
   function fixColumns(cols) {
     if (!Array.isArray(cols) || !cols.length || PERF_COLS.every((p) => cols.some((c) => c.id === p.id))) return cols;
-    const base = cols.find((c) => c.id === 'change') || cols.find((c) => c.id === 'ter') || cols[cols.length - 1];
+    const base = cols.find((c) => c.id === 'change') || cols.find((c) => c.id === 'technical.deltaClosingPricePct1d') || cols.find((c) => c.id === 'ter') || cols[cols.length - 1];
     const add = PERF_COLS.filter((p) => !cols.some((c) => c.id === p.id))
-      .map((p) => Object.assign({}, base, { id: p.id, accessorKey: p.id, header: p.label, size: 80, enableSorting: false }));
+      .map((p) => Object.assign({}, base, { id: p.id, accessorKey: p.id, accessorFn: undefined, header: p.label, cell: () => '', size: 80, enableSorting: false }));
     const n = cols.slice();
     n.splice(n.indexOf(base) + 1, 0, ...add);
     return n;
@@ -216,6 +320,7 @@
     if (!Array.isArray(ord) || !ord.length || PERF_COLS.every((p) => ord.includes(p.id))) return ord;
     const o = ord.filter((x) => !PERF_IDS.has(x));
     let at = o.indexOf('change');
+    if (at < 0) at = o.indexOf('technical.deltaClosingPricePct1d');
     if (at < 0) at = o.indexOf('price');
     o.splice(at < 0 ? o.length : at + 1, 0, ...PERF_COLS.map((p) => p.id));
     return o;
@@ -232,13 +337,14 @@
   }
 
   function paintPerf() {
-    document.querySelectorAll('[role="gridcell"][data-column-id^="perf"]').forEach((c) => {
+    document.querySelectorAll('[role="gridcell"][data-column-id^="perf"], [role="gridcell"][data-column-id^="exp"]').forEach((c) => {
       const pc = PERF_BY_ID[c.getAttribute('data-column-id')];
       if (!pc) return;
       const r = c.closest('[data-row-id]');
       if (!r) return;
-      const e = perf[r.getAttribute('data-row-id')];
-      const v = e ? e[pc.key] : null;
+      const rid = r.getAttribute('data-row-id');
+      const e = perf[rid];
+      const v = pc.calc ? pc.calc(rowByIsin.get(rid)) : (e ? e[pc.key] : null);
       const txt = v === null || v === undefined ? (e && !e.f && v !== undefined ? '-' : '…') : (v > 0 ? '+' : '') + v.toFixed(2).replace('.', ',') + '%';
       let s = c.querySelector('.trsort-pv');
       if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
@@ -320,6 +426,7 @@
       seen.add(i);
       const p = i.props;
       if (p && Array.isArray(p.rows) && Array.isArray(p.columns) && typeof p.handleScrollEnd === 'function') out.push(i);
+      else if (p && 'tableMode' in p && Array.isArray(p.data) && Array.isArray(p.columns) && i.parent && i.parent.type && (i.parent.type.__name || i.parent.type.name) === 'ScreenerTable') { out.push(adaptDT(i)); return; }
       visit(i.subTree);
     };
     const visit = (n) => {
@@ -378,7 +485,7 @@
   }
 
   function val(row, colId, key) {
-    if (PERF_BY_ID[colId]) return perfVal(row, PERF_BY_ID[colId].key);
+    if (PERF_BY_ID[colId]) { const pc = PERF_BY_ID[colId]; if (pc.calc) { const x = pc.calc(row); return x === undefined ? null : x; } return perfVal(row, pc.key); }
     let v = row[key];
     if (v === undefined) { const o = live.get(String(row.id)); v = o ? o[colId] : undefined; }
     if ((v === undefined || v === null) && colId === 'change') v = perfVal(row, 'd');
@@ -741,6 +848,7 @@
       astCache = findASTs();
       astCache.forEach(getState);
       astCache.forEach((a) => { try { ensureColumns(a); } catch (e) { /* riprova al giro dopo */ } });
+      astCache.forEach((a) => { for (const r of baseRows(a)) rowByIsin.set(String(r.isin || r.id), r); });
       updateButton();
       perfRun();
     }

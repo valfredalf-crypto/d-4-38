@@ -52,10 +52,18 @@
     summary b { display: inline; }
     summary time { display: block; }
     .body { white-space: pre-line; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 0.9rem; }
+    #banner { position: fixed; left: 12px; right: 12px; top: max(10px, env(safe-area-inset-top)); z-index: 50; max-width: 620px; margin: 0 auto; background: var(--card); border: 1px solid var(--line); border-left: 6px solid var(--accent); border-radius: 14px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(0,0,0,.55); transform: translateY(-160%); transition: transform .25s ease; cursor: pointer; }
+    #banner.on { transform: none; }
+    #banner.buy { border-left-color: var(--buy); }
+    #banner.sell { border-left-color: var(--sell); }
+    #banner b { display: block; }
+    #banner p { margin: 4px 0 0; font-size: .92rem; white-space: pre-line; }
+    #banner small { display: block; margin-top: 6px; color: var(--muted); font-size: .78rem; }
     [hidden] { display: none !important; }
   </style>
 </head>
 <body>
+<div id="banner" role="alert" aria-live="assertive"><b id="banner-t"></b><p id="banner-b"></p><small>Tocca per chiudere · è anche in «Notifiche ricevute»</small></div>
 <main>
   <h1>TR Segnali</h1>
   <p class="muted">Notifiche di acquisto e di vendita di TR Monte Carlo, dai prezzi di LS Exchange.</p>
@@ -205,6 +213,38 @@
     $('code-box').hidden = false;
   }
 
+  // Avviso dentro l'app: con l'app aperta in primo piano iOS non mostra il banner della notifica
+  let audio = null, hideT = 0;
+  const unlock = () => {
+    try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); if (audio.state === 'suspended') audio.resume(); } catch { audio = null; }
+  };
+  addEventListener('pointerdown', unlock, { passive: true });
+  addEventListener('touchstart', unlock, { passive: true });
+  function beep() {
+    try {
+      if (!audio || audio.state !== 'running') return;
+      const t = audio.currentTime;
+      for (const [f, d] of [[880, 0], [1320, 0.18]]) {
+        const o = audio.createOscillator(), g = audio.createGain();
+        o.frequency.value = f; o.connect(g); g.connect(audio.destination);
+        g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(0.25, t + d + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.16);
+        o.start(t + d); o.stop(t + d + 0.17);
+      }
+    } catch { /* audio non disponibile */ }
+  }
+  function inApp(it) {
+    const b = $('banner');
+    $('banner-t').textContent = it.title || 'TR Segnali';
+    $('banner-b').textContent = it.body || '';
+    b.className = 'on' + (it.kind === 'buy' || it.kind === 'sell' ? ' ' + it.kind : '');
+    beep();
+    try { if (navigator.vibrate && navigator.userActivation?.hasBeenActive) navigator.vibrate([200, 100, 200]); } catch { /* non supportato */ }
+    clearTimeout(hideT);
+    if (it.kind !== 'buy' && it.kind !== 'sell') hideT = setTimeout(() => b.classList.remove('on'), 15000);
+  }
+  document.addEventListener('DOMContentLoaded', () => { const b = $('banner'); if (b) b.onclick = () => b.classList.remove('on'); });
+  window.__inApp = inApp;
+
   async function init() {
     showList();
     const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -218,7 +258,12 @@
     }
     const reg = await navigator.serviceWorker.register('sw.js');
     await navigator.serviceWorker.ready;
-    navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.type === 'segnale') showList(); });
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      if (e.data?.type !== 'segnale') return;
+      showList();
+      if (e.data.item && document.visibilityState === 'visible') inApp(e.data.item);
+    });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') showList(); });
     const sub = await reg.pushManager.getSubscription();
     if (sub && Notification.permission === 'granted') {
       status('Notifiche attive su questo telefono', 'ok');

@@ -24,7 +24,8 @@ async function remember(item) {
   const same = (i) => item.symbol && (i.symbol === item.symbol || (!i.symbol && item.isin && i.isin === item.isin));
   const list = [item, ...old.filter((i) => i.at >= from && !same(i))].slice(0, MAX);
   await cache.put(KEY, new Response(JSON.stringify(list), { headers: { 'content-type': 'application/json' } }));
-  for (const c of await self.clients.matchAll({ type: 'window' })) c.postMessage({ type: 'segnale' });
+  // app aperta in primo piano: iOS non mostra il banner di sistema, quindi la pagina mostra il suo avviso
+  for (const c of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) c.postMessage({ type: 'segnale', item });
 }
 
 self.addEventListener('push', (e) => {

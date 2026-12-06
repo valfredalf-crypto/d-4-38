@@ -1711,13 +1711,22 @@ function gfHeads() {
     return th;
   });
 }
-const NR5_COLS = [['nr5_1y', '1 anno', '1a'], ['nr5_3y', '3 anni', '3a'], ['overall', '5 anni', '5a']];
+// [chiave, giorni, anni, periodo, etichetta breve]
+const NR5_COLS = [['nr5_1y', 365, 1, '1 anno', '1a'], ['nr5_3y', 1095, 3, '3 anni', '3a'], ['overall', 1825, 5, '5 anni', '5a']];
 function nr5Cell(r, col) {
-  const x = r[col[0]];
-  if (x == null || !Number.isFinite(x)) return `<td class="num pv-col muted" title="Non disponibile: mancano i dati NR5 a ${col[1]}">–</td>`;
+  const [, days, y, period] = col;
+  const sim = r.inst ? state.results[r.inst.symbol]?.sim : null;
+  if (!sim) return `<td class="num pv-col muted" title="Dati non disponibili">–</td>`;
+  const es5 = y === 5 ? sim.es5 : sim.mid?.[y]?.es5;
+  if (es5 == null || !Number.isFinite(es5)) return `<td class="num pv-col muted" title="ES5 non disponibile a ${period}">–</td>`;
+  const np = r.npx?.(days);
+  if (!np?.real) return `<td class="num pv-col muted" title="Netto più probabile non disponibile a ${period}">–</td>`;
   const amount = state.settings.mc.amount || 10000;
+  const npFrac = np.real / amount;
+  const x = npFrac - nr5Weight(r.inst.type) * es5;
   const euros = Math.round(x * amount);
-  return `<td class="num pv-col ${cls(x)}" title="Netto Reale (NR5) a ${col[1]}: CAGR atteso − perdite attese − ${fracLabel(nr5Weight(r.inst?.type || 'etf'))} × perdita media nel 5% peggiore (ES5). Stima del modello, non una garanzia."><b class="big">${euros > 0 ? '+' : ''}${euros.toLocaleString('it-IT')} €</b><span class="eur">${pct(x, true, 1)}</span></td>`;
+  const tip = `NR5 a ${period}: netto più probabile (prezzi TR live + previsioni Yahoo) ${pct(npFrac, true, 1)} (${eur0(np.real)}) − ${fracLabel(nr5Weight(r.inst.type))} × ES5 ${pct(es5, true, 1)} = ${pct(x, true, 1)}. Stima del modello, non una garanzia.`;
+  return `<td class="num pv-col ${cls(x)}" title="${tip}"><b class="big">${euros > 0 ? '+' : ''}${euros.toLocaleString('it-IT')} €</b><span class="eur">${pct(x, true, 1)}</span></td>`;
 }
 function nr5Heads() {
   return NR5_COLS.map((col) => {
@@ -2771,10 +2780,10 @@ function rowValuesCalc(i) {
       const conc = top10 != null ? 0.5 * Math.max(0, top10 - 0.3) : 0;
       return egain - vol * vol * 5 - conc; // equivalente certo: rendimento atteso − rischio (volatilità) − concentrazione
     })(),
-    // Netto Reale (NR5): 5 anni; 1 e 3 anni con stessa formula sui dati mid-horizon
-    overall: nr5Of(sim, i.type),
-    nr5_1y: (() => { const x = sim?.mid?.[1]; if (!x || x.expLoss == null || x.es5 == null) return null; const eg = projOptParts(i, r, 1)?.egain; return eg != null ? eg - x.expLoss - nr5Weight(i.type) * x.es5 : null; })(),
-    nr5_3y: (() => { const x = sim?.mid?.[3]; if (!x || x.expLoss == null || x.es5 == null) return null; const eg = projOptParts(i, r, 3)?.egain; return eg != null ? eg - x.expLoss - nr5Weight(i.type) * x.es5 : null; })(),
+    // Netto Reale (NR5): netto più probabile (live da TR + previsioni Yahoo) − weight × ES5 (perdita media nel 5% peggiore)
+    overall: (() => { if (!sim?.es5) return null; const amount = state.settings.mc.amount || 10000; const np = npx ? npx(1825) : null; return np?.real != null ? np.real / amount - nr5Weight(i.type) * sim.es5 : null; })(),
+    nr5_1y: (() => { const x = sim?.mid?.[1]; if (!x?.es5) return null; const amount = state.settings.mc.amount || 10000; const np = npx ? npx(365) : null; return np?.real != null ? np.real / amount - nr5Weight(i.type) * x.es5 : null; })(),
+    nr5_3y: (() => { const x = sim?.mid?.[3]; if (!x?.es5) return null; const amount = state.settings.mc.amount || 10000; const np = npx ? npx(1095) : null; return np?.real != null ? np.real / amount - nr5Weight(i.type) * x.es5 : null; })(),
     es5: sim?.es5 ?? null,
     sharpe: sim?.sharpe ?? null,
     sortino: sim?.sortino ?? null,
@@ -3096,7 +3105,7 @@ function render() {
     if (validMode()) for (const th of vdHeads()) { after.after(th); after = th; }
     if (etfTopMode()) for (const th of [...etHeads(0, ET_FIRST), etScoreHead(), ...etHeads(ET_FIRST)]) { after.after(th); after = th; }
     if (stockTopMode()) for (const th of [stScoreHead(), ...stHeads()]) { after.after(th); after = th; }
-    if (evFront()) for (const th of [...cgHeads(), ...gfHeads(), ...nr5Heads(), ...evHeads()]) { after.after(th); after = th; } // CAGR netto atteso e NR5 per primo, poi efficiente ÷ volatilità
+    if (evFront()) for (const th of [...nr5Heads(), ...cgHeads(), ...gfHeads(), ...evHeads()]) { after.after(th); after = th; } // NR5 live per primo, poi CAGR netto atteso, poi efficiente ÷ volatilità
     if (analystMode()) for (const th of anHeads()) { after.after(th); after = th; }
     if (qualityMode()) for (const th of qHeads()) { after.after(th); after = th; }
     if (vmMode()) for (const th of vmHeads()) { after.after(th); after = th; }
@@ -3293,7 +3302,7 @@ function render() {
         ${validMode() ? vdCells(i) : ''}
         ${etfTopMode() ? etCells(i, 0, ET_FIRST) + etScoreCell(i) + etCells(i, ET_FIRST) : ''}
         ${stockTopMode() ? stScoreCell(i) + stCells(i) : ''}
-        ${evFront() ? CG_COLS.map((col) => cgCell(i, col)).join('') + GF_COLS.map((col) => gfCell(i, col)).join('') + NR5_COLS.map((col) => nr5Cell(r, col)).join('') + EV_COLS.map((col) => evCell(i, col, '', r.lv)).join('') : ''}
+        ${evFront() ? NR5_COLS.map((col) => nr5Cell(r, col)).join('') + CG_COLS.map((col) => cgCell(i, col)).join('') + GF_COLS.map((col) => gfCell(i, col)).join('') + EV_COLS.map((col) => evCell(i, col, '', r.lv)).join('') : ''}
         ${analystMode() ? anCells(r) : ''}
         ${qualityMode() ? qCells(r) : ''}
         ${vmMode() ? vmCells(r) + gcCell(i, r) + vmEffCells(r) : ''}

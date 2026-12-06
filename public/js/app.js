@@ -2112,29 +2112,64 @@ function npCell(r, d, l) {
 }
 let lvMemo = { key: null, map: new Map() };
 function lvData() {
-  const b = state.sigBoard;
-  const key = `${b?.checkedAt}|${state.liveVersion}|${state.dataVersion}|${state.instruments.length}|${npCfgKey()}`;
+  const key = `${state.liveVersion}|${state.dataVersion}|${state.instruments.length}|${npCfgKey()}`;
   if (lvMemo.key === key) return lvMemo.map;
   const map = new Map();
-  const inst = new Map(state.instruments.map((i) => [i.symbol, i]));
-  for (const type of b?.lists ? ['stock', 'etf'] : []) {
-    // ogni strumento una volta, con tutti i suoi motivi; fuori chi oggi su LS sale meno del minimo o ha il prezzo oltre il limite sulla media a 90 giorni
-    const items = new Map();
-    for (const k of ['surge', 'steady']) {
-      for (const v of b.lists[k]?.[type] || []) {
-        if (!inst.has(v.symbol) || !(v.day >= LIVE.sectionDay) ||!(Number.isFinite(v.stretch) && v.stretch <= SIG.stretch)) continue;
-        const have = items.get(v.symbol);
-        items.set(v.symbol, { ...v, buy: true, surge: k === 'surge' || !!have, why: [...new Set([...(have?.why || []), ...v.why])] });
-      }
-    }
-    const rows = [...items.values()].map((v) => ({ v, pts: 0, x: [v.day, Number.isFinite(v.stretch) ? -v.stretch : null, ...LV_PERIODS.map((d) => npBuy(npCached(inst.get(v.symbol), d), v)?.real ?? null), validScore(v)] }));
-    // punteggio: media delle posizioni nei sette criteri (100 = primo in tutti; un dato mancante vale zero)
-    for (let c = 0; c < 7; c++) {
-      const order = rows.filter((r) => Number.isFinite(r.x[c])).sort((p, q) => q.x[c] - p.x[c]);
-      order.forEach((r, k) => { r.pts += rows.length > 1 ? 1 - k / (rows.length - 1) : 1; });
-    }
-    for (const r of rows) map.set(r.v.symbol, { ...r.v, score: (r.pts / 7) * 100 });
+  const instMap = new Map(state.instruments.map((x) => [x.symbol, x]));
+  const realOf = (x) => x && Number.isFinite(x.netMedian ?? x.m) && Number.isFinite(x.expLoss ?? x.e) ? (x.netMedian ?? x.m) - (x.expLoss ?? x.e) : null;
+
+  for (const i of state.instruments) {
+    const q = state.quotes[i.symbol];
+    const r = state.results[i.symbol];
+    if (!q || !r || r.error) continue;
+
+    const price = forecastBase(i.symbol);
+    if (!(price > 0)) continue;
+
+    // Criterio 1a: prezzo vantaggioso vs medie storiche 3m (MA90) e 12m (MA52)
+    const a90 = q.perf?.a90;
+    const a52 = q.perf?.a52;
+    const str90 = a90 > 0 ? price / a90 - 1 : null;
+    const str52 = a52 > 0 ? price / a52 - 1 : null;
+    if (str90 != null && str90 > SIG.stretch) continue;
+    if (str52 != null && str52 > 0.30) continue;
+
+    // Criterio 1b: prezzo vantaggioso vs forecast 3m/6m/12m (tutti e 3 positivi)
+    const f90 = npCached(i, 90)?.rate;
+    const f180 = npCached(i, 180)?.rate;
+    const f365 = npCached(i, 365)?.rate;
+    if (!(f90 > 0 && f180 > 0 && f365 > 0)) continue;
+
+    // Criterio 2: tutti e 3 i segnali di crescita attiva (changePct + trendScore + forward.growth)
+    const change = q.changePct ?? 0;
+    const trend = trendScore(q.perf) ?? 0;
+    const fwGrowth = r.forward?.growth ?? 0;
+    if (!(change > 0 && trend > 0 && fwGrowth > 0)) continue;
+
+    const sim = r.sim;
+    map.set(i.symbol, {
+      symbol: i.symbol, type: i.type, price, day: change,
+      stretch: str90 ?? 0, checked: null, buy: true,
+      surge: change >= LIVE.sectionDay, why: [],
+      b1: sim?.mid?.[1]?.balanced ?? null, b3: sim?.mid?.[3]?.balanced ?? null,
+      balanced: sim?.balanced ?? null,
+      real1: realOf(sim?.mid?.[1]), real3: realOf(sim?.mid?.[3]),
+      real5: realOf({ m: sim?.netMedian, e: sim?.expLoss }),
+      score: null,
+    });
   }
+
+  // Punteggio: media delle posizioni in 7 criteri (100 = primo in tutti; un dato mancante vale zero)
+  const rows = [...map.values()].map((v) => {
+    const inst = instMap.get(v.symbol);
+    return { v, pts: 0, x: [v.day, Number.isFinite(v.stretch) ? -v.stretch : null, ...LV_PERIODS.map((d) => npBuy(npCached(inst, d), v)?.real ?? null), validScore(v)] };
+  });
+  for (let c = 0; c < 7; c++) {
+    const order = rows.filter((r) => Number.isFinite(r.x[c])).sort((p, q) => q.x[c] - p.x[c]);
+    order.forEach((r, k) => { r.pts += rows.length > 1 ? 1 - k / (rows.length - 1) : 1; });
+  }
+  for (const r of rows) map.set(r.v.symbol, { ...r.v, score: (r.pts / 7) * 100 });
+
   lvMemo = { key, map };
   return map;
 }

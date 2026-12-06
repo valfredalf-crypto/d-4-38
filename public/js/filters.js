@@ -64,9 +64,9 @@ export const DIV_LEVELS = [2, 4, 6];
 // Crescita confermata e Momentum: «maggiore di» (soglie in punti percentuali); rapporti probabilità ÷ volatilità: «almeno».
 export const NEW_IND = [
   ['cg365', 'CAGR netto atteso a 1 anno', [0, 2, 5], true],
+  ['cg730', 'CAGR netto atteso a 2 anni', [0, 2, 5, 10], true],
   ['cg1095', 'CAGR netto atteso a 3 anni', [0, 5, 10, 15], true],
   ['proj', 'CAGR netto atteso a 5 anni', [0, 10, 20, 30], true],
-  ['cg2555', 'CAGR netto atteso a 7 anni', [0, 15, 30, 45], true],
   ['ev365', 'Guadagno efficiente ÷ volatilità × 100 a 1 anno', [0, 20, 40], false],
   ['ev730', 'Guadagno efficiente ÷ volatilità × 100 a 2 anni', [0, 40, 80], false],
   ['ev1095', 'Guadagno efficiente ÷ volatilità × 100 a 3 anni', [0, 60, 120], false],
@@ -165,9 +165,9 @@ export const INDICATORS = [
   { key: 'anN', label: 'Numero di analisti (solo azioni)', pct: false },
   { key: 'divY', label: 'Rendimento da dividendi (annuo, lordo)', pct: true },
   { key: 'cg365', label: 'CAGR netto atteso a 1 anno: netto × (1 − MDD storico)', pct: true },
+  { key: 'cg730', label: 'CAGR netto atteso a 2 anni: netto × (1 − MDD storico)', pct: true },
   { key: 'cg1095', label: 'CAGR netto atteso a 3 anni: netto × (1 − MDD storico)', pct: true },
   { key: 'proj', label: 'CAGR netto atteso 5a: netto 019 × (1 − MDD storico)', pct: true },
-  { key: 'cg2555', label: 'CAGR netto atteso a 7 anni: netto × (1 − MDD storico)', pct: true },
   { key: 'proj019', label: 'Guadagno finale 5a (CAGR − TER, montante composto, imposta)', pct: true },
   { key: 'ev365', label: 'Guadagno netto efficiente ÷ volatilità × 100 a 1 anno', pct: false },
   { key: 'ev730', label: 'Guadagno netto efficiente ÷ volatilità × 100 a 2 anni', pct: false },

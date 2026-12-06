@@ -1576,7 +1576,7 @@ function evHeads() {
 // (capitale × (1 + CAGR atteso − TER)^anni − capitale, meno l'imposta sulla plusvalenza) × (1 − MDD storico).
 // Il MDD storico è lo stesso a ogni orizzonte: è la perdita massima dal picco nello storico dello strumento.
 // [chiave, anni, periodo, etichetta breve]
-const CG_COLS = [['cg365', 1, '1 anno', '1a'], ['cg1095', 3, '3 anni', '3a'], ['cg1825', 5, '5 anni', '5a'], ['cg2555', 7, '7 anni', '7a']];
+const CG_COLS = [['cg365', 1, '1 anno', '1a'], ['cg730', 2, '2 anni', '2a'], ['cg1095', 3, '3 anni', '3a'], ['cg1825', 5, '5 anni', '5a']];
 const CG_STATIC = CG_COLS.filter((c) => c[1] !== 5); // nella classifica classica il 5 anni c'è già
 function cgOf(i, r, y) {
   if (!r || r.error) return null;
@@ -1708,6 +1708,25 @@ function gfHeads() {
     th.dataset.sort = col[0];
     th.title = gfTitle(col);
     th.innerHTML = `<span class="l">Guadagno netto reale (tolte le perdite attese) ${col[2]}</span><span class="s">Guad. netto reale ${col[3]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    return th;
+  });
+}
+const NR5_COLS = [['nr5_1y', '1 anno', '1a'], ['nr5_3y', '3 anni', '3a'], ['overall', '5 anni', '5a']];
+function nr5Cell(r, col) {
+  const x = r[col[0]];
+  if (x == null || !Number.isFinite(x)) return `<td class="num pv-col muted" title="Non disponibile: mancano i dati NR5 a ${col[1]}">–</td>`;
+  const amount = state.settings.mc.amount || 10000;
+  const euros = Math.round(x * amount);
+  return `<td class="num pv-col ${cls(x)}" title="Netto Reale (NR5) a ${col[1]}: CAGR atteso − perdite attese − ${fracLabel(nr5Weight(r.inst?.type || 'etf'))} × perdita media nel 5% peggiore (ES5). Stima del modello, non una garanzia."><b class="big">${euros > 0 ? '+' : ''}${euros.toLocaleString('it-IT')} €</b><span class="eur">${pct(x, true, 1)}</span></td>`;
+}
+function nr5Heads() {
+  return NR5_COLS.map((col) => {
+    const th = document.createElement('th');
+    const on = state.view.sort.key === col[0];
+    th.className = 'num pv-col' + (on ? ' sorted' : '');
+    th.dataset.sort = col[0];
+    th.title = `Netto Reale (NR5) a ${col[1]}: CAGR atteso − perdite attese − ½ × perdita media nel 5% peggiore (ES5). La formula misura quanto resta dopo i costi del rischio. Più alto è meglio. Stima del modello, non una garanzia. Tocca per ordinare.`;
+    th.innerHTML = `<span class="l">NR5 ${col[1]}</span><span class="s">NR5 ${col[2]}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
     return th;
   });
 }
@@ -3077,11 +3096,11 @@ function render() {
     if (validMode()) for (const th of vdHeads()) { after.after(th); after = th; }
     if (etfTopMode()) for (const th of [...etHeads(0, ET_FIRST), etScoreHead(), ...etHeads(ET_FIRST)]) { after.after(th); after = th; }
     if (stockTopMode()) for (const th of [stScoreHead(), ...stHeads()]) { after.after(th); after = th; }
-    if (evFront()) for (const th of [...cgHeads(), ...gfHeads(), ...evHeads()]) { after.after(th); after = th; } // CAGR netto atteso per primo, poi efficiente ÷ volatilità
+    if (evFront()) for (const th of [...cgHeads(), ...gfHeads(), ...nr5Heads(), ...evHeads()]) { after.after(th); after = th; } // CAGR netto atteso e NR5 per primo, poi efficiente ÷ volatilità
     if (analystMode()) for (const th of anHeads()) { after.after(th); after = th; }
     if (qualityMode()) for (const th of qHeads()) { after.after(th); after = th; }
     if (vmMode()) for (const th of vmHeads()) { after.after(th); after = th; }
-    if (!evFront() && !liveMode()) for (const th of [...cgHeads(), ...gfHeads()]) { after.after(th); after = th; } // CAGR netto atteso a 1, 3, 5 e 7 anni
+    if (!evFront() && !liveMode()) for (const th of [...cgHeads(), ...gfHeads(), ...nr5Heads()]) { after.after(th); after = th; } // CAGR netto atteso a 1, 2, 3 e 5 anni; NR5
     for (const [d, l] of npCols()) {
       const th = document.createElement('th');
       th.className = 'num np-col' + (state.view.sort.key === 'np' + d ? ' sorted' : '');
@@ -3094,7 +3113,7 @@ function render() {
       after.after(th);
       after = th;
     }
-    if (liveMode()) for (const th of [...cgHeads(), ...gfHeads()]) { after.after(th); after = th; } // nelle sezioni live dopo i periodi
+    if (liveMode()) for (const th of [...cgHeads(), ...gfHeads(), ...nr5Heads()]) { after.after(th); after = th; } // nelle sezioni live dopo i periodi
     // prezzo attuale, prezzo più probabile al periodo scelto e differenza
     for (const th of pxHeads()) { after.after(th); after = th; }
     for (const th of rangeHeads()) { after.after(th); after = th; }
@@ -3274,13 +3293,13 @@ function render() {
         ${validMode() ? vdCells(i) : ''}
         ${etfTopMode() ? etCells(i, 0, ET_FIRST) + etScoreCell(i) + etCells(i, ET_FIRST) : ''}
         ${stockTopMode() ? stScoreCell(i) + stCells(i) : ''}
-        ${evFront() ? CG_COLS.map((col) => cgCell(i, col)).join('') + GF_COLS.map((col) => gfCell(i, col)).join('') + EV_COLS.map((col) => evCell(i, col, '', r.lv)).join('') : ''}
+        ${evFront() ? CG_COLS.map((col) => cgCell(i, col)).join('') + GF_COLS.map((col) => gfCell(i, col)).join('') + NR5_COLS.map((col) => nr5Cell(r, col)).join('') + EV_COLS.map((col) => evCell(i, col, '', r.lv)).join('') : ''}
         ${analystMode() ? anCells(r) : ''}
         ${qualityMode() ? qCells(r) : ''}
         ${vmMode() ? vmCells(r) + gcCell(i, r) + vmEffCells(r) : ''}
-        ${shortMode() && !evFront() && !liveMode() ? CG_COLS.map((col) => cgCell(i, col)).join('') + GF_COLS.map((col) => gfCell(i, col)).join('') : ''}
+        ${shortMode() && !evFront() && !liveMode() ? CG_COLS.map((col) => cgCell(i, col)).join('') + GF_COLS.map((col) => gfCell(i, col)).join('') + NR5_COLS.map((col) => nr5Cell(r, col)).join('') : ''}
         ${shortMode() ? npCols().map(([d, l]) => npCell(r, d, l)).join('') : ''}
-        ${liveMode() ? CG_COLS.map((col) => cgCell(i, col)).join('') + GF_COLS.map((col) => gfCell(i, col)).join('') : ''}
+        ${liveMode() ? CG_COLS.map((col) => cgCell(i, col)).join('') + GF_COLS.map((col) => gfCell(i, col)).join('') + NR5_COLS.map((col) => nr5Cell(r, col)).join('') : ''}
         ${shortMode() ? pxCells(r) : ''}
         ${shortMode() ? rangeCells(r) : ''}
         ${shortMode() ? mgCell(r) : ''}

@@ -562,7 +562,8 @@ function filtered() {
   const etfSel = etfTopMode();
   const stockSel = stockTopMode();
   const valid = validMode();
-  const type = vm || day || live || etfSel || stockSel || valid ? 'all' : state.view.type; // le sezioni del vademecum e del rendimento di oggi scelgono da sole azioni o ETF
+  const scr = etfScrMode();
+  const type = vm || day || live || etfSel || stockSel || valid || scr ? 'all' : state.view.type; // le sezioni del vademecum e del rendimento di oggi scelgono da sole azioni o ETF
   const needle = q.trim().toLowerCase();
   const code = needle.replace(/[\s-]/g, ''); // ISIN o ticker anche scritti con spazi/trattini
   const active = activeFilters(state.view.filters);
@@ -580,6 +581,7 @@ function filtered() {
     if (etfSel && (i.type !== 'etf' || i.leveraged || (!needle && !etfTopIncluded(i)))) return false;
     if (day && (i.type !== day || i.leveraged || (!needle && !Number.isFinite(todayOf(i))))) return false;
     if (live && (i.type !== live || !liveSet.has(i.symbol))) return false;
+    if (scr && (i.type !== 'etf' || i.leveraged)) return false;
     if (valid && (i.type !== valid || (!needle && !validOf(i)?.pass))) return false; // cercando per nome si vede anche chi è fuori, con il motivo
     // breve orizzonte: azioni ed ETF a leva; le altre sezioni del vademecum: azioni oppure ETF, senza leva
     if (vm && ((vm.side === 'short' ? !(i.type === 'stock' || (i.type === 'etf' && i.leveraged)) : i.type !== vm.type || i.leveraged) || (!needle && !vmIncluded(i, vm.side)))) return false;
@@ -2049,6 +2051,32 @@ function vmCells(r) {
 // rendimento giornaliero più alto (variazione del prezzo di oggi in EUR: dalla chiusura del giorno prima al prezzo attuale).
 // Senza prodotti a leva o short, che hanno la loro scheda. Restituisce il tipo di strumento della sezione aperta, o null.
 const DAY_SECTIONS = { dayStock: 'stock', dayEtf: 'etf' };
+// Sezione «ETF screener»: tutti gli ETF senza leva, con tutte le misure di performance ordinabili (subito dopo «Rialzo oggi»).
+const etfScrMode = () => state.view.funnel === 'etfScr';
+const SCR_COLS = [
+  ['hW', '1 sett.', 'Variazione del prezzo nell’ultima settimana', 0],
+  ['hW2', '14 gg', 'Variazione del prezzo negli ultimi 14 giorni', 0],
+  ['hM', '1 mese', 'Variazione del prezzo nell’ultimo mese', 0],
+  ['varM3', '3 mesi', 'Variazione del prezzo negli ultimi 3 mesi', 0],
+  ['varYtd', 'Da inizio anno', 'Variazione del prezzo dal 1° gennaio', 0],
+  ['hY', '1 anno', 'Variazione del prezzo nell’ultimo anno', 0],
+  ['dA90', 'vs media 90 gg', 'Distanza del prezzo attuale dalla media degli ultimi 90 giorni (negativa = sotto la media)', 1],
+  ['dA52', 'vs media 52 sett.', 'Distanza del prezzo attuale dalla media delle ultime 52 settimane (negativa = sotto la media)', 1],
+  ['dL52', 'dal minimo 52 sett.', 'Quanto il prezzo attuale sta sopra il minimo delle ultime 52 settimane', 1],
+  ['tScore', 'Trend 30 gg', 'Punteggio di crescita degli ultimi 30 giorni (pendenza e rendimento per seduta)', 2],
+];
+function scrHeads() {
+  return SCR_COLS.map(([k, l, tip]) => {
+    const th = document.createElement('th');
+    const on = state.view.sort.key === k;
+    th.className = 'num trend-col' + (on ? ' sorted' : '');
+    th.dataset.sort = k;
+    th.title = `${tip}, in EUR, lorda (senza costi né imposte). Tocca per ordinare dal più alto; tocca ancora per invertire.`;
+    th.innerHTML = `<span class="l">${l}</span><span class="s">${l}</span>${on ? (state.view.sort.dir < 0 ? ' ▼' : ' ▲') : ''}`;
+    return th;
+  });
+}
+const scrCells = (r) => SCR_COLS.map(([k, , , kind]) => (kind === 2 ? `<td class="num trend-col ${cls(r[k])}"><b class="big">${Number.isFinite(r[k]) ? (r[k] * 100).toLocaleString('it-IT', { maximumFractionDigits: 2 }) : '–'}</b></td>` : `<td class="num trend-col ${kind === 1 ? '' : cls(r[k])}"><b class="big">${pct(r[k], kind === 0, 1)}</b></td>`)).join('');
 const dayMode = () => DAY_SECTIONS[state.view.funnel] || null;
 // Sezioni «Azioni in crescita live» ed «ETF in crescita live». Regola permanente (utente, 5/12/2026): solo strumenti che oggi su
 // LS Exchange salgono di almeno +1% (LIVE.sectionDay) e a prezzo conveniente, cioè quelli in forte rialzo oggi e quelli in rialzo
@@ -2288,7 +2316,7 @@ function vdCells(inst) {
 // Diagnostica: esito dei controlli per tutte le azioni e gli ETF
 window.trmcValid = () => state.instruments.filter((i) => i.type === 'stock' || i.type === 'etf').map((i) => { const x = validOf(i); return x ? { symbol: i.symbol, isin: i.isin, name: i.name, type: i.type, pass: x.pass, score: x.score, failed: x.failed.map((c) => c.key), ...x.v } : null; }).filter(Boolean);
 const evFront = () => state.view.funnel === 'short'; // in «Netto più probabile» il rapporto guadagno efficiente ÷ volatilità sta subito dopo il nome
-const shortMode = () => !!validMode() || state.view.funnel === 'stockTop' || state.view.funnel === 'etfTop' || !!dayMode() || !!liveMode() || !!vmMode() || state.view.funnel === 'short' || state.view.funnel === 'solid' || state.view.funnel === 'analyst' || state.view.funnel === 'watch' || state.view.funnel === 'quality';
+const shortMode = () => etfScrMode() || !!validMode() || state.view.funnel === 'stockTop' || state.view.funnel === 'etfTop' || !!dayMode() || !!liveMode() || !!vmMode() || state.view.funnel === 'short' || state.view.funnel === 'solid' || state.view.funnel === 'analyst' || state.view.funnel === 'watch' || state.view.funnel === 'quality';
 // Sezione «Qualità»: stesse colonne di «Netto più probabile», con davanti punteggio, qualità della crescita, asimmetria del
 // rischio e rendimento atteso a 1, 3 e 5 anni; entra solo chi supera i tre controlli in tutti i periodi (quality.js).
 const qualityMode = () => state.view.funnel === 'quality';
@@ -2908,6 +2936,7 @@ function rowValuesCalc(i) {
     varM: q?.perf?.m ?? null,
     varM3: q?.perf?.m3 ?? null,
     varY: q?.perf?.y ?? null,
+    varYtd: Number.isFinite(q?.perf?.ytd) && q.perf.ytd <= 100 ? q.perf.ytd : null,
     ...histValues(i, q),
     tScore: trendScore(q?.perf),
     // prezzo medio e minimo a 52 settimane e a 90 giorni, e distanza del prezzo attuale da ciascuno
@@ -3149,6 +3178,7 @@ function render() {
     const nameTh = $('#table thead th[data-sort="name"]');
     let after = nameTh;
     if (!liveMode()) { const th = dayHead(); after.after(th); after = th; }
+    if (etfScrMode()) for (const th of scrHeads()) { after.after(th); after = th; }
     if (liveMode()) for (const th of lvHeads()) { after.after(th); after = th; }
     if (validMode()) for (const th of vdHeads()) { after.after(th); after = th; }
     if (etfTopMode()) for (const th of [...etHeads(0, ET_FIRST), etScoreHead(), ...etHeads(ET_FIRST)]) { after.after(th); after = th; }
@@ -3346,6 +3376,7 @@ function render() {
           return fc.pass ? `<span class="growth-tag" title="Imbuto superato: indice globale puro, accumulazione, ${esc(fc.reason)}">✅ imbuto</span> · ` : '';
         })()}${esc(i.symbol)}${i.isin ? ' · ' + esc(i.isin) : ''}</span>${shortMode() ? mInd(r) : ''}</td>
         ${shortMode() && !liveMode() ? dayCell(r) : ''}
+        ${etfScrMode() ? scrCells(r) : ''}
         ${liveMode() ? lvCells(r) : ''}
         ${validMode() ? vdCells(i) : ''}
         ${etfTopMode() ? etCells(i, 0, ET_FIRST) + etScoreCell(i) + etCells(i, ET_FIRST) : ''}
@@ -4385,6 +4416,30 @@ async function doImport(file) {
   } catch (e) {
     out.innerHTML = `<span class="neg">${esc(e.message)}</span>`;
   }
+}
+
+// CSV dello screener: tutti gli ETF e tutte le azioni (a prescindere dalla sezione aperta), una colonna per ogni variabile calcolata
+function exportScreenerCsv() {
+  const rows = state.instruments.filter((i) => i.type === 'etf' || i.type === 'stock').map((i) => rowValues(i));
+  const scalar = (x) => x == null || ['number', 'string', 'boolean'].includes(typeof x);
+  const keys = [];
+  const seen = new Set(['inst']);
+  const add = (k) => { if (!seen.has(k)) { seen.add(k); keys.push(k); } };
+  for (const r of rows) for (const k of Object.keys(r)) if (scalar(r[k])) add(k);
+  for (const k of NP_KEYS) add(k);
+  const cell = (x) => {
+    if (x == null) return '';
+    if (typeof x === 'number') return Number.isFinite(x) ? String(+x.toFixed(6)).replace('.', ',') : x > 0 ? 'inf' : '';
+    return `"${String(x).replace(/"/g, '""')}"`;
+  };
+  const lines = [['Nome', 'Simbolo', 'ISIN', 'Tipo', 'A leva', ...keys].join(';')];
+  for (const r of rows) lines.push([cell(r.inst.name), cell(r.inst.symbol), cell(r.inst.isin || ''), r.inst.type, r.inst.leveraged ? 'sì' : 'no', ...keys.map((k) => cell(r[k]))].join(';'));
+  const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `screener-etf-azioni-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 
 function exportCsv() {
@@ -6151,7 +6206,7 @@ function bind() {
       state.view.funnel = e.target.value;
       state.view.limit = PAGE;
       if (shortMode()) {
-        state.view.sort = validMode() ? { key: 'vdScore', dir: -1 } : stockTopMode() ? { key: 'stScore', dir: -1 } : etfTopMode() ? { key: 'etScore', dir: -1 } : dayMode() ? { key: 'hD', dir: -1 } : liveMode() ? { key: 'lvScore', dir: -1 } : vmMode() ? { key: 'vmScore', dir: -1 } : analystMode() ? { key: 'anUp', dir: -1 } : solidMode() ? { key: 'tScore', dir: -1 } : qualityMode() ? { key: 'qScore', dir: -1 } : { key: 'np' + state.view.np, dir: -1 };
+        state.view.sort = validMode() ? { key: 'vdScore', dir: -1 } : stockTopMode() ? { key: 'stScore', dir: -1 } : etfTopMode() ? { key: 'etScore', dir: -1 } : dayMode() ? { key: 'hD', dir: -1 } : etfScrMode() ? { key: 'varM3', dir: -1 } : liveMode() ? { key: 'lvScore', dir: -1 } : vmMode() ? { key: 'vmScore', dir: -1 } : analystMode() ? { key: 'anUp', dir: -1 } : solidMode() ? { key: 'tScore', dir: -1 } : qualityMode() ? { key: 'qScore', dir: -1 } : { key: 'np' + state.view.np, dir: -1 };
         if (window.matchMedia?.('(max-width: 700px)').matches) setMview('short');
       } else if (mgMode()) state.view.sort = { key: 'maxGrowth', dir: -1 };
       else if (npViewSort(state.view.sort.key) || state.view.sort.key === 'maxGrowth') state.view.sort = { key: 'projOpt', dir: -1 };
@@ -6230,6 +6285,7 @@ function bind() {
   $('#btn-stop').addEventListener('click', () => (state.stop = true));
   $('#btn-quotes').addEventListener('click', () => refreshQuotes(visibleSymbols()));
   $('#btn-export').addEventListener('click', exportCsv);
+  $('#btn-export-screener').addEventListener('click', exportScreenerCsv);
   $('#btn-backtest').addEventListener('click', openBacktest);
   $('#btn-portfolio').addEventListener('click', openPortfolio);
   initShotReview();

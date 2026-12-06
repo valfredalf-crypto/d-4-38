@@ -2,11 +2,11 @@
 "meta": {
 "description": "ISIN importati dai file \"rendimento-vault-backup-csv-v1\" (azioni parti 1,3,4,6,7,12,15 di 20; ETF parti 1,3,4,6,7,9,12,15 di 17). Le obbligazioni singole non sono supportate.",
 "createdAt": "2026-10-23",
-"updatedAt": "2026-12-05",
+"updatedAt": "2026-12-06",
 "radarImport": "+50 ISIN dal dataset radar-classifica-2026-11-22 (ETF/ETP, 2978 ISIN totali)",
 "catalogImport": "+2035 ISIN dal catalogo \"Trade Republic - Catalogo completo DEFINITIVO\" (sezione ETF/ETC, 2959 ISIN)",
 "universeImport": "+7229 ISIN dal file ufficiale Trade Republic Instrument_Universe_IT_en.pdf del 22/11/2026 (7227 azioni, 2 ETF/ETP; 14542 ISIN nel file)",
-"universeUpdate": "+1 ISIN dal file ufficiale Trade Republic Instrument_Universe_IT_en.pdf del 05/12/2026 (1 azioni, 0 ETF/ETP; 14520 ISIN nel file)"
+"universeUpdate": "+13 ISIN dal file ufficiale Trade Republic Instrument_Universe_IT_en.pdf del 06/12/2026 (13 azioni, 0 ETF/ETP; 14520 ISIN nel file)"
 },
 "instruments": [
 {
@@ -76615,6 +76615,71 @@
 {
 "isin": "IL0012498957",
 "name": "Innoviz Technologies Ltd. Registered Shares o.N.",
+"type": "stock"
+},
+{
+"isin": "CH0025238863",
+"name": "Kühne & Nagel",
+"type": "stock"
+},
+{
+"isin": "DE0005785802",
+"name": "Fresenius Med. Care",
+"type": "stock"
+},
+{
+"isin": "DE0007657231",
+"name": "Villeroy & Boch (Vz)",
+"type": "stock"
+},
+{
+"isin": "DE000A0JDBC7",
+"name": "Limes Schlosskliniken",
+"type": "stock"
+},
+{
+"isin": "DE000A1EWXA4",
+"name": "clearvise",
+"type": "stock"
+},
+{
+"isin": "DE000PAT1AG3",
+"name": "PATRIZIA",
+"type": "stock"
+},
+{
+"isin": "DE000WACK012",
+"name": "Wacker Neuson",
+"type": "stock"
+},
+{
+"isin": "FR0000044448",
+"name": "Nexans",
+"type": "stock"
+},
+{
+"isin": "FR0010411983",
+"name": "SCOR",
+"type": "stock"
+},
+{
+"isin": "FR0014003TT8",
+"name": "Dassault Systèmes",
+"type": "stock"
+},
+{
+"isin": "US2199481068",
+"name": "Corpay",
+"type": "stock"
+},
+{
+"isin": "US49456B1017",
+"name": "Kinder Morgan",
+"type": "stock"
+},
+{
+"isin": "US9113121068",
+"name": "United Parcel Service (B)",
 "type": "stock"
 }
 ]

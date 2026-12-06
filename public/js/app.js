@@ -1,4 +1,4 @@
-﻿import { BENCHMARK_SYMBOL, CRYPTO_BENCHMARK_SYMBOL, DEFAULT_SETTINGS, fileKey, compactResult, applyLivePrice, priorEstimate, priorVol, momentumStats, zScores, leveragedArith, underlyingOf, leverageOf, isInverseProduct } from './analyze.js';
+import { BENCHMARK_SYMBOL, CRYPTO_BENCHMARK_SYMBOL, DEFAULT_SETTINGS, fileKey, compactResult, applyLivePrice, priorEstimate, priorVol, momentumStats, zScores, leveragedArith, underlyingOf, leverageOf, isInverseProduct } from './analyze.js';
 import { viewFor, productViewFor } from './market-views.js';
 import { isValidIsin } from './isin.js';
 import { evaluateAlerts, dueAlerts } from './alerts.js';
@@ -2754,8 +2754,8 @@ function rowValuesCalc(i) {
     })(),
     // Netto Reale (NR5): 5 anni; 1 e 3 anni con stessa formula sui dati mid-horizon
     overall: nr5Of(sim, i.type),
-    nr5_1y: (() => { const x = sim?.mid?.[1]; if (!x || x.expLoss == null || x.es5 == null) return null; const med = x.netMedian ?? x.m; return Number.isFinite(med) ? med - x.expLoss - nr5Weight(i.type) * x.es5 : null; })(),
-    nr5_3y: (() => { const x = sim?.mid?.[3]; if (!x || x.expLoss == null || x.es5 == null) return null; const med = x.netMedian ?? x.m; return Number.isFinite(med) ? med - x.expLoss - nr5Weight(i.type) * x.es5 : null; })(),
+    nr5_1y: (() => { const x = sim?.mid?.[1]; if (!x || x.expLoss == null || x.es5 == null) return null; const eg = projOptParts(i, r, 1)?.egain; return eg != null ? eg - x.expLoss - nr5Weight(i.type) * x.es5 : null; })(),
+    nr5_3y: (() => { const x = sim?.mid?.[3]; if (!x || x.expLoss == null || x.es5 == null) return null; const eg = projOptParts(i, r, 3)?.egain; return eg != null ? eg - x.expLoss - nr5Weight(i.type) * x.es5 : null; })(),
     es5: sim?.es5 ?? null,
     sharpe: sim?.sharpe ?? null,
     sortino: sim?.sortino ?? null,

@@ -3146,7 +3146,7 @@ function render() {
   if (shortMode()) {
     const nameTh = $('#table thead th[data-sort="name"]');
     let after = nameTh;
-    if (dayMode()) { const th = dayHead(); after.after(th); after = th; }
+    if (!liveMode()) { const th = dayHead(); after.after(th); after = th; }
     if (liveMode()) for (const th of lvHeads()) { after.after(th); after = th; }
     if (validMode()) for (const th of vdHeads()) { after.after(th); after = th; }
     if (etfTopMode()) for (const th of [...etHeads(0, ET_FIRST), etScoreHead(), ...etHeads(ET_FIRST)]) { after.after(th); after = th; }
@@ -3343,7 +3343,7 @@ function render() {
           const fc = funnelOf(i);
           return fc.pass ? `<span class="growth-tag" title="Imbuto superato: indice globale puro, accumulazione, ${esc(fc.reason)}">✅ imbuto</span> · ` : '';
         })()}${esc(i.symbol)}${i.isin ? ' · ' + esc(i.isin) : ''}</span>${shortMode() ? mInd(r) : ''}</td>
-        ${dayMode() ? dayCell(r) : ''}
+        ${shortMode() && !liveMode() ? dayCell(r) : ''}
         ${liveMode() ? lvCells(r) : ''}
         ${validMode() ? vdCells(i) : ''}
         ${etfTopMode() ? etCells(i, 0, ET_FIRST) + etScoreCell(i) + etCells(i, ET_FIRST) : ''}

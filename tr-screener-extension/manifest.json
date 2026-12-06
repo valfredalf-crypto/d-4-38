@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Trade Republic Screener Sort",
-  "version": "4.7",
+  "version": "4.8",
   "description": "Ordinamento, filtri, performance 1S-5A e netto atteso 3M/1A/3A in tutti gli Screener di Trade Republic (ETF, azioni, crypto, bond)",
   "content_scripts": [
     {

@@ -1,4 +1,4 @@
-# Trade Republic Screener Sort (estensione Chrome) v4.7
+# Trade Republic Screener Sort (estensione Chrome) v4.8
 
 Vale in tutti gli Screener di app.traderepublic.com (ETF, azioni, crypto, bond) e nella PWA desktop:
 - clic su qualsiasi intestazione = ordinamento crescente/decrescente (Performance = variazione di oggi)
@@ -14,6 +14,8 @@ Aggiornamento automatico
 - performance e netto atteso: ogni 20 minuti a borsa aperta (lun-ven 7:30-23:00 ora di Francoforte), ogni 6 ore a borsa chiusa; crypto sempre 20 minuti
 - riordino automatico ogni 60 secondi se si ordina per una colonna che cambia
 - se la connessione dati dell'app cade, l'estensione apre una propria connessione ai prezzi pubblici di Trade Republic (v4.6)
+- screener azioni: clic su qualsiasi colonna di Trade Republic (ADR %, ATR, MACD, RSI...) = ordinamento di TR su tutto il mercato (non solo sui 100 titoli caricati) (v4.8)
+- screener azioni: i filtri delle colonne TR (e "Aggiungi filtro" su qualsiasi indicatore) li applica Trade Republic su tutto il mercato; percentuali in % (es. ADR % max 2 = 2%) (v4.8)
 - cache condivisa tra finestre (app desktop e scheda Chrome)
 
 Autorun (autorun/tr-watchdog.ps1, installato in Documenti\TR-Screener-Autorun): attivita pianificata "TR Screener - Autorun app" al login di Windows.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      4.7
+// @version      4.8
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/1A/3A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -13,8 +13,8 @@
 
 (function () {
   'use strict';
-  if (window.__trSortV47) return;
-  window.__trSortV47 = true;
+  if (window.__trSortV48) return;
+  window.__trSortV48 = true;
 
   const MONTHS = { gen: 0, feb: 1, mar: 2, apr: 3, mag: 4, giu: 5, lug: 6, ago: 7, set: 8, ott: 9, nov: 10, dic: 11 };
   const LABELS = {
@@ -29,6 +29,110 @@
   const PCT = new Set(['ter', 'yield', 'dividendYield']);
   // La colonna Performance (grafico di oggi) si ordina sulla variazione di oggi.
   const SORT_AS = { sparkline: 'change', 'local.sparkline1d': 'technical.deltaClosingPricePct1d' };
+
+  /* ---------- screener azioni (tabella lato server): ordinamento e filtri su tutto il mercato ---------- */
+  // Lo screener azioni carica solo 100 titoli alla volta, gia ordinati da Trade Republic.
+  // Ordinamento: si chiede a TR (onSortingChange). Filtri sulle colonne TR: si aggiungono alla richiesta
+  // items/query nello stesso formato del pulsante "Filtro" dell'app, cosi TR filtra l'intero mercato.
+  const srvOps = new Map(), srvKey = new Map();
+  let optCache = null, optT = 0;
+  function qClient() {
+    try { return document.querySelector('[data-v-app]').__vue_app__._context.provides.VUE_QUERY_CLIENT || null; } catch (e) { return null; }
+  }
+  function srvOptions() {
+    if (optCache && Date.now() - optT < 600e3) return optCache;
+    const qc = qClient();
+    let d = null;
+    try { d = qc && qc.getQueryData(['screenerOptions']); } catch (e) { d = null; }
+    if (!d || !d.filtersMap || !d.columnsMap) return optCache;
+    const fmap = new Map();
+    for (const fl of d.filtersMap.values()) {
+      if (!fl || !fl.indicator || (fl.type !== 'range' && fl.type !== 'select')) continue;
+      const ps = fl.indicator.periods || [];
+      if (ps.length) ps.forEach((p) => { if (!fmap.has(fl.indicator.name + p)) fmap.set(fl.indicator.name + p, { f: fl, p }); });
+      else if (!fmap.has(fl.indicator.name)) fmap.set(fl.indicator.name, { f: fl, p: null });
+    }
+    optCache = { cols: d.columnsMap, fmap };
+    optT = Date.now();
+    return optCache;
+  }
+  function srvCol(colId) { const o = srvOptions(); return (o && o.cols.get(colId)) || null; }
+  function srvFilter(colId) {
+    const o = srvOptions();
+    const k = String(colId).split('.').slice(1).join('.');
+    return (o && k && o.fmap.get(k)) || null;
+  }
+  const isServer = (ast) => !!(ast && ast._dt && ast._dt.props && ast._dt.props.tableMode === 'server');
+  function screenerIdOf(ast) { const sc = ast._dt && ast._dt.parent; return (sc && sc.props && sc.props.screenerId) || null; }
+  // TR salva le percentuali come frazioni (0,125 = 12,5%): nel pannello si scrive in %
+  function fixedScale(ast, colId) {
+    if (!isServer(ast)) return null;
+    const c = srvCol(colId);
+    return c && c.type === 'PERCENTAGE' ? 100 : null;
+  }
+  function isSrvFilter(ast, colId, fl) {
+    if (!isServer(ast)) return false;
+    const m = srvFilter(colId);
+    if (!m) return false;
+    return m.f.type === 'range' ? (num(fl.min) !== null || num(fl.max) !== null) : !!(fl.vals && fl.vals.length);
+  }
+  function buildOps(ast, st) {
+    const ops = [];
+    for (const [colId, fl] of activeFilters(st)) {
+      if (!isSrvFilter(ast, colId, fl)) continue;
+      const m = srvFilter(colId);
+      const v = { filterId: m.f.id, type: m.f.type };
+      if (m.p) v.period = m.p;
+      if (m.f.type === 'range') {
+        const sc = fixedScale(ast, colId) || fl.scale || 1;
+        const mn = num(fl.min), mx = num(fl.max);
+        v.config = { target: { min: mn === null ? null : mn / sc, max: mx === null ? null : mx / sc } };
+      } else {
+        const opts = (m.f.setup && m.f.setup.options) || [];
+        const vals = (fl.vals || []).map((l) => { const o = opts.find((x) => x.label === l || x.value === l); return o ? o.value : null; }).filter(Boolean);
+        if (!vals.length) continue;
+        v.config = { target: vals };
+      }
+      ops.push({ op: 'add', path: '', value: v });
+    }
+    return ops;
+  }
+  // allinea i filtri da mandare a TR e, se sono cambiati, ricarica lo screener da capo
+  function syncServer(ast) {
+    if (!isServer(ast)) return;
+    const id = screenerIdOf(ast), st = state.get(ast);
+    if (!id || !st) return;
+    const ops = buildOps(ast, st);
+    const key = JSON.stringify(ops);
+    srvOps.set(id, ops);
+    if ((srvKey.get(id) || '[]') === key) { srvKey.set(id, key); return; }
+    srvKey.set(id, key);
+    const qc = qClient();
+    try { if (qc) qc.resetQueries({ predicate: (q) => q.queryKey && q.queryKey[0] === 'screenerInstrumentsInfinite' && q.queryKey[1] === id }); } catch (e) { /* al prossimo giro */ }
+  }
+  const nativeFetch = window.fetch;
+  window.fetch = function (input, init) {
+    try {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const m = /\/screeners\/api\/v2\/screeners\/([0-9a-f-]{36})\/items\/query/.exec(url);
+      const ops = m && srvOps.get(m[1]);
+      const method = String((init && init.method) || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      if (ops && ops.length && method === 'POST') {
+        return (async () => {
+          const body = init && init.body !== undefined ? init.body : (input instanceof Request ? await input.clone().text() : '');
+          let arr = null;
+          try { arr = JSON.parse(typeof body === 'string' && body ? body : '[]'); } catch (e) { arr = null; }
+          if (!Array.isArray(arr)) return nativeFetch.call(window, input, init);
+          const keyOf = (o) => (o && o.value ? o.value.filterId + '|' + (o.value.period || '') : '');
+          const mine = new Set(ops.map(keyOf));
+          const nb = JSON.stringify(arr.filter((o) => !mine.has(keyOf(o))).concat(ops));
+          if (input instanceof Request) return nativeFetch.call(window, new Request(input, Object.assign({}, init || {}, { body: nb })));
+          return nativeFetch.call(window, input, Object.assign({}, init || {}, { body: nb }));
+        })();
+      }
+    } catch (e) { /* richiesta originale */ }
+    return nativeFetch.call(window, input, init);
+  };
 
   /* ---------- colonne performance 1 settimana / 1 mese / 3 mesi (dati Trade Republic) ---------- */
   // Netto atteso (stima annua composta, poi orizzonte):
@@ -595,7 +699,7 @@
       const mn = num(f.min), mx = num(f.max);
       if (mn !== null || mx !== null) {
         if (typeof v !== 'number') return false;
-        const x = colId === 'inceptionDate' ? Math.floor(v / 12) : v * (f.scale || 1);
+        const x = colId === 'inceptionDate' ? Math.floor(v / 12) : v * (fixedScale(ast, colId) || f.scale || 1);
         if (mn !== null && x < mn) return false;
         if (mx !== null && x > mx) return false;
       }
@@ -610,7 +714,7 @@
     if (!force && cur === st.view) return;
     const base = st.view && cur === st.view ? st.orig : cur;
     st.orig = base;
-    const fl = activeFilters(st);
+    const fl = activeFilters(st).filter(([c, f]) => !isSrvFilter(ast, c, f));
     let arr = fl.length ? base.filter((r) => passes(ast, r, fl)) : base;
     if (st.key) {
       const vc = SORT_AS[st.key] || st.key;
@@ -711,10 +815,27 @@
   }
 
   function colMeta(ast, colId) {
+    const sf = isServer(ast) ? srvFilter(colId) : null;
+    if (sf) {
+      const sc = srvCol(colId);
+      const pct = !!(sc && sc.type === 'PERCENTAGE');
+      let scale = pct ? 100 : 1, unit = pct ? '%' : '';
+      if (!pct && sf.f.type === 'range') {
+        const k = accessor(ast, colId);
+        let max = 0;
+        for (const r of baseRows(ast)) { const v = r[k]; if (typeof v === 'number' && Math.abs(v) > max) max = Math.abs(v); }
+        if (max > 1e7) { scale = 1e-6; unit = 'Mln'; }
+      }
+      let label = (sc && sc.label) || headerText(colId) || colId;
+      if (unit) label += ' (' + unit + ')';
+      if (sf.f.type === 'select') return { colId, kind: 'enum', scale: 1, isLive: false, label, options: ((sf.f.setup && sf.f.setup.options) || []).map((o) => [o.label, null]), server: true };
+      return { colId, kind: 'num', scale, isLive: false, label, options: null, server: true };
+    }
     const key = accessor(ast, colId);
     const isLive = liveIds.has(colId);
     let kind = 'num', scale = 1, unit = '', options = null;
     if (colId === 'inceptionDate') kind = 'year';
+    else if (fixedScale(ast, colId)) { scale = 100; unit = '%'; }
     else if (!isLive) {
       const vals = baseRows(ast).map((r) => r[key]).filter((v) => v !== null && v !== undefined && v !== '');
       if (vals.length && typeof vals[0] !== 'number') {
@@ -731,7 +852,8 @@
         else if (max > 1e7) { scale = 1e-6; unit = 'Mln'; }
       }
     }
-    let label = LABELS[colId] || headerText(colId) || colId;
+    const sc0 = isServer(ast) ? srvCol(colId) : null;
+    let label = LABELS[colId] || (sc0 && sc0.label) || headerText(colId) || colId;
     if (!LABELS[colId] && unit) label += ' (' + unit + ')';
     return { colId, kind, scale, isLive, label, options };
   }
@@ -752,6 +874,7 @@
     st.timer = setTimeout(() => {
       applyView(ast, true);
       save(ast, st);
+      syncServer(ast);
       refreshCount();
       updateButton();
       if (baseRows(ast).length < total(ast)) loadAll(ast);
@@ -795,7 +918,7 @@
     }
     head.appendChild(el('span', { className: 'trf-count' }));
     const reset = el('button', { type: 'button', textContent: 'Azzera filtri' });
-    reset.addEventListener('click', () => { st.filters = {}; save(ast, st); applyView(ast, true); updateButton(); buildPanel(); });
+    reset.addEventListener('click', () => { st.filters = {}; st.extra = new Set(); save(ast, st); applyView(ast, true); syncServer(ast); updateButton(); buildPanel(); });
     const close = el('button', { type: 'button', textContent: 'Chiudi' });
     close.addEventListener('click', () => { panel.style.display = 'none'; });
     head.appendChild(reset);
@@ -807,13 +930,45 @@
       loadAll(ast);
     }
 
-    for (const col of ast.props.columns) {
-      if (col.id === 'sparkline') continue;
+    const srv = isServer(ast);
+    const list = ast.props.columns.map((c) => c.id).filter((id) => id !== 'sparkline' && id !== 'local.sparkline1d');
+    const extra = st.extra || (st.extra = new Set());
+    if (srv) for (const k of [...Object.keys(st.filters), ...extra]) if (!list.includes(k) && srvFilter(k)) list.push(k);
+    if (srv && srvOptions()) {
+      const o = srvOptions();
+      const add = el('div', { className: 'trf-row' });
+      add.appendChild(el('div', { className: 'trf-label' }, ['Aggiungi filtro su qualsiasi indicatore TR (tutto il mercato)']));
+      const dl = el('datalist', { id: 'trf-dl' });
+      const byLabel = new Map();
+      for (const c of o.cols.values()) {
+        if (!c || !c.label || list.includes(c.name) || !srvFilter(c.name)) continue;
+        const lab = c.label + ' — ' + c.name;
+        byLabel.set(lab, c.name);
+        dl.appendChild(el('option', { value: lab }));
+      }
+      const inp = el('input', { type: 'text', className: 'trf-wide', placeholder: 'cerca: ADR %, RSI, volume, P/E, utili…' });
+      inp.setAttribute('list', 'trf-dl');
+      inp.addEventListener('change', () => { const id = byLabel.get(inp.value); if (!id) return; extra.add(id); buildPanel(); });
+      add.appendChild(inp);
+      add.appendChild(dl);
+      panel.appendChild(add);
+    }
+    if (srv) panel.appendChild(el('div', { className: 'trf-note', textContent: 'Clic su un\'intestazione: ordina tutto il mercato. Filtri «tutto il mercato» calcolati da Trade Republic; gli altri solo sui 100 titoli caricati.' }));
+
+    for (const colId of list) {
+      const col = { id: colId };
       const m = colMeta(ast, col.id);
       const f = st.filters[col.id] || {};
       const row = el('div', { className: 'trf-row' + (isActive(f) ? ' trf-on' : '') });
       const lab = el('div', { className: 'trf-label' }, [m.label]);
       if (m.isLive) lab.appendChild(el('small', { textContent: ' · solo valori gia comparsi a schermo' }));
+      if (srv) lab.appendChild(el('small', { textContent: m.server ? ' · tutto il mercato' : ' · solo titoli caricati' }));
+      if (srv && !ast.props.columns.some((c) => c.id === colId)) {
+        const rm = el('button', { type: 'button', textContent: 'Rimuovi' });
+        rm.style.marginLeft = '6px';
+        rm.addEventListener('click', () => { delete st.filters[colId]; extra.delete(colId); save(ast, st); applyView(ast, true); syncServer(ast); updateButton(); buildPanel(); });
+        lab.appendChild(rm);
+      }
       row.appendChild(lab);
 
       if (m.kind === 'num' || m.kind === 'year') {
@@ -839,7 +994,7 @@
             if (cb.checked) chosen.add(v); else chosen.delete(v);
             setFilter(ast, col.id, { vals: [...chosen] }, row);
           });
-          box.appendChild(el('label', null, [cb, ' ' + v + ' (' + n + ')']));
+          box.appendChild(el('label', null, [cb, ' ' + v + (n == null ? '' : ' (' + n + ')')]));
         }
         row.appendChild(box);
       }
@@ -875,6 +1030,24 @@
     const ast = findASTs().find((a) => a.props.columns.some((c) => c.id === colId) && matches(a, box));
     if (!ast) return;
     const col = ast.props.columns.find((c) => c.id === colId);
+    if (isServer(ast) && !PERF_BY_ID[colId]) {
+      let sortId = col && col.enableSorting ? colId : null;
+      if (!sortId && colId === 'local.sparkline1d') sortId = ['technical.deltaClosingPricePctToday', 'technical.deltaClosingPricePct1d'].find((x) => ast.props.columns.some((c) => c.id === x && c.enableSorting)) || null;
+      const dt = ast._dt;
+      if (sortId && dt && dt.vnode && dt.vnode.props && typeof dt.vnode.props.onSortingChange === 'function') {
+        e.stopPropagation();
+        e.preventDefault();
+        const cur = (dt.props.sorting || [])[0];
+        const direction = cur && cur.id === sortId && cur.direction === 'desc' ? 'asc' : 'desc';
+        const st0 = getState(ast);
+        st0.key = null;
+        save(ast, st0);
+        applyView(ast, true);
+        if (box) box.querySelectorAll('[data-trsort]').forEach((x) => x.removeAttribute('data-trsort'));
+        try { dt.vnode.props.onSortingChange([{ id: sortId, direction }]); } catch (err) { /* ordinamento non riuscito */ }
+        return;
+      }
+    }
     if (col && col.enableSorting) return;
     e.stopPropagation();
 
@@ -930,6 +1103,7 @@
       lastScan = Date.now();
       astCache = findASTs();
       astCache.forEach(getState);
+      astCache.forEach((a) => { try { syncServer(a); } catch (e) { /* riprova al giro dopo */ } });
       astCache.forEach((a) => { try { ensureColumns(a); } catch (e) { /* riprova al giro dopo */ } });
       astCache.forEach((a) => { for (const r of baseRows(a)) rowByIsin.set(String(r.isin || r.id), r); });
       updateButton();

@@ -505,7 +505,7 @@
     return 'Vademecum · orizzonte ' + SEL_H[hi].label +
       '\nAzioni: valore scambiato 5G > 300 k EUR; range 52S e SMA 200 ' + m('trend') + ', EPS, free cash flow, debito/EBITDA ' + m('fond') + ', netto atteso F6 ' + m('prezzo') + '; classe A >= ' + VAD_C.s.a[hi] + ', B >= ' + VAD_C.s.b[hi] +
       '\nETF: dimensione > 50 Mln; range 52S e SMA 200 ' + m('trend') + ', tipo e TER ' + m('strut') + ', netto atteso F7 ' + m('prezzo') + '; classe A >= ' + VAD_C.e.a[hi] + ', B >= ' + VAD_C.e.b[hi] +
-      '\nIn lista classi A e B (C escluse). Ordine: punteggio %, a parita netto atteso F6/F7.';
+      '\nIn lista classi A e B (C escluse). Ordine: punteggio %, a parita prima prezzo piu conveniente (Convenienza prezzo), poi netto atteso a 5 anni piu alto.';
   }
   function selBar() {
     const sels = astCache.filter((a) => isSelEtf(a) || isSelStockAst(a));
@@ -1538,14 +1538,14 @@
       const vc = SORT_AS[st.key] || st.key;
       const key = accessor(ast, vc);
       const sc = PERF_BY_ID[vc] && PERF_BY_ID[vc].fmt === 'score';
-      // a parita di punteggio: prima netto atteso medio 3 e 5 anni piu alto (include la convenienza del prezzo),
-      // poi prezzo piu conveniente (punteggio convenienza del documento piu alto)
+      // a parita di punteggio (richiesta utente 7/12): prima il prezzo piu conveniente (punteggio
+      // "Convenienza prezzo" del documento piu alto), poi il netto atteso a 5 anni piu alto; dato mancante in fondo
       const tie = (r) => {
-        const v = vad(r, PERF_BY_ID[vc].hi === undefined ? selH : PERF_BY_ID[vc].hi);
-        return [v && typeof v.net === 'number' ? v.net : -1e9, 0];
+        const c = convScore(r), n = expected(r, 5);
+        return [c ? c.pct : -1e9, typeof n === 'number' && isFinite(n) ? n : -1e9];
       };
       const dec = arr.map((r, i) => [val(r, vc, key), i, r, sc ? tie(r) : null]);
-      dec.sort((x, y) => cmp(x[0], y[0], st.dir) || (sc ? (y[3][0] - x[3][0]) || (x[3][1] - y[3][1]) : 0) || x[1] - y[1]);
+      dec.sort((x, y) => cmp(x[0], y[0], st.dir) || (sc ? (y[3][0] - x[3][0]) || (y[3][1] - x[3][1]) : 0) || x[1] - y[1]);
       arr = dec.map((d) => d[2]);
     }
     if (cur === st.view && sameRows(cur, arr)) return;

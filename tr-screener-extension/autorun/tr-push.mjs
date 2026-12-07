@@ -18,7 +18,7 @@ const topic = createHash('sha256').update(tag).digest('base64url').slice(0, 24);
 let sent = 0, failed = 0;
 for (const s of subs) {
   try {
-    const r = await sendPush(s, { kind: 'test', tag, title, body, at: Date.now(), url: `${SITE}/segnali/` }, keys, { subject: `${SITE}/`, ttl, topic });
+    const r = await sendPush(s, { kind: 'test', src: 'tr', tag, title, body, at: Date.now(), url: `${SITE}/segnali/` }, keys, { subject: `${SITE}/`, ttl, topic });
     if (r.ok) sent++; else { failed++; console.error(`rifiutata HTTP ${r.status}`); }
   } catch (e) { failed++; console.error(String(e.message).split('\n')[0]); }
 }

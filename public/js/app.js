@@ -6473,4 +6473,48 @@ window.trmcSelfCheck = () => {
   };
 };
 
+// Notifiche push di TR Segnali con TR Monte Carlo aperta in primo piano: se le notifiche sono state attivate da dentro
+// questa app (pagina Segnali aperta da qui), iOS le consegna a TR Monte Carlo ma non mostra il banner con l'app aperta.
+// Il service worker di segnali/ manda il messaggio a tutte le finestre: qui compare un riquadro con la notifica.
+function pushBanner(it) {
+  let b = document.getElementById('push-banner');
+  if (!b) {
+    b = document.createElement('div');
+    b.id = 'push-banner';
+    b.setAttribute('role', 'alert');
+    b.style.cssText = 'position:fixed;left:10px;right:10px;top:calc(env(safe-area-inset-top,0px) + 10px);z-index:99999;background:#fff;color:#111;border:2px solid #111;border-radius:12px;padding:12px 14px;box-shadow:0 8px 30px rgba(0,0,0,.35);max-height:70vh;overflow:auto;font-size:.95rem';
+    document.body.appendChild(b);
+    b.addEventListener('click', (e) => {
+      if (e.target.closest('[data-tr]')) {
+        e.preventDefault();
+        let left = false;
+        const away = () => { left = true; };
+        document.addEventListener('visibilitychange', away, { once: true });
+        setTimeout(() => { if (!left && !document.hidden) location.href = 'https://app.traderepublic.com/'; }, 1500);
+        location.href = 'traderepublic://';
+        return;
+      }
+      if (e.target.closest('[data-list]')) return;
+      b.hidden = true;
+    });
+  }
+  const btn = 'display:inline-block;margin:8px 8px 0 0;padding:6px 12px;border-radius:8px;text-decoration:none;font-weight:600;font-size:.88rem';
+  b.innerHTML = `<b>${esc(it.title || 'TR Segnali')}</b><div style="white-space:pre-line;margin-top:4px">${esc(it.body || '')}</div>`
+    + `<a href="https://app.traderepublic.com/" data-tr style="${btn};background:#111;color:#fff">Apri Trade Republic</a>`
+    + `<a href="segnali/" data-list style="${btn};border:1px solid #111;color:#111">Tutte le notifiche</a>`
+    + '<div style="margin-top:6px;color:#666;font-size:.78rem">Tocca per chiudere</div>';
+  b.hidden = false;
+  clearTimeout(pushBanner.t);
+  if (it.kind !== 'buy' && it.kind !== 'sell') pushBanner.t = setTimeout(() => { b.hidden = true; }, 30000);
+}
+try {
+  if (navigator.serviceWorker) {
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      const it = e.data && (e.data.type === 'segnale' || e.data.type === 'apri') ? e.data.item : null;
+      if (it && document.visibilityState === 'visible') pushBanner(it);
+    });
+    navigator.serviceWorker.startMessages?.();
+  }
+} catch { /* service worker non disponibile */ }
+
 main();

@@ -22,7 +22,10 @@ async function remember(item) {
   const old = await cache.match(KEY).then((r) => (r ? r.json() : [])).catch(() => []);
   const from = sessionStart();
   const same = (i) => item.symbol && (i.symbol === item.symbol || (!i.symbol && item.isin && i.isin === item.isin));
-  const list = [item, ...old.filter((i) => i.at >= from && !same(i))].slice(0, MAX);
+  // le notifiche Trade Republic (src 'tr', sezione a parte nella pagina) restano 7 giorni
+  const isTR = (i) => i.src === 'tr' || /^\S*\s*(Trade Republic|TR Screener|Portafoglio|Avvisi portafoglio|Telefono registrato)/.test(String(i.title || ''));
+  const keep = (i) => (isTR(i) ? i.at >= Date.now() - 7 * 86400e3 : i.at >= from);
+  const list = [item, ...old.filter((i) => keep(i) && !same(i))].slice(0, MAX);
   await cache.put(KEY, new Response(JSON.stringify(list), { headers: { 'content-type': 'application/json' } }));
   // app aperta in primo piano: iOS non mostra il banner di sistema, quindi la pagina mostra il suo avviso
   for (const c of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) c.postMessage({ type: 'segnale', item });
@@ -36,7 +39,7 @@ self.addEventListener('push', (e) => {
     m = { title: 'TR Segnali', body: e.data ? e.data.text() : '' };
   }
   const title = m.title || 'TR Segnali';
-  const item = { kind: m.kind || 'info', cat: m.cat || null, symbol: m.symbol || null, title, body: m.body || '', isin: m.isin || null, at: m.at || Date.now() };
+  const item = { kind: m.kind || 'info', cat: m.cat || null, symbol: m.symbol || null, title, body: m.body || '', isin: m.isin || null, at: m.at || Date.now(), tag: m.tag || null, src: m.src || (/^tr-/.test(String(m.tag || '')) ? 'tr' : null) };
   // sul telefono: stessa etichetta per lo stesso strumento (la nuova sostituisce la vecchia); quelle delle sedute passate si chiudono
   const closeOld = async () => {
     try {
@@ -60,12 +63,12 @@ self.addEventListener('notificationclick', (e) => {
   n.close();
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (list) => {
-      for (const c of list) {
-        if (c.url.includes('/segnali') && 'focus' in c) {
-          const w = await c.focus();
-          (w || c).postMessage({ type: 'apri', item });
-          return w;
-        }
+      // prima la pagina Segnali, poi qualunque finestra aperta (anche TR Monte Carlo, che mostra lo stesso riquadro)
+      const c = list.find((x) => x.url.includes('/segnali') && 'focus' in x) || list.find((x) => 'focus' in x);
+      if (c) {
+        const w = await c.focus().catch(() => null);
+        (w || c).postMessage({ type: 'apri', item });
+        return w;
       }
       return self.clients.openWindow('./?n=' + item.at);
     }),

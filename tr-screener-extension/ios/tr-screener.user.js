@@ -266,11 +266,20 @@
     return (dyv === null ? 0 : dyv) + f3 + (Math.pow(ref / pe, 1 / Math.max(1, N)) - 1) * 100;
   }
   // F7 ETF (annuo, lordo): 100 / P/E indice + 1,5 - TER %
+  // ETF obbligazionari: TR da il P/E degli emittenti, che non misura il rendimento di un fondo di obbligazioni
+  // (F7 dava +11% annuo a un high yield con cedola 6,5%): per questi si usa il rendimento cedolare - TER
+  const isBondEtf = (r) => /fixed/i.test(String(r.etfType || '')) || /obbligaz/i.test(String(r.sector || '')) || /\bbond|treasur|govt|gilt|\btips\b|aggregate|corporate|high yield|floating rate|t-bill|money market/i.test(String(r.name || '') + ' ' + String(r.underlyingIndex || ''));
   function etfGross(r) {
+    const t = SN(r, 'ter'), ter = t === null ? 0 : t * 100;
+    if (isBondEtf(r)) {
+      let y = SN(r, 'yield');
+      if (y === null) return null;
+      if (y < 0.3) y *= 100;
+      return y > 0 && y <= 9 ? y - ter : null; // fuori scala nei dati TR (es. 14,6%): n.d.
+    }
     const pe = SN(r, 'peRatio');
     if (!(pe > 0)) return null;
-    const t = SN(r, 'ter');
-    return 100 / pe + 1.5 - (t === null ? 0 : t * 100);
+    return 100 / pe + 1.5 - ter;
   }
   // netto sull'orizzonte: crescita annua composta per h anni, poi 26% di imposta sul guadagno (x 0,74)
   function vadNet(G, h) {

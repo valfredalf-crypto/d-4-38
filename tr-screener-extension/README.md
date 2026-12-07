@@ -37,6 +37,17 @@ Schede «Azioni selezionate» e «ETF selezionati» (v5.0-5.1)
   (sotto la media aggiunge, sopra toglie); azioni: colonne TR, ETF: media 200 giorni dallo storico confrontata
   col prezzo live TR; se lo strumento e in calo (1 mese e 3 mesi negativi) il prezzo basso non da bonus e si
   sconta meta del ribasso a 3 mesi (in proporzione all'orizzonte)
+- colonna e filtro "Convenienza prezzo (% punti documento)" (azioni ed ETF), dal documento
+  "Convenienza_prezzo_azioni_ETF": 2 punti conveniente / 1 neutro / 0 caro, parametri #1 e #2 doppi.
+  Azioni: P/E vs mediana del settore, PEG (P/E / crescita EPS annuale), Prezzo/FCF, EV/EBITDA, upside prezzo
+  obiettivo, P/B (banche e assicurazioni: P/B al primo posto), rendimento dividendo, posizione nel range 52S.
+  ETF: TER, (P/E vs storico indice: non disponibile in TR), spread, dimensione, prezzo vs SMA 200G, range 52S,
+  rendimento dividendo del portafoglio. Punteggio in % dei punti possibili coi dati disponibili; fasce azioni
+  allargate (P/E vs settore 0,85/1,3; PEG 1,5/3; P/FCF 20/35; EV/EBITDA 10/18; P/B 2/6; range 20-60%) perche
+  con quelle del documento il 49% delle azioni risultava caro. Il netto atteso usa questo punteggio: 50% = neutro,
+  fino a +/-25% x quota di rientro dell'orizzonte; azioni care sui primi due parametri escluse da Azioni selezionate
+- colonna e filtro "Ultimo prezzo / NAV (%)": ETF = prezzo live TR / NAV ufficiale TR (del giorno prima; non tutti
+  gli ETF lo hanno in TR); azioni = prezzo / patrimonio netto per azione (P/B x 100)
 - storico pluriennale limitato a +/-20% annuo e con peso 25% fino a 1 anno, 15% a 3 anni, 10% a 5 anni
   (dopo rialzi molto forti non viene proiettato nel futuro); ETF obbligazionari con rendimento TR oltre il 9%
   (dato anomalo) usano un valore prudente del 3,5%

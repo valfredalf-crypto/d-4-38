@@ -768,11 +768,12 @@
   /* ---------- SELEZIONE 2: netto atteso v2 (richiesta utente 7/12/2026) ----------
      Rendimento annuo atteso (metodo "building block" di Grinold-Kroner / Bogle, usato per le stime a lungo termine):
        b = dividendo % + crescita utili (che rallenta verso il 4% nominale) + rivalutazione/svalutazione del P/E
-           verso il P/E equo in 10 anni - TER - bollo 0,2% - sigma^2/2 (la volatilita abbassa il rendimento composto)
+           verso il P/E equo in 10 anni - TER - bollo 0,2% - sigma^2/4 (max 4%; azioni sigma minima 15%)
        crescita: meta utili trattenuti x redditivita (ROE x (1 - payout)), meta 4% nominale; ETF: ROE = P/B / P/E;
        azioni: media con la crescita EPS degli ultimi anni; limiti -3% / +9% annuo
-       P/E equo: ETF radice(18 x P/E mediano degli ETF dello stesso settore) fra 12 e 28; azioni radice(16 x P/E
-       mediano del settore) fra 10 e 30
+       P/E equo: ETF radice(18 x P/E mediano degli ETF dello stesso settore) fra 12 e 28 (ETF settoriali/tematici:
+       a meta strada con il proprio P/E); azioni radice(16 x P/E mediano del settore) fra 10 e 30; in 10 anni il P/E
+       chiude meta della distanza. Dividendo al massimo 90% degli utili (100/P/E).
      Breve periodo (solo il primo anno, una tantum): tendenza (prezzo vs SMA 200) e posizione nel range 52S
        (alta = forza, per ETF e azioni: effetto "vicinanza al massimo 52 settimane", George-Hwang 2004) + 25%
        dell'upside verso il prezzo obiettivo degli analisti (azioni, upside oltre +/-80% = dato scartato).
@@ -786,6 +787,7 @@
      ~37% con la ritenuta) e reinvestiti. Stima statistica (scarto tipico +/- sigma x radice(anni)), non una previsione. */
   const M2_IDS = ['m2_6m', 'm2_1y', 'm2_3y', 'm2_5y'];
   const M2_CRIT = [{ pe: 26, ter: 0.6, dev: 0, pos: 50 }, { pe: 20, ter: 0.3, dev: -10, pos: 25 }];
+  const M2_STYLE = /income|yield|dividend|value|quality|momentum|min(imum)? ?vol|equal ?weight|factor|aristocrat/i; // ETF di stile: P/E diverso dal mercato per costruzione
   const M2_MIN = 3; // criteri della tabella da rispettare (su 4)
   const m2CritTxt = (hi) => { const c = M2_CRIT[hi < 2 ? 0 : 1]; return 'almeno ' + M2_MIN + ' su 4 fra P/E < ' + c.pe + ', TER < ' + String(c.ter).replace('.', ',') + '%, prezzo vs SMA 200 > ' + c.dev + '%, range 52S > ' + c.pos + '%'; };
   // media crescita EPS (attuale, FY-1, FY-2, FY-3) in %, ogni anno limitato a -50 / +100 (valori estremi = dati anomali)
@@ -852,10 +854,15 @@
     const x = m2In(r);
     const P = [];
     let b, mom = 0, div = 0, govt = false;
-    const sig = x.sig, drag = sig * sig / 2 * 100;
+    // volatilita: meta del "variance drag" (sigma^2/4, massimo 4% annuo). Dividendo + crescita + rivalutazione stimano
+    // gia un rendimento composto; la penalita residua riflette l'effetto bassa volatilita (Ang et al. 2006).
+    // Verifica 7/12: con sigma^2/2 pieno NVIDIA (sigma 49%) aveva -12% annuo solo di volatilita.
+    const sig = x.etf ? x.sig : Math.max(0.15, x.sig), drag = Math.min(4, sig * sig / 4 * 100);
     if (x.bond) {
       let y = x.dy;
       if (y === null || !(y > 0 && y <= 9)) return { net: null, why: 'rendimento cedolare non disponibile' };
+      // oltre 6,5% solo high yield / emergenti (TIPS 10+ con 8,7%: dato TR che include l'inflazione maturata)
+      if (y > 6.5 && !/high yield|\bhy\b|emerging|\bem\b|frontier/i.test(name + ' ' + String(r.underlyingIndex || ''))) return { net: null, why: 'dato Trade Republic dubbio: rendimento cedolare ' + r2(y) + '% per obbligazioni non high yield' };
       govt = GOV_RE.test(name + ' ' + String(r.underlyingIndex || ''));
       const ter = x.ter || 0;
       b = y - ter - 0.2;
@@ -868,7 +875,8 @@
       if (x.bad) return { net: null, why: 'dato Trade Republic dubbio: ' + x.bad };
       if (pe === null) return { net: null, why: x.peRaw !== null && x.peRaw <= 0 ? 'utili negativi (P/E < 0)' : 'P/E non disponibile' };
       const pb = x.etf ? SN(r, 'pbRatio') : SN(r, 'fundamental.pbRatio');
-      const dy = x.dy !== null ? clamp(x.dy, 0, 12) : clamp(45 / pe, 0, 6); // ETF ad accumulo senza dato: payout 45%
+      // dividendo oltre il 90% degli utili non e sostenibile (fondi 'SuperDividend' 8-11%: verifica 7/12)
+      const dy = x.dy !== null ? clamp(Math.min(x.dy, 90 / pe), 0, 8) : clamp(45 / pe, 0, 6); // ETF ad accumulo senza dato: payout 45%
       const payout = clamp(dy * pe / 100, 0, 1);
       let roe = null;
       if (x.etf) roe = pb > 0 ? pb / pe : null;
@@ -884,8 +892,16 @@
       let fade = 0; for (let t = 1; t <= yrs; t++) fade += Math.pow(0.8, t); fade /= yrs;
       const g = 4 + (g0 - 4) * fade;
       let fair;
-      if (x.etf) { const m = etfSecPE[r.sector || '?']; fair = clamp(Math.sqrt(18 * (m || 18)), 12, 28); } else fair = clamp(Math.sqrt(16 * (secPE[r[SECK]] || 16)), 10, 30);
-      const v = (Math.pow(clamp(fair / pe, 0.5, 2), 0.1) - 1) * 100;
+      if (x.etf) {
+        const m = etfSecPE[r.sector || '?'];
+        fair = clamp(Math.sqrt(18 * (m || 18)), 12, 28);
+        // ETF settoriali, tematici, dividendo/value: P/E basso o alto e in parte strutturale -> equo a meta strada
+        if (etfKind(r) < 2 || M2_STYLE.test(String(r.name || '') + ' ' + String(r.underlyingIndex || ''))) fair = Math.sqrt(fair * pe);
+      } else fair = clamp(Math.sqrt(16 * (secPE[r[SECK]] || 16)), 10, 30);
+      // si ipotizza che in 10 anni il P/E chiuda meta della distanza dall'equo (rientro prudente, verifica 7/12:
+      // con il rientro completo gli ETF value/dividendo avevano +5-7% annuo solo di rivalutazione)
+      // rapporto limitato a 0,67-1,5: P/E molto bassi sono spesso utili di picco (ciclici: petrolio, navi)
+      const v = (Math.pow(1 + 0.5 * (clamp(fair / pe, 0.67, 1.5) - 1), 0.1) - 1) * 100;
       const ter = x.ter || 0;
       b = dy + g + v - ter - 0.2 - drag;
       div = x.etf ? (/distrib/i.test(String(r.distribution || '')) ? dy : 0) : dy;
@@ -904,7 +920,17 @@
         if (de !== null && !BANK_RE.test(String(r[SECK] || '')) && de > 4) { const pn = de > 6 ? 2 : 1; b -= pn; P.push(['Debito/EBITDA ' + r2(de), -pn]); }
       }
     }
-    if (!x.bond) P.push(['= rendimento annuo atteso', b]);
+    if (!x.bond) {
+      // prudenza statistica (shrinkage verso la media di mercato 6%): le stime sui singoli titoli spiegano poco della
+      // varianza futura, avvicinarle alla media riduce l'errore. lambda parte da 0,75 ETF / 0,5 azioni e si ricalibra
+      // da solo con le previsioni scadute del registro (m2Calibrate): piu dati = lambda piu preciso.
+      const k = x.etf ? 'etf' : 'azioni', lam = m2Lam(k);
+      const raw = b;
+      b = 6 + lam * (b - 6);
+      mom *= lam;
+      P.push(['Stima del modello', raw], ['Prudenza statistica (lambda ' + String(lam).replace('.', ',') + ' verso media 6%' + (m2Cal[k] && m2Cal[k].n ? ', ' + m2Cal[k].n + ' verifiche' : ', in attesa di verifiche') + ')', b - raw]);
+      P.push(['= rendimento annuo atteso', b]);
+    }
     if (mom) P.push(['Tendenza/range (primo anno, una tantum)', mom]);
     // simulazione anno per anno: dividendi tassati e reinvestiti, plusvalenza tassata alla vendita
     const tDiv = x.etf ? 0.26 : (/^IT/.test(String(r.isin || '')) ? 0.26 : 0.371);
@@ -958,6 +984,7 @@
       m.set(String(r.isin), { s: Math.round((0.5 * nr.get(i) + 0.5 * pm) * 10) / 10, ps, nr: nr.get(i), pm });
     });
     m2Sc = { hi, m };
+    if (m2LogDue('azioni')) m2Log('azioni', items.filter((r, i) => nets[i] !== null && (SN(r, 'technical.trAvgDailyValueTraded5d') || 0) >= 1e4));
     return items.filter((r, i) => nets[i] !== null && (SN(r, 'technical.trAvgDailyValueTraded5d') || 0) >= 1e4);
   }
   function m2ScoreVal(r) {
@@ -1339,6 +1366,122 @@
     saveTrend();
   }
 
+
+  /* ---------- registro previsioni selezione 2 (richiesta utente 7/12/2026: verifica nel tempo) ----------
+     Una volta al giorno si salvano (IndexedDB della pagina, nessun limite pratico di spazio) prezzo e netto atteso
+     v2 a 6M/1A/3A/5A degli strumenti in lista. window.__trsortM2Check() confronta le previsioni scadute con i
+     prezzi TR attuali (guadagno di prezzo dopo il 26%; per ETF a distribuzione e azioni mancano i dividendi). */
+  function m2Db() {
+    return new Promise((res, rej) => {
+      const o = indexedDB.open('trsort-m2log', 1);
+      o.onupgradeneeded = () => { o.result.createObjectStore('snap', { keyPath: 'k' }); };
+      o.onsuccess = () => res(o.result);
+      o.onerror = () => rej(o.error);
+    });
+  }
+  const dayKey = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+  let m2LogBusy = false;
+  const m2LogDue = (kind) => !m2LogBusy && localStorage.getItem('trsort.m2log.' + kind) !== dayKey();
+  // calibrazione: lambda = media pesata fra il valore iniziale (peso 300 osservazioni) e la pendenza osservata
+  // fra guadagno reale e previsto nelle previsioni scadute (6 mesi e 1 anno), limitata a 0,1-1,2
+  const M2_LAM0 = { etf: 0.75, azioni: 0.5 };
+  let m2Cal = {};
+  try { m2Cal = JSON.parse(localStorage.getItem('trsort.m2cal') || '{}') || {}; } catch (e) { m2Cal = {}; }
+  function m2Lam(k) { const c = m2Cal[k]; return c && c.n > 0 ? c.l : M2_LAM0[k]; }
+  async function m2Calibrate() {
+    const day = dayKey();
+    if (localStorage.getItem('trsort.m2cal.d') === day) return;
+    try { localStorage.setItem('trsort.m2cal.d', day); } catch (e) { /* spazio pieno */ }
+    let all = [];
+    try { const db = await m2Db(); all = await new Promise((res) => { const t = db.transaction('snap'); const rq = t.objectStore('snap').getAll(); rq.onsuccess = () => res(rq.result || []); rq.onerror = () => res([]); }); db.close(); } catch (e) { return; }
+    const acc = {};
+    for (const sn of all) {
+      const age = (Date.now() - sn.t) / 864e5;
+      for (const [h, col, days] of [[0.5, 2, 182], [1, 3, 365]]) {
+        if (age < days) continue;
+        for (const row of sn.rows) {
+          const e = perf[row[0]];
+          if (!e || e.f || !(e.px > 0) || row[col] === null) continue;
+          const g = e.px / row[1] - 1, real = (g > 0 ? g * 0.74 : g) * 100 / h, pred = row[col] / h;
+          const a = acc[sn.kind] = acc[sn.kind] || { n: 0, sx: 0, sy: 0, sxx: 0, sxy: 0 };
+          a.n++; a.sx += pred; a.sy += real; a.sxx += pred * pred; a.sxy += pred * real;
+        }
+      }
+    }
+    const out = {};
+    for (const k of Object.keys(M2_LAM0)) {
+      const a = acc[k];
+      if (!a || a.n < 30) continue;
+      const vx = a.sxx / a.n - (a.sx / a.n) ** 2;
+      if (!(vx > 1e-6)) continue;
+      const slope = (a.sxy / a.n - (a.sx / a.n) * (a.sy / a.n)) / vx;
+      const l0 = M2_LAM0[k];
+      // la pendenza misura quanto le differenze previste si realizzano: si moltiplica per il lambda attuale
+      const obs = clamp(slope * m2Lam(k), 0.1, 1.2);
+      out[k] = { l: Math.round(clamp((300 * l0 + a.n * obs) / (300 + a.n), 0.1, 1.2) * 100) / 100, n: a.n, slope: Math.round(slope * 100) / 100, t: Date.now() };
+    }
+    if (Object.keys(out).length) { m2Cal = Object.assign({}, m2Cal, out); try { localStorage.setItem('trsort.m2cal', JSON.stringify(m2Cal)); } catch (e) { /* spazio pieno */ } perfDirty = true; }
+  }
+  window.__trsortM2Cal = () => ({ lambda: { etf: m2Lam('etf'), azioni: m2Lam('azioni') }, cal: m2Cal });
+  function m2Log(kind, rows) {
+    const day = dayKey(), lk = 'trsort.m2log.' + kind;
+    if (m2LogBusy || localStorage.getItem(lk) === day || !rows || rows.length < 20) return;
+    m2LogBusy = true;
+    setTimeout(async () => {
+      try {
+        const out = [];
+        for (const r of rows) {
+          const isin = String(r.isin || r.id || '');
+          const p = perf[isin];
+          const px = isEtfR(r) ? (p && !p.f && p.px > 0 ? p.px : null) : PX(r);
+          if (!(px > 0)) continue;
+          const n = SEL_Y.map((h) => { const m = m2Net(r, h); return m && m.net !== null ? m.net : null; });
+          if (n.every((v) => v === null)) continue;
+          const m1 = m2Net(r, 1);
+          out.push([isin, px, ...n, m1 && m1.sig ? Math.round(m1.sig * 1e4) / 1e4 : null, isEtfR(r) && !/distrib/i.test(String(r.distribution || '')) ? 1 : 0]);
+        }
+        if (out.length >= 20) {
+          const db = await m2Db();
+          await new Promise((res, rej) => { const t = db.transaction('snap', 'readwrite'); t.objectStore('snap').put({ k: day + '|' + kind, d: day, kind, t: Date.now(), cols: ['isin', 'px', 'n6m', 'n1y', 'n3y', 'n5y', 'sig', 'acc'], rows: out }); t.oncomplete = res; t.onerror = () => rej(t.error); });
+          db.close();
+          try { localStorage.setItem(lk, day); } catch (e) { /* spazio pieno */ }
+        }
+        await m2Calibrate();
+      } catch (e) { /* riprova al prossimo giro */ }
+      m2LogBusy = false;
+    }, 1500);
+  }
+  window.__trsortM2Check = async (minDays) => {
+    const db = await m2Db();
+    const all = await new Promise((res) => { const t = db.transaction('snap'); const rq = t.objectStore('snap').getAll(); rq.onsuccess = () => res(rq.result || []); rq.onerror = () => res([]); });
+    db.close();
+    const H = [[0.5, 2, 182], [1, 3, 365], [3, 4, 1096], [5, 5, 1826]];
+    const out = { giorni: all.map((x) => x.k), verifiche: [] };
+    for (const sn of all) {
+      const age = (Date.now() - sn.t) / 864e5;
+      for (const [h, col, days] of H) {
+        if (age < (minDays || days)) continue;
+        const pr = [], re = [];
+        let inBand = 0;
+        for (const row of sn.rows) {
+          const e = perf[row[0]];
+          if (!e || e.f || !(e.px > 0) || row[col] === null) continue;
+          const g = e.px / row[1] - 1;
+          const real = (g > 0 ? g * 0.74 : g) * 100;
+          pr.push(row[col]); re.push(real);
+          if (row[6] && Math.abs(real - row[col]) <= row[6] * Math.sqrt(h) * 74) inBand++;
+        }
+        if (pr.length < 10) continue;
+        const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+        const mp = mean(pr), mr = mean(re);
+        let sxy = 0, sxx = 0, syy = 0;
+        for (let i = 0; i < pr.length; i++) { sxy += (pr[i] - mp) * (re[i] - mr); sxx += (pr[i] - mp) ** 2; syy += (re[i] - mr) ** 2; }
+        out.verifiche.push({ giorno: sn.d, tipo: sn.kind, orizzonte: h, n: pr.length, previsto_medio: r2(mp), reale_medio: r2(mr), correlazione: r2(sxy / Math.sqrt(sxx * syy || 1)), entro_banda_pct: r2(inBand / pr.length * 100) });
+      }
+    }
+    return out;
+  };
+  window.__trsortQ = (o, ms) => { ensureWs(); return q(o, ms); };
   // Una sola finestra/scheda Trade Republic (la "guida", di preferenza quella visibile) scarica performance e storici;
   // le altre leggono i dati condivisi ogni 30 s. Con molte schede aperte il lavoro non si moltiplica.
   const ME = Math.random().toString(36).slice(2);
@@ -1862,7 +2005,11 @@
     let arr = fl.length ? base.filter((r) => passes(ast, r, fl)) : base;
     if (isSelEtf(ast)) {
       const hi = selH;
-      if (selVar(ast) === 2) { m2EtfSec(base); arr = arr.filter((r) => m2EtfOk(r, hi)); } else arr = arr.filter((r) => evalEtf(r, hi).ok);
+      if (selVar(ast) === 2) {
+        m2EtfSec(base);
+        arr = arr.filter((r) => m2EtfOk(r, hi));
+        if (!loads.has(ast) && isLeader && base.length >= 1000 && m2LogDue('etf')) m2Log('etf', base.filter((r) => [0, 1, 2, 3].some((k) => m2EtfOk(r, k))));
+      } else arr = arr.filter((r) => evalEtf(r, hi).ok);
     }
     if (st.key) {
       const vc = SORT_AS[st.key] || st.key;

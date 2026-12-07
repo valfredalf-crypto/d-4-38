@@ -1,4 +1,4 @@
-# Trade Republic Screener Sort (estensione Chrome) v4.9
+# Trade Republic Screener Sort (estensione Chrome) v5.1
 
 Vale in tutti gli Screener di app.traderepublic.com (ETF, azioni, crypto, bond) e nella PWA desktop:
 - clic su qualsiasi intestazione = ordinamento crescente/decrescente (Performance = variazione di oggi)
@@ -10,6 +10,45 @@ Vale in tutti gli Screener di app.traderepublic.com (ETF, azioni, crypto, bond) 
   tasse sui dividendi (azioni italiane 26%, estere ~37% con ritenuta alla fonte, ETF a distribuzione 26%),
   spread denaro/lettera, commissioni 1 EUR acquisto + 1 EUR vendita e tassa sul guadagno (26%, titoli di Stato 12,5%, cripto 33%) (v4.9).
   Stima statistica, non una previsione certa.
+
+Schede «Azioni selezionate» e «ETF selezionati» (v5.0-5.1)
+- l'estensione riconosce ogni screener il cui nome contiene «selezionat» (azioni o ETF) e applica le soglie
+  del documento «Filtri screener Trade Republic: cut-off per orizzonte»; barra in basso a sinistra per l'orizzonte
+  6 mesi / 1 anno / 3 anni / 5 anni (passando il mouse sui pulsanti compaiono i criteri categorici)
+- categorici (vanno rispettati tutti) solo gli indicatori piu importanti dell'orizzonte; gli altri criteri del documento
+  fanno punteggio: ne serve almeno la meta fra quelli con il dato disponibile (dato mancante = neutro)
+  - azioni 6M: nessun nuovo minimo 52S, posizione nel range 52S, prezzo vs SMA 150, crescita EPS trimestrale, RSI 14
+  - azioni 1A: nessun nuovo minimo, range 52S, prezzo vs SMA 200, EPS trimestrale, EPS annuale, ROIC
+  - azioni 3A: nessun nuovo minimo, range 52S, ROIC, EPS annuale, EPS trimestrale, ATR % 14
+  - azioni 5A: come 3A + P/E
+  - ETF: niente leva/short, TER, dimensione del fondo, proventi (3A e 5A solo accumulazione), range 52S;
+    SMA 200, RSI 14 e ADR 20 (storico giornaliero 1 anno) a punteggio
+- universo azioni: capitalizzazione >= 1 Mld EUR e scambi medi su Trade Republic >= 10.000 EUR/giorno (~1.380 titoli);
+  scaricato da TR in 2 richieste (~3 s); il cambio di orizzonte e immediato
+- elenco ordinato per netto atteso dell'orizzonte scelto (clic su un'intestazione TR = ordinamento per quella colonna)
+- modifiche al documento, verificate sul mercato TR del 7/12/2026: posizione nel range 52S a 3A e 5A >= 40% (invece di 20% e 10%).
+  Con le soglie originali il gruppo 5 anni aveva il netto atteso a 5 anni uguale al mercato.
+- v5.1: tolti 5 criteri a punteggio che nel mercato TR vanno contro il netto atteso o contano solo gli scambi su TR:
+  volume acquisto/vendita, valore medio scambiato TR, upside vs prezzo obiettivo, giudizio analisti, current ratio
+  (gruppi invariati salvo 1 titolo, meno dati da scaricare)
+- verifica v5.1 (mediana del netto atteso, 1.380 azioni, 7/12/2026): mercato 6M 1,58% / 1A 2,71% / 3A 7,23% / 5A 13,20%;
+  gruppo 6M 1,95% a 6 mesi (432 titoli), gruppo 1A 3,34% a 1 anno (291), gruppo 3A 10,44% a 3 anni (250),
+  gruppo 5A 18,82% a 5 anni (143, il piu alto a 5 anni). A 6M e 1A i gruppi differiscono di pochi decimi:
+  il modello non li distingue, per questo l'elenco e ordinato per il netto atteso dell'orizzonte.
+- colonna «Variazione % oggi» subito dopo il nome negli screener azioni, filtrabile in % su tutto il mercato
+
+Aggiornamento continuo e fluidita (v5.1)
+- a borsa aperta (lun-ven 7:30-23:00, ora di Francoforte) gli screener azioni visibili, «Azioni selezionate» compresa,
+  si ricaricano da TR ogni 5 minuti: un titolo che rientra nei filtri compare e l'elenco viene riordinato
+- performance e netto atteso: righe visibili e prime 60 di ogni elenco ogni 20 minuti, le altre ogni ora
+  (a borsa chiusa ogni 6 ore); riordino automatico quando arrivano dati nuovi
+- ETF selezionati: aggiornati anche gli ETF oggi esclusi, cosi rientrano appena superano i filtri;
+  le righe ETF (TER, dimensione, proventi) restano in memoria 24 h: dopo il primo caricamento l'apertura e immediata
+- con piu finestre/schede Trade Republic aperte una sola (quella visibile) scarica i dati, le altre li leggono
+- nessun nuovo disegno della tabella se righe e ordine non cambiano; controllo orario di borsa memorizzato
+  (prima costava mezzo secondo ogni 2 s); profilo interno: window.__trsortProf() nella console
+- impostazioni (ordinamento, filtri, orizzonte) salvate anche nell'account Google (chrome.storage.sync):
+  ripristinate da sole su un PC nuovo con lo stesso account Chrome e la stessa cartella dell'estensione
 
 Aggiornamento automatico
 - prezzi live: continui (come l'app)

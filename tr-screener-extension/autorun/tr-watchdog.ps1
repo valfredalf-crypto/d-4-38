@@ -54,6 +54,14 @@ function D($v) { if ($v) { [datetime]$v } else { $null } }
 function Giro($s, $now, $titoli) {
   $oggi = $now.ToString('yyyy-MM-dd')
   if (-not $titoli -or $titoli.Count -eq 0) {
+    # primo avvio (Chrome chiuso): riapre la sessione precedente con tutte le schede e i gruppi, poi controlla l'app
+    if (-not $script:ripristino -and -not $Prova -and -not (Get-Process chrome -ErrorAction SilentlyContinue)) {
+      $script:ripristino = $true
+      Start-Process (Join-Path $chrome 'chrome.exe') -ArgumentList '--profile-directory=Default', '--restore-last-session'
+      Log 'Chrome chiuso: riaperta la sessione precedente (schede e gruppi)'
+      return 25
+    }
+    $script:ripristino = $true
     if (-not $Prova) { Start-Process $proxy -ArgumentList '--profile-directory=Default', "--app-id=$appId" }
     Log 'app non aperta: avviata'
     if ((Feriale $now) -and $now.TimeOfDay -ge [TimeSpan]'07:25') { $s.apertura = $oggi }

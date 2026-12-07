@@ -1,14 +1,30 @@
 {
   "manifest_version": 3,
   "name": "Trade Republic Screener Sort",
-  "version": "4.9",
-  "description": "Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A in tutti gli Screener di Trade Republic (ETF, azioni, crypto, bond)",
+  "version": "5.1",
+  "description": "Ordinamento, filtri, performance, netto atteso e schede Azioni/ETF selezionati negli Screener di Trade Republic",
   "content_scripts": [
     {
-      "matches": ["https://app.traderepublic.com/*"],
-      "js": ["content.js"],
+      "matches": [
+        "https://app.traderepublic.com/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://app.traderepublic.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle",
       "world": "MAIN"
     }
+  ],
+  "permissions": [
+    "storage"
   ]
 }

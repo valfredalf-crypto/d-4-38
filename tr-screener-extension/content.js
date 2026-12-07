@@ -769,12 +769,13 @@
     const p = perf[isin];
     const btp = convMan.btp, fx = (x) => (x === null || x === undefined ? 'n.d.' : String(r2(x)).replace('.', ','));
     const L = [];
-    const add = (n, d, f, v, ok) => L.push({ n, d, f, v: v === null || v === undefined || !isFinite(v) ? null : r2(v), ok: v === null || v === undefined || !isFinite(v) ? (ok === false ? false : null) : ok });
+    // dato mancante = differenza esclusa (non sfavorevole); force = sfavorevole anche senza numero (P/E negativo)
+    const add = (n, d, f, v, ok, force) => L.push({ n, d, f, v: v === null || v === undefined || !isFinite(v) ? null : r2(v), ok: v === null || v === undefined || !isFinite(v) ? (force ? false : null) : !!ok });
     const bond = etf && isBondEtf(r);
     const peRaw = etf ? SN(r, 'peRatio') : SN(r, 'fundamental.peRatio');
     // 1. scarto di valutazione (giu)
     if (bond) add('Scarto di valutazione', 'giu', 'P/E non significativo per un ETF obbligazionario', null, null);
-    else if (peRaw !== null && peRaw <= 0) add('Scarto di valutazione', 'giu', 'P/E ' + fx(peRaw) + ': utili negativi', null, false);
+    else if (peRaw !== null && peRaw <= 0) add('Scarto di valutazione', 'giu', 'P/E ' + fx(peRaw) + ': utili negativi', null, false, true);
     else {
       const norm = etf ? 16 : secPE[r[SECK]] || 16, src = etf ? 'P/E storico indice (16, documento)' : secPE[r[SECK]] ? 'P/E normale (mediana settore TR)' : 'P/E normale (16)';
       const v = peRaw > 0 ? peRaw - norm : null;

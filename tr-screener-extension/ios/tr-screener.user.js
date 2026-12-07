@@ -1231,7 +1231,7 @@
     { id: 'expScore1y', calc: (r) => docScore(r, 1), hi: 1, label: 'Punteggio vademecum 1 anno (%)', sel: 1, fmt: 'score' },
     { id: 'expScore3y', calc: (r) => docScore(r, 2), hi: 2, label: 'Punteggio vademecum 3 anni (%)', sel: 1, fmt: 'score' },
     { id: 'expScore5y', calc: (r) => docScore(r, 3), hi: 3, label: 'Punteggio vademecum 5 anni (%)', sel: 1, fmt: 'score' },
-    { id: 'expConv', calc: (r) => convPct(r), label: 'Convenienza prezzo (% punti documento)', fmt: 'conv', no2: true },
+    { id: 'expConv', calc: (r) => convPct(r), label: 'Convenienza prezzo (% punti documento)', fmt: 'conv' }, // anche in selezione 2 (richiesta utente 7/12 sera)
     { id: 'pxNav', calc: (r) => pxNav(r), label: 'Prezzo / NAV (%)', fmt: 'nav' },
     { id: 'perf1w', key: 'w', label: 'Perf. 1 settimana (%)' },
     { id: 'perf1m', key: 'm', label: 'Perf. 1 mese (%)' },

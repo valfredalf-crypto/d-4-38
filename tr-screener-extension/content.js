@@ -108,6 +108,11 @@
   window.fetch = function (input, init) {
     try {
       const url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (/portfolio/i.test(url) && !/screeners/.test(url)) {
+        const pr = nativeFetch.apply(window, arguments);
+        pr.then((r) => { if (r && r.ok) r.clone().json().then((j) => pfCaptureObj('rest:' + url.split('?')[0].split('/').slice(-2).join('/'), j)).catch(() => {}); }).catch(() => {});
+        return pr;
+      }
       const m = /\/screeners\/api\/v2\/screeners\/([0-9a-f-]{36})\/items\/query/.exec(url);
       const ops = (m && srvOps.get(m[1])) || [];
       const method = String((init && init.method) || (input instanceof Request ? input.method : 'GET')).toUpperCase();
@@ -985,7 +990,9 @@
     });
     m2Sc = { hi, m };
     if (m2LogDue('azioni')) m2Log('azioni', items.filter((r, i) => nets[i] !== null && (SN(r, 'technical.trAvgDailyValueTraded5d') || 0) >= 1e4));
-    return items.filter((r, i) => nets[i] !== null && (SN(r, 'technical.trAvgDailyValueTraded5d') || 0) >= 1e4);
+    const out = items.filter((r, i) => nets[i] !== null && (SN(r, 'technical.trAvgDailyValueTraded5d') || 0) >= 1e4);
+    if (isLeader && items.length >= 500 && pfDue('azioni')) { try { pfAlerts('azioni', items, out); } catch (e) { /* al prossimo giro */ } }
+    return out;
   }
   function m2ScoreVal(r) {
     if (!r) return undefined;
@@ -1263,6 +1270,7 @@
       const m = ev.data.match(/^(\d+) ([ADCE])(?: ([\s\S]*))?$/);
       if (!m) return;
       const id = Number(m[1]);
+      if (m[2] === 'A' && m[3] && pfSubs.has(id)) { try { pfCapture(id, m[3]); } catch (e) { /* formato inatteso */ } }
       const p = pend.get(id);
       if (!p) return;
       pend.delete(id);
@@ -1276,6 +1284,7 @@
     const os = WebSocket.prototype.send;
     WebSocket.prototype.send = function () {
       if (this.readyState > 1) return; // socket chiuso: il browser scarterebbe comunque il messaggio
+      if (this !== ownWs && typeof arguments[0] === 'string' && arguments[0].charCodeAt(0) === 115) { try { pfSniff(arguments[0]); } catch (e) { /* non pertinente */ } }
       if (this !== ws && this !== ownWs && String(this.url || '').indexOf('traderepublic') >= 0) attachWs(this);
       return os.apply(this, arguments);
     };
@@ -1422,6 +1431,110 @@
     }
     if (Object.keys(out).length) { m2Cal = Object.assign({}, m2Cal, out); try { localStorage.setItem('trsort.m2cal', JSON.stringify(m2Cal)); } catch (e) { /* spazio pieno */ } perfDirty = true; }
   }
+
+  // ---- Avvisi portafoglio (richiesta utente 7/12/2026) ----
+  // Solo fatti calcolati con i criteri e il modello dell'utente (criteri della tabella, netto atteso v2, posto nella lista):
+  // nessuna indicazione di comprare, vendere o quanto. Gli ISIN posseduti si leggono passivamente dai dati che l'app
+  // riceve quando mostra il portafoglio (nessuna richiesta in piu, nessun importo salvato). Invio: bridge.js -> bg.js ->
+  // host locale it.trsort.push (TR-Screener-Autorun\tr-push-host.mjs) -> push app TR Segnali. Una volta al giorno per tipo.
+  const pfSubs = new Map();
+  function pfSniff(msg) {
+    const m = /^sub (\d+) (\{[\s\S]*\})$/.exec(msg);
+    if (!m) return;
+    let o = null;
+    try { o = JSON.parse(m[2]); } catch (e) { return; }
+    if (o && /portfolio/i.test(String(o.type || ''))) pfSubs.set(Number(m[1]), String(o.type));
+  }
+  function pfCapture(id, txt) {
+    let o = null;
+    try { o = JSON.parse(txt); } catch (e) { return; }
+    pfCaptureObj('ws:' + pfSubs.get(id), o);
+  }
+  function pfCaptureObj(type, o) {
+    const isins = new Set();
+    const walk = (v, d) => {
+      if (d > 9 || v === null || v === undefined) return;
+      if (typeof v === 'string') { const m = /^([A-Z]{2}[A-Z0-9]{9}[0-9])(\.[A-Z]+)?$/.exec(v); if (m) isins.add(m[1]); return; }
+      if (Array.isArray(v)) { for (const x of v) walk(x, d + 1); return; }
+      if (typeof v === 'object') for (const k of Object.keys(v)) if (typeof v[k] === 'object' || /^(instrumentId|isin|id)$/.test(k)) walk(v[k], d + 1);
+    };
+    walk(o, 0);
+    if (!isins.size) return;
+    let p = null;
+    try { p = JSON.parse(localStorage.getItem('trsort.pf') || 'null'); } catch (e) { p = null; }
+    if (!p || !p.byType) p = { byType: {} };
+    p.byType[String(type).slice(0, 60)] = { t: Date.now(), isins: [...isins].slice(0, 500) };
+    try { localStorage.setItem('trsort.pf', JSON.stringify(p)); } catch (e) { /* spazio pieno */ }
+  }
+  function pfHeld() {
+    try {
+      const p = JSON.parse(localStorage.getItem('trsort.pf') || 'null');
+      if (!p || !p.byType) return null;
+      const s = new Set();
+      for (const k of Object.keys(p.byType)) { const e = p.byType[k]; if (e && Date.now() - e.t < 14 * 864e5) e.isins.forEach((i) => s.add(i)); }
+      return s.size ? s : null;
+    } catch (e) { return null; }
+  }
+  function pfDue(kind) {
+    if (new Date().getHours() < 8) return false;
+    return localStorage.getItem('trsort.pfsent.' + kind) !== dayKey() && !!pfHeld();
+  }
+  function pfPush(title, body, tag) {
+    try { window.postMessage({ __trsortPush: { title: String(title).slice(0, 120), body: String(body).slice(0, 1800), tag: String(tag).slice(0, 60) } }, location.origin); } catch (e) { /* bridge assente (app iOS) */ }
+  }
+  const pfPct = (v) => (v === null || v === undefined || !isFinite(v) ? 'n.d.' : (v > 0 ? '+' : '') + String(Math.round(v * 10) / 10).replace('.', ',') + '%');
+  const pfNum = (v) => (v === null || v === undefined || !isFinite(v) ? 'n.d.' : String(Math.round(v * 10) / 10).replace('.', ','));
+  function pfAlerts(kind, rows, list) {
+    const held = pfHeld();
+    if (!held || !rows || !rows.length) return;
+    const mine = rows.filter((r) => held.has(String(r.isin)));
+    const day = dayKey(), etf = kind === 'etf';
+    localStorage.setItem('trsort.pfsent.' + kind, day);
+    if (!mine.length) return;
+    const nm = (r) => String(r.name || r['core.shortName'] || r.isin).slice(0, 32);
+    const v1 = (r) => m2Val(r, 1), v5 = (r) => m2Val(r, 5);
+    const byDesc = (f) => (a, b) => { const x = f(a), y = f(b); return (y === null || y === undefined ? -1e9 : y) - (x === null || x === undefined ? -1e9 : x); };
+    let lst, sc = null;
+    if (etf) lst = rows.filter((r) => m2EtfOk(r, 1)).sort(byDesc(v1));
+    else { sc = (r) => { const e = m2Sc.m.get(String(r.isin)); return e ? e.s : null; }; lst = (list || []).slice().sort(byDesc(sc)); }
+    const pos = new Map(lst.map((r, i) => [String(r.isin), i + 1]));
+    let st = {};
+    try { st = JSON.parse(localStorage.getItem('trsort.pfstate.' + kind) || '{}') || {}; } catch (e) { st = {}; }
+    const chg = [], cur = [], nst = {};
+    for (const r of mine) {
+      const id = String(r.isin), a1 = v1(r), a5 = v5(r), prev = st[id], rk = pos.get(id) || null;
+      const e = { n1: a1 === undefined ? null : a1, n5: a5 === undefined ? null : a5, rk };
+      let crit = '';
+      if (etf) {
+        const c1 = m2Crit(r, 1), c5 = m2Crit(r, 3);
+        e.ok1 = c1.ok; e.ok5 = c5.ok;
+        const why = (c) => c.L.filter((z) => z[3] === 'no').map((z) => z[0] + ' ' + pfNum(z[1]) + ' (soglia ' + z[2] + ')').join(', ');
+        if (prev && prev.ok1 !== undefined && prev.ok1 !== c1.ok) chg.push(nm(r) + (c1.ok ? ': rientra nei criteri 6M-1A' : ': esce dai criteri 6M-1A (' + why(c1) + ')'));
+        if (prev && prev.ok5 !== undefined && prev.ok5 !== c5.ok) chg.push(nm(r) + (c5.ok ? ': rientra nei criteri 3-5A' : ': esce dai criteri 3-5A (' + why(c5) + ')'));
+        crit = ' · criteri breve ' + c1.pass + '/4, lungo ' + c5.pass + '/4';
+      } else {
+        const s = sc(r);
+        e.sc = s;
+        crit = ' · punteggio ' + (s === null ? 'n.d.' : pfNum(s)) + '/100';
+      }
+      if (prev && prev.n1 !== null && e.n1 !== null && Math.abs(e.n1 - prev.n1) >= 2) chg.push(nm(r) + ': netto atteso 1A da ' + pfPct(prev.n1) + ' a ' + pfPct(e.n1));
+      if (prev && prev.n5 !== null && e.n5 !== null && Math.abs(e.n5 - prev.n5) >= 5) chg.push(nm(r) + ': netto atteso 5A da ' + pfPct(prev.n5) + ' a ' + pfPct(e.n5));
+      cur.push([e.n1 === null ? -1e9 : e.n1, nm(r) + ': 1A ' + pfPct(e.n1) + ', 5A ' + pfPct(e.n5) + crit + ' · posto ' + (rk ? rk + ' su ' + lst.length : 'fuori lista')]);
+      nst[id] = e;
+    }
+    try { localStorage.setItem('trsort.pfstate.' + kind, JSON.stringify(nst)); } catch (e) { /* spazio pieno */ }
+    cur.sort((a, b) => a[0] - b[0]);
+    const top = lst.slice(0, 3).map((r) => nm(r) + ' ' + (etf ? pfPct(v1(r)) : 'punteggio ' + pfNum(sc(r))));
+    const lines = [];
+    if (chg.length) lines.push('Cambiamenti da ieri:', ...chg.slice(0, 8).map((x) => '• ' + x));
+    lines.push((etf ? 'ETF' : 'Azioni') + ' in portafoglio (netto atteso dopo tasse, lista ' + (etf ? 'ETF selezione 2, 1A' : 'Azioni selezione 2') + '):');
+    lines.push(...cur.slice(0, 12).map((x) => '• ' + x[1]));
+    if (cur.length > 12) lines.push('• altri ' + (cur.length - 12) + ' nell\'app');
+    if (top.length) lines.push('Riferimento, primi 3 della lista: ' + top.join('; '));
+    lines.push('Stime del modello sui tuoi criteri, non raccomandazioni.');
+    pfPush((chg.length ? '🔔 ' : '📋 ') + 'Portafoglio ' + (etf ? 'ETF' : 'azioni') + ': ' + mine.length + ' controllati' + (chg.length ? ', ' + chg.length + ' cambiamenti' : ''), lines.join('\n'), 'tr-portafoglio-' + kind);
+  }
+  window.__trsortPf = () => ({ held: pfHeld() ? pfHeld().size : 0, types: (() => { try { return Object.keys(JSON.parse(localStorage.getItem('trsort.pf') || '{}').byType || {}); } catch (e) { return []; } })(), subs: [...pfSubs.values()], sent: { etf: localStorage.getItem('trsort.pfsent.etf'), azioni: localStorage.getItem('trsort.pfsent.azioni') }, last: localStorage.getItem('trsort.pfpush') });
   window.__trsortM2Cal = () => ({ lambda: { etf: m2Lam('etf'), azioni: m2Lam('azioni') }, cal: m2Cal });
   function m2Log(kind, rows) {
     const day = dayKey(), lk = 'trsort.m2log.' + kind;
@@ -2009,6 +2122,7 @@
         m2EtfSec(base);
         arr = arr.filter((r) => m2EtfOk(r, hi));
         if (!loads.has(ast) && isLeader && base.length >= 1000 && m2LogDue('etf')) m2Log('etf', base.filter((r) => [0, 1, 2, 3].some((k) => m2EtfOk(r, k))));
+        if (!loads.has(ast) && isLeader && base.length >= 1000 && pfDue('etf')) { try { pfAlerts('etf', base, null); } catch (e) { /* al prossimo giro */ } }
       } else arr = arr.filter((r) => evalEtf(r, hi).ok);
     }
     if (st.key) {

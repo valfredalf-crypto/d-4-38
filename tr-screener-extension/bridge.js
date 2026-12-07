@@ -45,6 +45,20 @@
   addEventListener('visibilitychange', () => { if (document.hidden) backup(); });
   addEventListener('pagehide', backup);
 
+  // Avvisi portafoglio: content.js (pagina) -> qui -> bg.js -> host locale it.trsort.push (push app TR Segnali).
+  addEventListener('message', (ev) => {
+    if (ev.source !== window || ev.origin !== location.origin) return;
+    const p = ev.data && ev.data.__trsortPush;
+    if (!p || typeof p.title !== 'string' || typeof p.body !== 'string') return;
+    const msg = { push: { title: p.title.slice(0, 120), body: p.body.slice(0, 1800), tag: String(p.tag || 'tr-portafoglio').replace(/[^\w-]/g, '').slice(0, 60) } };
+    try {
+      chrome.runtime.sendMessage(msg, (r) => {
+        const e = chrome.runtime.lastError;
+        try { localStorage.setItem('trsort.pfpush', JSON.stringify({ t: Date.now(), tag: msg.push.tag, ok: !e && !!(r && r.ok), info: e ? e.message : r && (r.out || r.err) })); } catch (x) { /* spazio pieno */ }
+      });
+    } catch (e) { /* estensione ricaricata: la pagina va ricaricata */ }
+  });
+
   // App desktop (finestra PWA): all'apertura torna all'ultima pagina usata (bacheca e scheda), anche dopo l'accesso.
   // Vale solo per la prima pagina raggiunta in una nuova finestra: F5 e navigazione normale non vengono toccati.
   const isApp = matchMedia('(display-mode: standalone), (display-mode: window-controls-overlay), (display-mode: minimal-ui)').matches;

@@ -1792,22 +1792,23 @@
     const T = etf ? 'ETF' : 'azioni';
     // i 5 piu convenienti della scheda selezionata (giudizio + margine pesato del documento utente; "caro" ed "evitare" esclusi)
     const best = [];
-    for (const r of lst) { let cs = null; try { cs = convScore(r); } catch (x) { cs = null; } if (cs && cs.sc !== null && !cs.evita && cs.giud !== 'caro') best.push([cs.key, r, cs]); }
+    for (const r of lst) { let cs = null; try { cs = convScore(r); } catch (x) { cs = null; } const up = rise(r); if (cs && cs.sc !== null && !cs.evita && cs.giud !== 'caro' && up >= 1) best.push([up * 1e7 + cs.key, r, cs]); }
     best.sort((a, b) => b[0] - a[0]);
     const lines = [];
     if (chg.length > 1) lines.push(...chg.slice(0, 5), '');
     if (best.length) {
-      lines.push('🏆 ' + T.toUpperCase() + ' PIÙ CONVENIENTI ORA (tuo documento)');
+      lines.push('🏆 ' + T.toUpperCase() + ' CONVENIENTI E IN RIALZO ORA');
       for (const [i, [, r, cs]] of best.slice(0, 5).entries()) {
         const pro = pfWhy(cs, 0), contro = pfWhy(cs, 1);
         lines.push((i + 1) + '. ' + nm(r) + (held.has(String(r.isin)) ? ' (ce l’hai)' : ''),
           '   ' + r.isin + ' · ' + convNum(cs.sc) + '/' + cs.full + ' ' + cs.giud + (cs.wpct === null ? '' : ' · margine pesato ' + convNum(cs.wpct) + '%'),
+          '   ' + (rise(r) === 2 ? '🚀 forte rialzo' : '↗ in rialzo') + ': 1 sett. ' + pfPct(perfVal(r, 'w')) + ' · 1 mese ' + pfPct(perfVal(r, 'm')) + ' · 3 mesi ' + pfPct(perfVal(r, 'm3')) + ' · 1 anno ' + pfPct(perfVal(r, 'y')),
           '   netto atteso: 1 anno ' + pfPct(v1(r)) + ' · 3 anni ' + pfPct(m2Val(r, 3)) + ' · 5 anni ' + pfPct(v5(r)));
         if (pro.length) lines.push('   ✓ ' + pro.slice(0, 4).join(', '));
         if (contro.length) lines.push('   ✗ ' + contro.slice(0, 3).join(', '));
       }
       lines.push('');
-    }
+    } else lines.push('Nessuno strumento della lista è insieme conveniente e in rialzo.', '');
     lines.push('I TUOI ' + T.toUpperCase(), ...cur.slice(0, 6).map((x) => x[1]));
     if (cur.length > 6) lines.push('…e altri ' + (cur.length - 6) + ' nell’app');
     lines.push('', 'Convenienza dal tuo documento, netti stimati dal modello. Dati, non consigli.');
@@ -2395,6 +2396,14 @@
     return true;
   }
 
+  // forza del rialzo dalle performance di Trade Republic: 2 = forte rialzo (1 settimana e 1 mese positivi, 3 mesi
+  // almeno +5%, 1 anno almeno +10%); 1 = in rialzo (1 mese, 3 mesi e 1 anno positivi); 0 = no; -1 = dati mancanti
+  function rise(r) {
+    const e = perf[String(r.isin || r.id)];
+    if (!e || e.m == null || e.m3 == null || e.y == null) return -1;
+    if (e.w > 0 && e.m > 0 && e.m3 >= 5 && e.y >= 10) return 2;
+    return e.m > 0 && e.m3 > 0 && e.y > 0 ? 1 : 0;
+  }
   function applyView(ast, force) {
     const st = state.get(ast);
     if (!st) return;
@@ -2424,8 +2433,13 @@
         const c = convScore(r), n = expected(r, 5);
         return [c ? c.key : -1e9, typeof n === 'number' && isFinite(n) ? n : -1e9];
       };
-      const dec = arr.map((r, i) => [val(r, vc, key), i, r, sc ? tie(r) : null]);
-      dec.sort((x, y) => cmp(x[0], y[0], st.dir) || (sc ? (y[3][0] - x[3][0]) || (y[3][1] - x[3][1]) : 0) || x[1] - y[1]);
+      // schede selezionate (utente 7/12/2026: "fondamentale"): ai primi posti solo strumenti in forte rialzo, poi quelli
+      // in rialzo, poi gli altri; dentro ogni gruppo vale la colonna scelta. Non si applica se si ordina per un dato
+      // dello screener, una performance o un andamento (li comanda la colonna) ne se l'ordine e crescente.
+      const pc = PERF_BY_ID[vc];
+      const up = st.dir === -1 && !!(pc && pc.calc) && !/^trend/.test(vc) && (isSelEtf(ast) || isSelStockAst(ast));
+      const dec = arr.map((r, i) => [val(r, vc, key), i, r, sc ? tie(r) : null, up ? rise(r) : 0]);
+      dec.sort((x, y) => (y[4] - x[4]) || cmp(x[0], y[0], st.dir) || (sc ? (y[3][0] - x[3][0]) || (y[3][1] - x[3][1]) : 0) || x[1] - y[1]);
       arr = dec.map((d) => d[2]);
     }
     if (cur === st.view && sameRows(cur, arr)) return;

@@ -59,11 +59,12 @@
     #banner b { display: block; }
     #banner p { margin: 4px 0 0; font-size: .92rem; white-space: pre-line; }
     #banner small { display: block; margin-top: 6px; color: var(--muted); font-size: .78rem; }
+    .tr-open { display: inline-block; margin-top: 8px; padding: 6px 12px; border-radius: 8px; background: #111; color: #fff; text-decoration: none; font-size: .88rem; font-weight: 600; }
     [hidden] { display: none !important; }
   </style>
 </head>
 <body>
-<div id="banner" role="alert" aria-live="assertive"><b id="banner-t"></b><p id="banner-b"></p><small>Tocca per chiudere · è anche in «Notifiche ricevute»</small></div>
+<div id="banner" role="alert" aria-live="assertive"><b id="banner-t"></b><p id="banner-b"></p><a class="tr-open" href="https://app.traderepublic.com/" data-tr>Apri Trade Republic</a><small>Tocca per chiudere · è anche in «Notifiche ricevute»</small></div>
 <main>
   <h1>TR Segnali</h1>
   <p class="muted">Notifiche di acquisto e di vendita di TR Monte Carlo, dai prezzi di LS Exchange.</p>
@@ -131,8 +132,22 @@
     const when = (at) => new Date(at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' });
     const groups = CATS.map(([key, icon, label, cls]) => ({ key, icon, label, cls, items: items.filter((i) => catOf(i) === key).sort((a, b) => b.at - a.at) })).filter((g) => g.items.length);
     $('list-index').innerHTML = groups.map((g) => `<button class="ghost" data-go="cat-${g.key}">${g.icon} ${esc(g.label)} (${g.items.length})<small>ultima: ${when(g.items[0].at)}</small></button>`).join('');
-    $('list').innerHTML = groups.map((g) => `<h3 id="cat-${g.key}">${g.icon} ${esc(g.label)} (${g.items.length})</h3><ul>${g.items.map((i) => `<li class="${g.cls}"><details><summary><b>${esc(i.title)}</b><time>${when(i.at)}</time></summary><div class="body">${esc(i.body)}</div></details></li>`).join('')}</ul>`).join('');
+    $('list').innerHTML = groups.map((g) => `<h3 id="cat-${g.key}">${g.icon} ${esc(g.label)} (${g.items.length})</h3><ul>${g.items.map((i) => `<li class="${g.cls}"><details><summary><b>${esc(i.title)}</b><time>${when(i.at)}</time></summary><div class="body">${esc(i.body)}</div><a class="tr-open" href="https://app.traderepublic.com/" data-tr>Apri Trade Republic</a></details></li>`).join('')}</ul>`).join('');
   }
+  // «Apri Trade Republic»: prova l'app Trade Republic installata sul telefono; se iOS non la apre entro 1,5 secondi,
+  // apre l'app web app.traderepublic.com. Una pagina web non può mettere le notifiche dentro l'app Trade Republic.
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-tr]');
+    if (!a) return;
+    e.preventDefault();
+    e.stopPropagation();
+    let left = false;
+    const away = () => { left = true; };
+    document.addEventListener('visibilitychange', away, { once: true });
+    addEventListener('pagehide', away, { once: true });
+    setTimeout(() => { if (!left && !document.hidden) location.href = 'https://app.traderepublic.com/'; }, 1500);
+    location.href = 'traderepublic://';
+  }, true);
   // Categorie dell'indice, dalla più importante. Le notifiche portano la categoria (`cat`); per quelle arrivate prima vale il simbolo del titolo.
   const CATS = [
     ['surge', '🚀', 'Da comprare: forte rialzo oggi', 'buy'],
@@ -140,6 +155,8 @@
     ['fall', '🔴', 'Da vendere: calo significativo', 'sell'],
     ['expected', '🔻', 'Da vendere: calo atteso', 'sell'],
     ['pricey', '🟠', 'Prezzo sconveniente: non comprare', 'pricey'],
+    ['pfchg', '🔔', 'Portafoglio: cambiamenti', ''],
+    ['pf', '📋', 'Portafoglio: riepilogo', ''],
     ['info', 'ℹ️', 'Avvisi del sistema', ''],
   ];
   const catOf = (i) => (CATS.some(([key]) => key === i.cat) ? i.cat : (CATS.find(([, icon]) => String(i.title).startsWith(icon)) || [i.kind === 'buy' ? 'steady' : i.kind === 'sell' ? 'fall' : 'info'])[0]);
@@ -259,10 +276,22 @@
     const reg = await navigator.serviceWorker.register('sw.js');
     await navigator.serviceWorker.ready;
     navigator.serviceWorker.addEventListener('message', (e) => {
+      if (e.data?.type === 'apri' && e.data.item) { tab('list'); inApp(e.data.item); return; }
       if (e.data?.type !== 'segnale') return;
       showList();
       if (e.data.item && document.visibilityState === 'visible') inApp(e.data.item);
     });
+    // aperta dal tocco su una notifica (app chiusa): la notifica compare anche qui dentro
+    const opened = Number(new URLSearchParams(location.search).get('n'));
+    if (opened) {
+      history.replaceState(null, '', location.pathname);
+      try {
+        const r = await (await caches.open('tr-segnali')).match('storico.json');
+        const it = (r ? await r.json() : []).find((i) => i.at === opened);
+        tab('list');
+        if (it) inApp(it);
+      } catch { /* archivio non disponibile */ }
+    }
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') showList(); });
     const sub = await reg.pushManager.getSubscription();
     if (sub && Notification.permission === 'granted') {

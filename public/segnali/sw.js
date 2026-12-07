@@ -53,12 +53,21 @@ self.addEventListener('push', (e) => {
   );
 });
 
+// Tocco sulla notifica: apre TR Segnali e la mostra anche dentro l'app (riquadro in alto con «Apri Trade Republic»)
 self.addEventListener('notificationclick', (e) => {
-  e.notification.close();
+  const n = e.notification;
+  const item = { title: n.title, body: n.body, at: n.data?.at || Date.now() };
+  n.close();
   e.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
-      for (const c of list) if (c.url.includes('/segnali') && 'focus' in c) return c.focus();
-      return self.clients.openWindow('./');
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (list) => {
+      for (const c of list) {
+        if (c.url.includes('/segnali') && 'focus' in c) {
+          const w = await c.focus();
+          (w || c).postMessage({ type: 'apri', item });
+          return w;
+        }
+      }
+      return self.clients.openWindow('./?n=' + item.at);
     }),
   );
 });

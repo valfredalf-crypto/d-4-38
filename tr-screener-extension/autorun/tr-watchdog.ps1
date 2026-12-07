@@ -113,7 +113,15 @@ while ($true) {
   $extra = 0
   try {
     $s = Carica
-    $extra = Giro $s (Get-Date) ([TRW]::Titoli())
+    $tt = @([TRW]::Titoli())
+    # stato inviato dall'estensione (app-stato.json, host locale): conta se la finestra c'e e il dato ha meno di 6 minuti
+    try {
+      if ($tt.Count) {
+        $as = Get-Content (Join-Path $PSScriptRoot 'app-stato.json') -Raw | ConvertFrom-Json
+        if (((Get-Date) - [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$as.t).LocalDateTime).TotalMinutes -lt 6) { $tt += [string]$as.titolo }
+      }
+    } catch {}
+    $extra = Giro $s (Get-Date) $tt
     Salva $s
   } catch { Log ("errore: " + $_.Exception.Message) }
   Start-Sleep ($Intervallo + $extra)

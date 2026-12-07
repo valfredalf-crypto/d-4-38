@@ -2762,6 +2762,86 @@
   const LT = { n: 0, ms: 0, max: 0, first10: 0 };
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) { LT.n++; LT.ms += e.duration; if (e.duration > LT.max) LT.max = e.duration; if (e.startTime < 10000) LT.first10 += e.duration; } }).observe({ type: 'longtask', buffered: true }); } catch (e) { /* non disponibile */ }
   setInterval(() => { try { localStorage.setItem('trsort.prof.' + (isLeader ? 'leader' : 'altra'), JSON.stringify({ t: Date.now(), up: Math.round(performance.now() / 1000), lt: { n: LT.n, ms: Math.round(LT.ms), max: Math.round(LT.max), first10: Math.round(LT.first10) }, prof: window.__trsortProf() })); } catch (e) { /* spazio pieno */ } }, 30000);
+
+  /* ---------- VERIFICA AUTOMATICA ogni 30 minuti (richiesta utente 7/12/2026) ----------
+     Sui dati reali delle schede selezionate: pesi della tabella d'impatto (somma 100 per ogni orizzonte); convenienza
+     prezzo nei limiti (punteggio 0..massimo, margine 0..100%, punti 0/1/2, giudizio coerente con le soglie, numeri
+     finiti); P/E adeguato al prezzo live esattamente nel rapporto prezzo live / prezzo dello screener; netti attesi
+     ricalcolati (memoria = calcolo da capo); dati live recenti per le righe visibili a mercato aperto; terzili P/E
+     presenti; dati a mano non piu vecchi di 31 giorni. Esito in 'trsort.selftest' e all'host locale (log su disco e
+     Drive, notifica al telefono se ci sono errori). Solo la scheda principale, a pagina libera. */
+  const ST_EVERY = 30 * 60e3;
+  function selfTest() {
+    const C = [], add = (n, lv, info) => C.push([n, lv, String(info === undefined ? '' : info).slice(0, 300)]);
+    const fin = (x) => typeof x === 'number' && isFinite(x);
+    for (const k of ['s', 'e']) for (let hc = 0; hc < 3; hc++) {
+      const sum = Object.values(CONV_W[k]).reduce((a, v) => a + v[hc], 0);
+      if (sum !== 100) add('Pesi ' + (k === 's' ? 'azioni' : 'ETF') + ' ' + ['6 mesi-1 anno', '3 anni', '5 anni'][hc], 'err', 'somma ' + sum + ' invece di 100');
+    }
+    if (!C.length) add('Pesi della tabella d\'impatto', 'ok', 'somma 100 per azioni ed ETF in tutti gli orizzonti');
+    const rows = new Map();
+    for (const ast of astCache) { if (!isSelEtf(ast) && !isSelStockAst(ast)) continue; for (const r of baseRows(ast)) rows.set(String(r.isin || r.id), r); }
+    let nConv = 0, live = 0, netN = 0;
+    const bad = [], liveBad = [], netBad = [];
+    for (const [id, r] of rows) {
+      const cs = convScore(r);
+      if (cs) {
+        nConv++;
+        const j2 = cs.sc === null ? null : CONV_J[cs.etf ? 'e' : 's'].find((x) => cs.sc >= x[0]);
+        const okS = cs.sc === null || (cs.sc >= 0 && cs.sc <= cs.full);
+        const okW = cs.wpct === null || (cs.wpct >= 0 && cs.wpct <= 100);
+        const okP = cs.L.every((x) => x.pt === null || x.pt === 0 || x.pt === 1 || x.pt === 2);
+        if (!okS || !okW || !okP || (j2 && j2[1] !== cs.giud) || !fin(cs.key)) bad.push(id);
+      }
+      const p = perf[id], etf = isEtfRow(r);
+      if (p && !p.f && p.px > 0 && p.t > LIVE_T0) {
+        const k = etf ? 'peRatio' : 'fundamental.peRatio', raw = SN0(r, k), adj = SN(r, k);
+        if (raw !== null && adj !== null && raw !== adj) {
+          live++;
+          let base = SN0(r, etf ? 'price' : 'technical.quoteLastPriceToday');
+          if (!(base > 0) && etf && typeof p.d === 'number') base = p.px / (1 + p.d / 100);
+          if (!(base > 0) || Math.abs(adj / raw - p.px / base) > 1e-9) liveBad.push(id);
+        }
+      }
+      if (netN < 80) {
+        const a = m2Net(r, 1), b = m2NetRaw(r, 1);
+        if (a && b && a.net !== null && a.net !== undefined) { netN++; if (!fin(a.net) || !fin(b.net) || Math.abs(a.net - b.net) > 0.05) netBad.push(id + ' ' + a.net + '/' + b.net); }
+      }
+    }
+    if (!rows.size) add('Schede selezionate', 'warn', 'nessuna riga: schede selezionate non aperte o accesso a Trade Republic richiesto');
+    else {
+      add('Convenienza prezzo', bad.length ? 'err' : nConv ? 'ok' : 'warn', nConv + ' strumenti calcolati su ' + rows.size + (bad.length ? '; fuori regola: ' + bad.slice(0, 8).join(', ') : ''));
+      add('Adeguamento al prezzo live', liveBad.length ? 'err' : 'ok', live + ' strumenti con P/E adeguato al prezzo live' + (liveBad.length ? '; incoerenti: ' + liveBad.slice(0, 8).join(', ') : ''));
+      add('Netti attesi ricalcolati', netBad.length ? 'err' : netN ? 'ok' : 'warn', netN + ' controllati' + (netBad.length ? '; diversi: ' + netBad.slice(0, 5).join(', ') : ''));
+    }
+    if (marketOpen(Date.now())) {
+      const hs = [...hot].filter((i) => rows.has(i)), now = Date.now();
+      const fr = hs.filter((i) => perf[i] && !perf[i].f && now - perf[i].t < 12 * 60e3).length;
+      add('Dati live delle righe visibili', !hs.length ? 'warn' : fr / hs.length >= 0.8 ? 'ok' : 'warn', fr + ' su ' + hs.length + ' aggiornati negli ultimi 12 minuti');
+    } else add('Dati live delle righe visibili', 'ok', 'mercato chiuso');
+    if (astCache.some(isSelStockAst)) add('Terzili P/E azioni', peTerS ? 'ok' : 'warn', peTerS ? peTerS.map((x) => r2(x)).join(' / ') : 'non ancora calcolati');
+    if (astCache.some(isSelEtf)) { const t = terPeers().pe; add('Terzili P/E ETF', t ? 'ok' : 'warn', t ? t.map((x) => r2(x)).join(' / ') : 'cache ETF non pronta'); }
+    const age = (Date.now() - (convMan.t || 0)) / 864e5;
+    add('Dati a mano (titoli di Stato, inflazione)', age > 31 ? 'warn' : 'ok', 'BTP ' + convMan.btp + '%, inflazione ' + convMan.infl + '%, impostati ' + Math.floor(age) + ' giorni fa');
+    const err = C.filter((c) => c[1] === 'err').length, warn = C.filter((c) => c[1] === 'warn').length;
+    const rep = { t: Date.now(), ok: !err, err, warn, righe: rows.size, conv: nConv, orizzonte: selH, checks: C };
+    try { localStorage.setItem('trsort.selftest', JSON.stringify(rep)); } catch (e) { /* spazio pieno */ }
+    try { window.postMessage({ __trsortTest: rep }, location.origin); } catch (e) { /* bridge assente */ }
+    return rep;
+  }
+  window.__trsortSelfTest = selfTest;
+  let stLast = Date.now() - ST_EVERY + 3 * 60e3; // prima verifica 3 minuti dopo l'apertura
+  setInterval(() => {
+    if (!isLeader || Date.now() - stLast < ST_EVERY) return;
+    stLast = Date.now();
+    const run = () => {
+      try { selfTest(); } catch (e) {
+        const rep = { t: Date.now(), ok: false, err: 1, warn: 0, checks: [['Verifica automatica', 'err', 'errore del programma: ' + String(e && e.message || e).slice(0, 200)]] };
+        try { localStorage.setItem('trsort.selftest', JSON.stringify(rep)); window.postMessage({ __trsortTest: rep }, location.origin); } catch (x) { /* niente */ }
+      }
+    };
+    if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 20000 }); else setTimeout(run, 0);
+  }, 60000);
   const tick = prof('tick', () => {
     addStyle();
     if (Date.now() - lastScan > 2000) {

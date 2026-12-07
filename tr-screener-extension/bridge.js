@@ -59,6 +59,24 @@
     } catch (e) { /* estensione ricaricata: la pagina va ricaricata */ }
   });
 
+  // Stato dell'app (accesso richiesto / dati aggiornati) all'host locale: il watchdog lo legge anche quando il titolo
+  // della finestra PWA mostra solo il nome dell'app. Subito se cambia, altrimenti ogni 2 minuti.
+  let stSent = '', stAt = 0;
+  setInterval(() => {
+    const t = document.title || '';
+    if (!/Trade Republic/.test(t) || (t === stSent && Date.now() - stAt < 120000)) return;
+    stSent = t; stAt = Date.now();
+    try { chrome.runtime.sendMessage({ stato: t.slice(0, 200) }, () => { void chrome.runtime.lastError; }); } catch (e) { /* estensione ricaricata */ }
+  }, 15000);
+
+  // Verifica automatica (ogni 30 min, content.js) -> bg.js -> host locale: log su disco e Drive, notifica se ci sono errori
+  addEventListener('message', (ev) => {
+    if (ev.source !== window || ev.origin !== location.origin) return;
+    const t = ev.data && ev.data.__trsortTest;
+    if (!t || typeof t !== 'object' || !Array.isArray(t.checks)) return;
+    try { chrome.runtime.sendMessage({ test: Object.assign({}, t, { checks: t.checks.slice(0, 40) }) }, () => { void chrome.runtime.lastError; }); } catch (e) { /* estensione ricaricata */ }
+  });
+
   // App desktop (finestra PWA): all'apertura torna all'ultima pagina usata (bacheca e scheda), anche dopo l'accesso.
   // Vale solo per la prima pagina raggiunta in una nuova finestra: F5 e navigazione normale non vengono toccati.
   const isApp = matchMedia('(display-mode: standalone), (display-mode: window-controls-overlay), (display-mode: minimal-ui)').matches;

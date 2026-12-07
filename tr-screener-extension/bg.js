@@ -1,6 +1,15 @@
 // Service worker: inoltra gli avvisi portafoglio della pagina Trade Republic all'host locale it.trsort.push,
 // che li spedisce al telefono (app TR Segnali). Accetta solo messaggi dalle pagine app.traderepublic.com.
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  // verifica automatica dell'app (ogni 30 minuti): all'host locale, che scrive il log e avvisa se ci sono errori
+  if (msg && typeof msg.stato === 'string' && sender && String(sender.url || '').startsWith('https://app.traderepublic.com/')) {
+    chrome.runtime.sendNativeMessage('it.trsort.push', { stato: msg.stato.slice(0, 200) }, () => { void chrome.runtime.lastError; reply({ ok: true }); });
+    return true;
+  }
+  if (msg && msg.test && sender && String(sender.url || '').startsWith('https://app.traderepublic.com/')) {
+    chrome.runtime.sendNativeMessage('it.trsort.push', { test: msg.test }, (r) => { const e = chrome.runtime.lastError; reply(e ? { ok: false, err: e.message } : r || { ok: false }); });
+    return true;
+  }
   if (!msg || !msg.push || !sender || !String(sender.url || '').startsWith('https://app.traderepublic.com/')) return false;
   const p = msg.push;
   if (typeof p.title !== 'string' || typeof p.body !== 'string') return false;

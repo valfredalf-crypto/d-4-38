@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
-const LIVE = process.env.TR_LIVE || 'C:\\Users\\utente\\tr-montecarlo-live';
+const LIVE = process.env.TR_LIVE || 'C:/Users/utente/Documents/TR-Screener-Autorun/push';
 const SITE = 'https://valfredalf-crypto.github.io/d-4-38';
 const { sendPush } = await import(pathToFileURL(path.join(LIVE, 'lib', 'webpush.js')).href);
 const read = (f) => JSON.parse(fs.readFileSync(path.join(LIVE, 'data', 'cache', f), 'utf8'));

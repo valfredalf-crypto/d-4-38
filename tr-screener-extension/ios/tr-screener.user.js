@@ -688,13 +688,15 @@
   // quota dello scostamento che si ipotizza rientri entro l'orizzonte (ritorno verso la media, prudente)
   const convF = (h) => (h <= 0.25 ? 0.05 : h <= 0.5 ? 0.1 : h <= 1 ? 0.15 : h <= 3 ? 0.3 : 0.4);
 
-  // ---------- Convenienza prezzo (documento "Convenienza_prezzo_azioni_ETF") ----------
-  // Ogni parametro: 2 punti conveniente, 1 neutro, 0 caro; i parametri #1 e #2 valgono doppio.
-  // Azioni max 20 (conveniente > 14, media 9-14, caro < 9), ETF max 18 (> 12, 8-12, < 8). Si contano solo i parametri
-  // con il dato TR disponibile: il punteggio e in % del massimo possibile (soglie in proporzione: azioni 70%/45%,
-  // ETF 66,7%/44,4%). Fasce non coperte dal documento (es. range 52S 10-20% e 80-90%, SMA200 +10/+15%) = neutro.
-  // Banche e assicurazioni: P/B al primo posto (doppio) al posto del PEG. Tech/software: ordine PEG, P/E (stessi pesi).
-  // "Caro sui primi due" = scartato dalle schede selezionati. ETF: il P/E storico dell'indice non c'e in TR (non contato).
+  // ---------- Convenienza prezzo (documento utente "Parametri a differenza: convenienza del prezzo", 7/12/2026) ----------
+  // Azioni 10 differenze, ETF 8 (formule del documento). Regola di lettura del documento: prezzo conveniente quando le
+  // differenze da massimizzare (su) sono positive e quelle da minimizzare (giu) negative o vicine a zero. Indicatore =
+  // % delle differenze del documento che rispettano la regola (solo quelle con il dato TR disponibile, minimo 3).
+  // "Vicino a zero" (il documento non da un numero): scarto di valutazione fino a +10% del P/E normale, distanza dal minimo
+  // 52S fino a 10%, costo extra fino a +0,05 punti di TER. Premio netto negativo = "evitare" (rende meno di un titolo di
+  // Stato dopo le tasse): in fondo all'ordinamento. Dati a mano del documento: rendimento titoli di Stato 10 anni e
+  // inflazione (clic destro sul valore della colonna per cambiarli); P/E normale = P/E mediano del settore TR (o 16);
+  // P/E storico dell'indice = 16 (non c'e in TR); TER medio dei simili = media dei 5 ETF piu grandi con lo stesso indice.
   let secPE = {};
   try { secPE = (JSON.parse(localStorage.getItem('trsort.secpe') || 'null') || {}).m || {}; } catch (e) { secPE = {}; }
   const SECK = 'descriptive.businessSector';
@@ -707,70 +709,126 @@
   }
   const BANK_RE = /banc|bank|assicur|insur/i;
   const lvl = (v, conv, neu) => (v === null || v === undefined || !isFinite(v) ? null : conv(v) ? 2 : neu(v) ? 1 : 0);
+  // dati a mano (documento, punto 3): BTP 10 anni 4,2% (ANSA, chiusura 7/12/2026), inflazione 5,5% (Istat NIC novembre 2026, provvisorio)
+  const CONV_MAN0 = { btp: 4.2, infl: 5.5, t: Date.UTC(2026, 11, 7) };
+  let convMan = CONV_MAN0;
+  try { const m = JSON.parse(localStorage.getItem('trsort.convman') || 'null'); if (m && m.btp > -5 && m.infl > -20) convMan = m; } catch (e) { convMan = CONV_MAN0; }
+  function convManEdit() {
+    const f = (x) => String(x).replace('.', ',');
+    const a = prompt('Convenienza prezzo - dati da inserire a mano (documento, punto 3):\nrendimento titoli di Stato 10 anni %  ;  inflazione annua %', f(convMan.btp) + ' ; ' + f(convMan.infl));
+    if (a === null) return;
+    const v = a.split(/[;\s]+/).filter(Boolean).map((x) => parseFloat(x.replace(',', '.')));
+    if (v.length !== 2 || !v.every((x) => isFinite(x))) { alert('Scrivi due numeri, es. 4,2 ; 5,5'); return; }
+    convMan = { btp: v[0], infl: v[1], t: Date.now() };
+    try { localStorage.setItem('trsort.convman', JSON.stringify(convMan)); } catch (e) { /* spazio pieno */ }
+  }
+  // TER medio degli ETF simili: i 5 ETF piu grandi (dimensione fondo) con lo stesso indice di riferimento, escluso
+  // l'ETF stesso; servono almeno 3 concorrenti, altrimenti dato non disponibile
+  let terPeer = { src: null, m: new Map() };
+  const idxKey = (r) => String(r.underlyingIndex || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  function terPeers() {
+    const src = etfC && etfC.rows;
+    if (terPeer.src === src) return terPeer.m;
+    const m = new Map();
+    for (const r of src || []) {
+      const k = idxKey(r), t = SN(r, 'ter');
+      if (!k || !(t > 0) || LEV_RE.test(String(r.name || ''))) continue;
+      if (!m.has(k)) m.set(k, []);
+      m.get(k).push({ i: String(r.isin || r.id), t: t * 100, a: SN(r, 'aum') || 0 });
+    }
+    for (const v of m.values()) v.sort((x, y) => y.a - x.a);
+    terPeer = { src, m };
+    return m;
+  }
+  function terAvgPeers(r) {
+    const g = terPeers().get(idxKey(r));
+    if (!g) return null;
+    const me = String(r.isin || r.id), c = g.filter((x) => x.i !== me).slice(0, 5);
+    return c.length >= 3 ? { avg: c.reduce((s, x) => s + x.t, 0) / c.length, n: c.length } : null;
+  }
+  // prezzo, minimo e massimo 52 settimane: colonne dello screener TR (azioni / ETF), altrimenti i dati performance TR
+  function conv52(r, etf) {
+    const p = perf[String(r.isin || r.id || '')];
+    let P = etf ? SN(r, 'price') : PX(r), H = etf ? SN(r, 'week52High') : SN(r, 'technical.highPrice52w'), L = etf ? SN(r, 'week52Low') : SN(r, 'technical.lowPrice52w');
+    if (!(P > 0 && H > 0 && L > 0 && H >= L)) {
+      if (!p || p.f || !(p.nh > 0) || !(p.rng >= 1)) return null;
+      return { dMin: (1 - 1 / (p.nh * p.rng)) * 100, dMax: (1 / p.nh - 1) * 100 };
+    }
+    return { dMin: (P - L) / P * 100, dMax: (H - P) / P * 100 };
+  }
+  // [{ n: nome, d: 'su'|'giu', f: formula con i valori, v: differenza, ok: true/false/null (dato mancante) }]
   function convParams(r) {
     if (!r) return null;
-    const isin = String(r.isin || r.id || '');
+    const etf = isEtfRow(r), isin = String(r.isin || r.id || '');
     const p = perf[isin];
-    if (isEtfRow(r)) {
-      const ter = SN(r, 'ter');
-      const sp = p && !p.f && p.sp > 0 ? p.sp * 100 : null;
-      const aum = SN(r, 'aum');
-      const dev = priceDev(r);
-      const pos = etfRangePos(r);
-      let dy = r.yield === null || r.yield === undefined || r.yield === '' ? null : N(r.yield); // vuoto = dato assente, non 0%
-      if (dy !== null && dy > 0.3) dy /= 100;
-      return [
-        ['TER', 2, lvl(ter === null ? null : ter * 100, (v) => v < 0.2, (v) => v <= 0.5)],
-        ['P/E vs storico indice', 2, null],
-        ['Spread denaro-lettera', 1, lvl(sp, (v) => v < 0.1, (v) => v <= 0.3)],
-        ['Dimensione fondo', 1, lvl(aum, (v) => v > 500e6, (v) => v >= 100e6)],
-        ['Prezzo vs SMA 200G', 1, lvl(dev, (v) => v >= -10 && v <= 0, (v) => v <= 15)],
-        ['Range 52 settimane', 1, lvl(pos, (v) => v >= 20 && v <= 60, (v) => v <= 90)],
-        ['Rendimento dividendo portafoglio', 1, lvl(dy === null ? null : dy * 100, (v) => v > 2.5, (v) => v >= 1.5)]
-      ];
+    const btp = convMan.btp, fx = (x) => (x === null || x === undefined ? 'n.d.' : String(r2(x)).replace('.', ','));
+    const L = [];
+    const add = (n, d, f, v, ok) => L.push({ n, d, f, v: v === null || v === undefined || !isFinite(v) ? null : r2(v), ok: v === null || v === undefined || !isFinite(v) ? (ok === false ? false : null) : ok });
+    const bond = etf && isBondEtf(r);
+    const peRaw = etf ? SN(r, 'peRatio') : SN(r, 'fundamental.peRatio');
+    // 1. scarto di valutazione (giu)
+    if (bond) add('Scarto di valutazione', 'giu', 'P/E non significativo per un ETF obbligazionario', null, null);
+    else if (peRaw !== null && peRaw <= 0) add('Scarto di valutazione', 'giu', 'P/E ' + fx(peRaw) + ': utili negativi', null, false);
+    else {
+      const norm = etf ? 16 : secPE[r[SECK]] || 16, src = etf ? 'P/E storico indice (16, documento)' : secPE[r[SECK]] ? 'P/E normale (mediana settore TR)' : 'P/E normale (16)';
+      const v = peRaw > 0 ? peRaw - norm : null;
+      add('Scarto di valutazione', 'giu', 'P/E ' + fx(peRaw) + ' - ' + src + ' ' + fx(norm), v, v !== null && v <= 0.1 * norm);
     }
-    const pe = SN(r, 'fundamental.peRatio');
-    const sm = secPE[r[SECK]];
-    const peRel = pe > 0 && sm > 0 ? pe / sm : null;
-    const g = SN(r, 'fundamental.annualEpsGrowthLatest');
-    let peg = null;
-    if (pe > 0 && g !== null) peg = g <= 0 ? -1 : pe / (g * 100);
-    else { const tp = SN(r, 'fundamental.pegRatio'); if (tp !== null) peg = tp <= 0 ? -1 : tp; }
-    const pfcf = SN(r, 'fundamental.priceToFreeCashFlow');
-    const ev = SN(r, 'fundamental.evToEbitda');
-    const px = PX(r) || (p && !p.f && p.px > 0 ? p.px : null);
-    const tg = SN(r, 'fundamental.targetPrice');
-    const up = SP(tg, px);
-    const pb = SN(r, 'fundamental.pbRatio');
-    const dy = r['fundamental.dividendYield'] === undefined ? null : (S100(r, 'fundamental.dividendYield') || 0); // colonna presente ma vuota = nessun dividendo
-    const pos = S100(r, 'technical.highLowFraction52w');
-    const bank = BANK_RE.test(String(r[SECK] || ''));
-    const L = [
-      // fasce allargate (richiesta utente 7/12: "range piu larghi qualora troppo restrittivi"; con quelle del documento
-      // il 49% dell'universo azioni risultava caro): tra parentesi i valori del documento
-      ['P/E vs settore', 2, lvl(peRel, (v) => v < 0.85, (v) => v <= 1.3)], // (0,8 / 1,2)
-      ['PEG', bank ? 1 : 2, lvl(peg, (v) => v >= 0 && v < 1.5, (v) => v >= 0 && v <= 3)], // (1 / 2), crescita EPS <= 0 = caro
-      ['Prezzo/FCF', 1, lvl(pfcf, (v) => v > 0 && v < 20, (v) => v > 0 && v <= 35)], // (15 / 25), FCF negativo = caro
-      ['EV/EBITDA', 1, lvl(ev, (v) => v > 0 && v < 10, (v) => v > 0 && v <= 18)], // (8 / 14)
-      ['Upside prezzo obiettivo', 1, lvl(up, (v) => v > 20, (v) => v >= 0)],
-      ['Price/Book', bank ? 2 : 1, lvl(pb, (v) => v > 0 && v < 2, (v) => v > 0 && v <= 6)], // (1,5 / 4)
-      ['Rendimento dividendo', 1, lvl(dy, (v) => v >= 3 && v <= 6, (v) => v >= 1 && v <= 8)],
-      ['Range 52 settimane', 1, lvl(pos, (v) => v >= 20 && v <= 60, (v) => v >= 10 && v <= 90)] // (20-50%)
-    ];
-    if (bank) { const b = L.splice(5, 1)[0]; L.unshift(b); }
+    // 2. premio per il rischio (su)
+    if (bond) add('Premio per il rischio', 'su', 'P/E non significativo per un ETF obbligazionario', null, null);
+    else { const v = peRaw !== null && peRaw !== 0 ? 100 / peRaw - btp : null; add('Premio per il rischio', 'su', '100 / P/E ' + fx(peRaw) + ' - titoli di Stato ' + fx(btp), v, v !== null && v > 0); }
+    // 3. azioni: margine verso il prezzo obiettivo (su); ETF: costo extra (giu)
+    if (etf) {
+      const t = SN(r, 'ter'), pa = terAvgPeers(r);
+      const v = t !== null && t >= 0 && pa ? t * 100 - pa.avg : null;
+      add('Costo extra', 'giu', 'TER ' + fx(t === null ? null : t * 100) + ' - TER medio ' + (pa ? pa.n + ' ETF stesso indice ' + fx(pa.avg) : 'ETF simili n.d.'), v, v !== null && v <= 0.05);
+    } else {
+      const px = PX(r) || (p && !p.f && p.px > 0 ? p.px : null), tg = SN(r, 'fundamental.targetPrice');
+      const v = SP(tg, px);
+      add('Margine verso il prezzo obiettivo', 'su', '(obiettivo ' + fx(tg) + ' - prezzo ' + fx(px) + ') / prezzo x 100', v, v !== null && v > 0);
+    }
+    // 4-5. distanze dal minimo (giu) e dal massimo (su) 52 settimane
+    const w = conv52(r, etf);
+    add('Distanza dal minimo 52 settimane', 'giu', '(prezzo - minimo 52S) / prezzo x 100', w && w.dMin, !!w && w.dMin <= 10);
+    add('Distanza dal massimo 52 settimane', 'su', '(massimo 52S - prezzo) / prezzo x 100', w && w.dMax, !!w && w.dMax > 0);
+    // 6. distanza dalla SMA 200 giorni (su)
+    const dev = priceDev(r);
+    add('Distanza dalla SMA 200G', 'su', '(prezzo - SMA 200G) / SMA 200G x 100', dev, dev !== null && dev > 0);
+    if (!etf) {
+      // 7. crescita reale (su)
+      const g = S100(r, 'fundamental.annualEpsGrowthLatest');
+      const v = g === null ? null : g - convMan.infl;
+      add('Crescita reale', 'su', 'crescita EPS ' + fx(g) + '% - inflazione ' + fx(convMan.infl) + '%', v, v !== null && v > 0);
+      // 8. rendimento da cassa extra (su)
+      const pf = SN(r, 'fundamental.priceToFreeCashFlow');
+      const v8 = pf !== null && pf !== 0 ? 100 / pf - btp : null;
+      add('Rendimento da cassa extra', 'su', '100 / Price/FCF ' + fx(pf) + ' - titoli di Stato ' + fx(btp), v8, v8 !== null && v8 > 0);
+    }
+    // premio netto (su) e scenario sfavorevole (su): rendimento netto atteso a 1 anno del modello (selezione 2)
+    const m = m2Net(r, 1), net = m && m.net !== null && m.net !== undefined ? m.net : null;
+    const v9 = net === null ? null : net - btp * 0.875;
+    add('Premio netto', 'su', 'netto atteso 1 anno ' + fx(net) + '% - titoli di Stato ' + fx(btp) + ' x 0,875', v9, v9 !== null && v9 > 0);
+    const sg = m && m.sig > 0 ? m.sig * 100 : null;
+    const v10 = net === null || sg === null ? null : net - sg;
+    add('Scenario sfavorevole', 'su', 'netto atteso 1 anno ' + fx(net) + '% - volatilita ' + fx(sg) + '%', v10, v10 !== null && v10 > 0);
     return L;
   }
-  // { p: punti, max: massimo con i dati disponibili, pct, n: parametri con dato, caro: caro sui primi due }
+  // { p: differenze favorevoli, max: differenze con dato, pct, evita: premio netto negativo }
   function convScore(r) {
     const L = convParams(r);
     if (!L) return null;
-    let p = 0, max = 0, n = 0;
-    for (const [, w, v] of L) { if (v === null) continue; p += v * w; max += 2 * w; n++; }
-    if (n < 3 || !max) return null;
-    return { p, max, n, pct: Math.round(p / max * 1000) / 10, caro: L[0][2] === 0 && L[1][2] === 0, etf: isEtfRow(r) };
+    let p = 0, n = 0;
+    for (const x of L) { if (x.ok === null) continue; n++; if (x.ok) p++; }
+    if (n < 3) return null;
+    const pn = L.find((x) => x.n === 'Premio netto');
+    return { p, max: n, n, pct: Math.round(p / n * 1000) / 10, evita: !!pn && pn.v !== null && pn.v < 0, etf: isEtfRow(r) };
   }
-  const convPct = (r) => { const c = convScore(r); return c ? c.pct : (r && perf[String(r.isin || r.id)] ? null : undefined); };
-  window.__trsortConv = (r) => ({ s: convScore(r), params: convParams(r) });
+  // valore della colonna (ordinamento): % del documento; "evitare" (premio netto negativo) sotto tutti gli altri
+  const convPct = (r) => { const c = convScore(r); return c ? (c.evita ? c.pct - 1000 : c.pct) : (r && perf[String(r.isin || r.id)] ? null : undefined); };
+  window.__trsortConv = (r) => ({ s: convScore(r), params: convParams(r), man: convMan });
+  const convTitle = (L, cs) => L.map((x) => (x.d === 'su' ? '\u2191 ' : '\u2193 ') + x.n + ': ' + x.f + ' = ' + (x.v === null ? 'n.d.' : (x.v > 0 ? '+' : '') + String(x.v).replace('.', ',')) + (x.ok === null ? '' : x.ok ? '  \u2713' : '  \u2717')).join('\n') +
+    '\n\nFavorevoli ' + cs.p + ' su ' + cs.max + ' = ' + String(cs.pct).replace('.', ',') + '%' + (cs.evita ? '\nPremio netto negativo: rende meno di un titolo di Stato dopo le tasse, conviene evitarlo (documento).' : '') +
+    '\nTitoli di Stato 10 anni ' + String(convMan.btp).replace('.', ',') + '%, inflazione ' + String(convMan.infl).replace('.', ',') + '% (clic destro per cambiarli). Soglie di selezione, non garanzie di rendimento.';
   // NETTO ATTESO (vademecum utente, 7/12/2026): azioni F5 = dividendo % + crescita EPS media (F3, max 15%) +
   // effetto rivalutazione F4 = ((P/E settore, o 16) / P/E)^(1/N) - 1 con N = anni dell'orizzonte (minimo 1);
   // ETF F7 lordo = 100 / P/E indice + 1,5 - TER %. Rendimento annuo composto per l'orizzonte, poi x 0,74 (imposta
@@ -1231,7 +1289,7 @@
     { id: 'expScore1y', calc: (r) => docScore(r, 1), hi: 1, label: 'Punteggio vademecum 1 anno (%)', sel: 1, fmt: 'score' },
     { id: 'expScore3y', calc: (r) => docScore(r, 2), hi: 2, label: 'Punteggio vademecum 3 anni (%)', sel: 1, fmt: 'score' },
     { id: 'expScore5y', calc: (r) => docScore(r, 3), hi: 3, label: 'Punteggio vademecum 5 anni (%)', sel: 1, fmt: 'score' },
-    { id: 'expConv', calc: (r) => convPct(r), label: 'Convenienza prezzo (% punti documento)', fmt: 'conv' }, // anche in selezione 2 (richiesta utente 7/12 sera)
+    { id: 'expConv', calc: (r) => convPct(r), label: 'Convenienza prezzo (differenze documento, %)', fmt: 'conv' }, // anche in selezione 2 (richiesta utente 7/12 sera)
     { id: 'pxNav', calc: (r) => pxNav(r), label: 'Prezzo / NAV (%)', fmt: 'nav' },
     { id: 'perf1w', key: 'w', label: 'Perf. 1 settimana (%)' },
     { id: 'perf1m', key: 'm', label: 'Perf. 1 mese (%)' },
@@ -1920,14 +1978,18 @@
       }
       if (cv) {
         const rw = rowByIsin.get(rid), cs = convScore(rw);
-        const t2 = cs ? cs.p + '/' + cs.max + ' · ' + String(cs.pct).replace('.', ',') + '%' : v === null ? '-' : '…';
+        const t2 = cs ? cs.p + '/' + cs.max + ' · ' + String(cs.pct).replace('.', ',') + '%' + (cs.evita ? ' · evitare' : '') : v === null ? '-' : '…';
         let s2 = c.querySelector('.trsort-pv');
-        if (!s2) { s2 = document.createElement('span'); s2.className = 'trsort-pv'; c.appendChild(s2); }
-        if (s2.textContent !== t2) {
+        if (!s2) {
+          s2 = document.createElement('span'); s2.className = 'trsort-pv'; c.appendChild(s2);
+          s2.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); convManEdit(); paintPerf(); });
+        }
+        const tt2 = cs ? convTitle(convParams(rw), cs) : '';
+        if (s2.textContent !== t2 || s2.title !== tt2) {
           s2.textContent = t2;
-          const hiT = cs && cs.etf ? 66.7 : 70, loT = cs && cs.etf ? 44.4 : 45;
-          s2.style.color = !cs ? '' : cs.pct > hiT ? '#138a43' : cs.pct >= loT ? '#b86e00' : '#d32f2f';
-          s2.title = cs ? convParams(rw).map(([n, w, x]) => n + (w > 1 ? ' (x2)' : '') + ': ' + (x === null ? 'n.d.' : ['caro', 'neutro', 'conveniente'][x])).join('\n') : '';
+          // regola del documento: tutte le differenze favorevoli = conveniente; premio netto negativo = evitare
+          s2.style.color = !cs ? '' : cs.evita ? '#d32f2f' : cs.pct >= 80 ? '#138a43' : cs.pct >= 50 ? '#b86e00' : '#d32f2f';
+          s2.title = tt2;
         }
         return;
       }
@@ -2168,7 +2230,7 @@
       // "Convenienza prezzo" del documento piu alto), poi il netto atteso a 5 anni piu alto; dato mancante in fondo
       const tie = (r) => {
         const c = convScore(r), n = expected(r, 5);
-        return [c ? c.pct : -1e9, typeof n === 'number' && isFinite(n) ? n : -1e9];
+        return [c ? (c.evita ? c.pct - 1000 : c.pct) : -1e9, typeof n === 'number' && isFinite(n) ? n : -1e9];
       };
       const dec = arr.map((r, i) => [val(r, vc, key), i, r, sc ? tie(r) : null]);
       dec.sort((x, y) => cmp(x[0], y[0], st.dir) || (sc ? (y[3][0] - x[3][0]) || (y[3][1] - x[3][1]) : 0) || x[1] - y[1]);
@@ -2569,6 +2631,14 @@
   selTick = prof('selTick', selTick); statusTitle = prof('statusTitle', statusTitle); applyView = prof('applyView', applyView);
   paintPerf = prof('paintPerf', paintPerf); mark = prof('mark', mark); refreshCount = prof('refreshCount', refreshCount);
   savePerf = prof('savePerf', savePerf); saveEtfH = prof('saveEtfH', saveEtfH); registerLive = prof('registerLive', registerLive);
+  m2StockList = prof('m2StockList', m2StockList); m2EtfSec = prof('m2EtfSec', m2EtfSec); saveTrend = prof('saveTrend', saveTrend);
+  saveEtfC = prof('saveEtfC', saveEtfC); m2Log = prof('m2Log', m2Log); pfAlerts = prof('pfAlerts', pfAlerts); etfMerged = prof('etfMerged', etfMerged);
+  loadAll = prof('loadAll', loadAll); viewSync = prof('viewSync', viewSync); applyTab = prof('applyTab', applyTab); hotSet = prof('hotSet', hotSet);
+  selStockResponse = prof('selStockResponse', selStockResponse);
+  // fluidita (7/12/2026): blocchi del thread principale nella finestra vera, salvati ogni 30 s per poterli leggere da fuori
+  const LT = { n: 0, ms: 0, max: 0, first10: 0 };
+  try { new PerformanceObserver((l) => { for (const e of l.getEntries()) { LT.n++; LT.ms += e.duration; if (e.duration > LT.max) LT.max = e.duration; if (e.startTime < 10000) LT.first10 += e.duration; } }).observe({ type: 'longtask', buffered: true }); } catch (e) { /* non disponibile */ }
+  setInterval(() => { try { localStorage.setItem('trsort.prof.' + (isLeader ? 'leader' : 'altra'), JSON.stringify({ t: Date.now(), up: Math.round(performance.now() / 1000), lt: { n: LT.n, ms: Math.round(LT.ms), max: Math.round(LT.max), first10: Math.round(LT.first10) }, prof: window.__trsortProf() })); } catch (e) { /* spazio pieno */ } }, 30000);
   const tick = prof('tick', () => {
     addStyle();
     if (Date.now() - lastScan > 2000) {

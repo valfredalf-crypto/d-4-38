@@ -1,7 +1,7 @@
 // Registra il telefono per l'app «TR Portafoglio». Uso: node registra-portafoglio.mjs <codice copiato dall'app>
 import fs from 'node:fs';
 import path from 'node:path';
-const LIVE = process.env.TR_LIVE || 'C:/Users/utente/tr-montecarlo-live';
+const LIVE = process.env.TR_LIVE || 'C:/Users/utente/Documents/TR-Screener-Autorun/push';
 const F = path.join(LIVE, 'data', 'cache', 'push-portafoglio.json');
 const code = String(process.argv[2] || '').trim();
 if (!code) { console.error('codice mancante'); process.exit(2); }

@@ -1488,9 +1488,12 @@
       return s.size ? s : null;
     } catch (e) { return null; }
   }
+  // avvisi portafoglio ogni 30 minuti dalle 8 alle 23 (orari di Trade Republic), per la scheda selezione 2 aperta
+  const PF_EVERY = 30 * 60e3;
   function pfDue(kind) {
-    if (new Date().getHours() < 8) return false;
-    return localStorage.getItem('trsort.pfsent.' + kind) !== dayKey() && !!pfHeld();
+    const h = new Date().getHours();
+    if (h < 8 || h >= 23) return false;
+    return Date.now() - (Number(localStorage.getItem('trsort.pfsent.' + kind)) || 0) >= PF_EVERY && !!pfHeld();
   }
   function pfPush(title, body, tag) {
     try { window.postMessage({ __trsortPush: { title: String(title).slice(0, 120), body: String(body).slice(0, 1800), tag: String(tag).slice(0, 60) } }, location.origin); } catch (e) { /* bridge assente (app iOS) */ }
@@ -1501,8 +1504,8 @@
     const held = pfHeld();
     if (!held || !rows || !rows.length) return;
     const mine = rows.filter((r) => held.has(String(r.isin)));
-    const day = dayKey(), etf = kind === 'etf';
-    localStorage.setItem('trsort.pfsent.' + kind, day);
+    const etf = kind === 'etf';
+    localStorage.setItem('trsort.pfsent.' + kind, String(Date.now()));
     if (!mine.length) return;
     const nm = (r) => String(r.name || r['core.shortName'] || r.isin).slice(0, 32);
     const v1 = (r) => m2Val(r, 1), v5 = (r) => m2Val(r, 5);
@@ -1530,16 +1533,18 @@
         e.sc = s;
         crit = ' · punteggio ' + (s === null ? 'n.d.' : pfNum(s)) + '/100';
       }
-      if (prev && prev.n1 !== null && e.n1 !== null && Math.abs(e.n1 - prev.n1) >= 2) chg.push(nm(r) + ': netto atteso 1A da ' + pfPct(prev.n1) + ' a ' + pfPct(e.n1));
-      if (prev && prev.n5 !== null && e.n5 !== null && Math.abs(e.n5 - prev.n5) >= 5) chg.push(nm(r) + ': netto atteso 5A da ' + pfPct(prev.n5) + ' a ' + pfPct(e.n5));
+      // riferimento tenuto finché il cambiamento non viene segnalato: anche le variazioni lente arrivano, una volta sola
+      const rep1 = !!(prev && prev.n1 !== null && e.n1 !== null && Math.abs(e.n1 - prev.n1) >= 2), rep5 = !!(prev && prev.n5 !== null && e.n5 !== null && Math.abs(e.n5 - prev.n5) >= 5);
+      if (rep1) chg.push(nm(r) + ': netto atteso 1A da ' + pfPct(prev.n1) + ' a ' + pfPct(e.n1));
+      if (rep5) chg.push(nm(r) + ': netto atteso 5A da ' + pfPct(prev.n5) + ' a ' + pfPct(e.n5));
       cur.push([e.n1 === null ? -1e9 : e.n1, nm(r) + ': 1A ' + pfPct(e.n1) + ', 5A ' + pfPct(e.n5) + crit + ' · posto ' + (rk ? rk + ' su ' + lst.length : 'fuori lista')]);
-      nst[id] = e;
+      nst[id] = Object.assign({}, e, { n1: !prev || prev.n1 === null || e.n1 === null || rep1 ? e.n1 : prev.n1, n5: !prev || prev.n5 === null || e.n5 === null || rep5 ? e.n5 : prev.n5 });
     }
     try { localStorage.setItem('trsort.pfstate.' + kind, JSON.stringify(nst)); } catch (e) { /* spazio pieno */ }
     cur.sort((a, b) => a[0] - b[0]);
     const top = lst.slice(0, 3).map((r) => nm(r) + ' ' + (etf ? pfPct(v1(r)) : 'punteggio ' + pfNum(sc(r))));
     const lines = [];
-    if (chg.length) lines.push('Cambiamenti da ieri:', ...chg.slice(0, 8).map((x) => '• ' + x));
+    if (chg.length) lines.push('Cambiamenti dall\x27ultimo avviso:', ...chg.slice(0, 8).map((x) => '• ' + x));
     lines.push((etf ? 'ETF' : 'Azioni') + ' in portafoglio (netto atteso dopo tasse, lista ' + (etf ? 'ETF selezione 2, 1A' : 'Azioni selezione 2') + '):');
     lines.push(...cur.slice(0, 12).map((x) => '• ' + x[1]));
     if (cur.length > 12) lines.push('• altri ' + (cur.length - 12) + ' nell\'app');

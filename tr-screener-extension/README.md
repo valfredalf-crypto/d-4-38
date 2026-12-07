@@ -40,6 +40,15 @@ Schede «Azioni selezionate» e «ETF selezionati» (v5.0-5.1)
 - sempre tema chiaro (sfondo bianco) su app desktop, browser e iPhone: html[data-theme="light"] forzato; colori
   dell estensione per sfondo chiaro. Dove non c e una scheda salvata (nuovo dispositivo) il widget Screener apre
   "ETF selezionati" come nell app desktop
+- VADEMECUM (doc utente "Vademecum_classifica_ETF_azioni"): schede "Azioni selezionate" ed "ETF selezionati" con
+  passo 1 obbligatorio (azioni valore scambiato 5G > 300 k EUR, ETF dimensione > 50 Mln; scambi ETF non presenti nei
+  dati TR), punteggio 2/1/0 per parametro x moltiplicatore di orizzonte, classi A/B/C (in lista A e B), colonne
+  "Punteggio vademecum 6M/1A/3A/5A (%)" con classe e dettaglio nel tooltip, ordine per punteggio e poi netto atteso.
+  Netto atteso 3M-5A = F6 azioni (dividendo + crescita EPS media max 15% + rivalutazione verso P/E del settore o 16)
+  e F7 ETF (100 / P/E indice + 1,5 - TER), composto sull orizzonte e x 0,74 (imposta 26%)
+- colonne "Andamento 1G/1S/3M/1A/3A (%)": crescita della retta di tendenza del grafico TR meno flessione media e
+  meta della flessione massima (negativo se scende o ha forti flessioni)
+- colonna "Prezzo / NAV (%)": n.d. = TR non fornisce il NAV di quell ETF
 - colonna e filtro "Convenienza prezzo (% punti documento)" (azioni ed ETF), dal documento
   "Convenienza_prezzo_azioni_ETF": 2 punti conveniente / 1 neutro / 0 caro, parametri #1 e #2 doppi.
   Azioni: P/E vs mediana del settore, PEG (P/E / crescita EPS annuale), Prezzo/FCF, EV/EBITDA, upside prezzo

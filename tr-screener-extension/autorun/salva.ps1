@@ -9,6 +9,14 @@ $repo = Join-Path $docs 'GitHub\d-4-38\tr-screener-extension'
 $D    = 'G:\Il mio Drive\TR Screener App'
 $utf8 = New-Object Text.UTF8Encoding $false
 
+# mai salvare nel backup un codice con errori di sintassi (lavoro a meta)
+$node = (Get-Command node -ErrorAction SilentlyContinue).Source
+if (-not $node) { $node = "$env:ProgramFiles\nodejs\node.exe" }
+if (Test-Path $node) {
+  foreach ($f in 'content.js', 'bridge.js', 'bg.js') { & $node --check (Join-Path $ext $f); if ($LASTEXITCODE -ne 0) { throw "errore di sintassi in ${f}: salvataggio annullato" } }
+}
+if (-not (Test-Path -LiteralPath $D)) { throw "Google Drive non disponibile: $D" }
+
 foreach ($dir in @($repo, (Join-Path $D 'extension'))) {
   New-Item -ItemType Directory -Force $dir | Out-Null
   foreach ($f in 'content.js', 'manifest.json', 'bridge.js', 'bg.js') { Copy-Item (Join-Path $ext $f) (Join-Path $dir $f) -Force }

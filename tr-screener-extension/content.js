@@ -1302,6 +1302,7 @@
   let trC = {};
   try { trC = JSON.parse(localStorage.getItem('trsort.trend') || '{}') || {}; } catch (e) { trC = {}; }
   for (const k of Object.keys(trC)) if (!trC[k] || !/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(k) || Date.now() - (trC[k].tl || 0) > 3 * 86400e3) delete trC[k];
+  for (const k of Object.keys(trC)) { const e = trC[k]; if (e.span === undefined) delete e.tl; if (e.d === null || e.w === null) delete e.ts; }
   let trChg = false, trBusy = false;
   const TR_LONG = 12 * 3600e3;
   function trendOf(pts, minN) {
@@ -1340,7 +1341,7 @@
     if (long) {
       const [y1, y5] = await Promise.all([aggr(isin, '1y'), aggr(isin, '5y')]);
       const cut = (a, days) => { if (!a || !a.length) return null; const t = a[a.length - 1].x - days * 864e5; return a.filter((p) => p.x >= t); };
-      if (y1) o.m3 = trendOf(cut(y1, 91));
+      if (y1) { o.m1 = trendOf(cut(y1, 31)); o.m3 = trendOf(cut(y1, 91)); o.m6 = trendOf(cut(y1, 183)); }
       // volatilita annua vera (deviazione standard dei rendimenti giornalieri): l'escursione 52 settimane
       // scambiava una salita regolare per volatilita
       if (y1 && y1.length >= 100) {
@@ -1352,12 +1353,14 @@
       // 3 anni: serve storia di almeno ~3 anni, altrimenti n.d.
       const y3 = cut(y5, 1096);
       if (y5) o.y3 = y3 && y3.length && y5[0].x <= y5[y5.length - 1].x - 1050 * 864e5 ? trendOf(y3) : null;
+      if (y5) { o.span = y5.length ? Math.round((y5[y5.length - 1].x - y5[0].x) / 864e5) : 0; o.y5 = o.span >= 1750 ? trendOf(y5) : null; }
       if (y1 && y5) o.tl = Date.now(); else ok = false;
     }
     if (ok) { o.ts = Date.now(); delete o.retry; delete o.fail; }
     else if ((o.fail = (o.fail || 0) + 1) >= 3) { // tre tentativi a vuoto: per questo strumento il grafico non c'e
       if (!d1) o.d = null;
       if (!d5) o.w = null;
+      if (long && o.span === undefined) o.span = 0;
       o.ts = o.tl = Date.now(); delete o.retry; delete o.fail;
     } else o.retry = Date.now() + 120e3;
     trC[isin] = o;
@@ -1371,6 +1374,39 @@
       if (trChg) { trChg = false; localStorage.setItem('trsort.trend', JSON.stringify(trC)); }
     } catch (e) { /* spazio pieno */ }
   }
+  /* PUNTEGGI DI TREND 1-10 (utente 7/12/2026): piu l'andamento e positivo e in crescita, piu alto il punteggio.
+     Per ogni periodo: rendimento TR del periodo rapportato a una soglia (oltre la soglia = massimo), meno mezzo
+     punto per le flessioni della curva (media + meta della massima, rapportate alla stessa soglia). Media pesata,
+     portata su 1-10: 10 = salita forte e regolare, 5,5 = fermo, 1 = discesa forte. */
+  const TS_DEF = {
+    rec: [['d', '1 giorno', 2, 15, 'd'], ['w', '1 settimana', 4, 20, 'w'], ['m1', '1 mese', 8, 30, 'm'], ['m3', '3 mesi', 15, 35, 'm3']],
+    int: [['m3', '3 mesi', 15, 30, 'm3'], ['m6', '6 mesi', 22, 30, null], ['y', '1 anno', 30, 40, 'y']],
+    lun: [['y', '1 anno', 30, 30, 'y'], ['y3', '3 anni', 60, 35, 'y3'], ['y5', '5 anni', 100, 35, 'y5']]
+  };
+  // undefined = in caricamento; null = storia troppo corta; altrimenti { score, parti }
+  function trendScore(r, g) {
+    if (!r) return undefined;
+    const isin = String(r.isin || r.id || ''), t = trC[isin], p = perf[isin];
+    if (!t || t.span === undefined) return undefined;
+    if ((g === 'int' && t.span < 330) || (g === 'lun' && t.span < 1050)) return null;
+    let sum = 0, tot = 0;
+    const parti = [];
+    for (const [k, nome, soglia, peso, pk] of TS_DEF[g]) {
+      if (k === 'y5' && t.span < 1750) continue;
+      const c = t[k] || null;
+      const ret = pk && p && !p.f && typeof p[pk] === 'number' ? p[pk] : c ? c.g : null;
+      if (ret === null) continue;
+      const forza = clamp(ret / soglia, -1, 1);
+      const flessioni = c ? clamp((c.ui + c.dd / 2) / soglia, 0, 1) : 0;
+      sum += clamp(forza - 0.5 * flessioni, -1, 1) * peso;
+      tot += peso;
+      parti.push([nome, ret, c]);
+    }
+    if (tot < 60) return null;
+    return { score: Math.round((1 + 4.5 * (sum / tot + 1)) * 10) / 10, parti };
+  }
+  const tsVal = (r, g) => { const x = trendScore(r, g); return x === undefined ? undefined : x ? x.score : null; };
+  window.__trsortScore = (r, g) => trendScore(r, g);
   function trendVal(r, k) {
     if (!r) return undefined;
     const e = trC[String(r.isin || r.id || '')];
@@ -1386,7 +1422,7 @@
     trCl = t; trClAt = now;
     return t;
   }
-  const usaAndamento = (st) => !!st && (/^trend/.test(st.key || '') || activeFilters(st).some(([id]) => /^trend/.test(id)));
+  const usaAndamento = (st) => !!st && (/^(trend|ts)/.test(st.key || '') || activeFilters(st).some(([id]) => /^(trend|ts)/.test(id)));
   async function trendRun() {
     if (trBusy || !isLeader || !ws || ws.readyState !== 1) return;
     const now = Date.now(), open = marketOpen(now), closeT = open ? 0 : trCloseT(now), want = [], seen = new Set();
@@ -1426,6 +1462,9 @@
   window.__trsortTrendCalc = trendOf;
   window.__trsortTrendSet = (isin, o) => { trC[isin] = o; perfDirty = true; };
   const PERF_COLS = [
+    { id: 'tsRec', calc: (r) => tsVal(r, 'rec'), g: 'rec', fmt: 'ts', size: 96, label: 'Trend recente 1g-3m (1-10)' },
+    { id: 'tsInt', calc: (r) => tsVal(r, 'int'), g: 'int', fmt: 'ts', size: 96, label: 'Trend medio 3m-1a (1-10)' },
+    { id: 'tsLun', calc: (r) => tsVal(r, 'lun'), g: 'lun', fmt: 'ts', size: 96, label: 'Trend lungo 1-5a (1-10)' },
     { id: 'trend1d', calc: (r) => trendVal(r, 'd'), label: 'Andamento 1 giorno (%)' },
     { id: 'trend1w', calc: (r) => trendVal(r, 'w'), label: 'Andamento 1 settimana (%)' },
     { id: 'trend3m', calc: (r) => trendVal(r, 'm3'), label: 'Andamento 3 mesi (%)' },
@@ -2124,7 +2163,7 @@
     if (!Array.isArray(cols) || !cols.length || L.every((p) => cols.some((c) => c.id === p.id))) return cols;
     const base = cols.find((c) => c.id === 'change') || cols.find((c) => c.id === 'technical.deltaClosingPricePct1d') || cols.find((c) => c.id === 'ter') || cols[cols.length - 1];
     const add = L.filter((p) => !cols.some((c) => c.id === p.id))
-      .map((p) => Object.assign({}, base, { id: p.id, accessorKey: p.id, accessorFn: undefined, header: p.label, cell: () => '', size: 80, enableSorting: false }));
+      .map((p) => Object.assign({}, base, { id: p.id, accessorKey: p.id, accessorFn: undefined, header: p.label, cell: () => '', size: p.size || 80, enableSorting: false }));
     const n = cols.slice();
     n.splice(n.indexOf(base) + 1, 0, ...add);
     return n;
@@ -2170,7 +2209,7 @@
   }
 
   function paintPerf() {
-    document.querySelectorAll('[role="gridcell"][data-column-id^="perf"], [role="gridcell"][data-column-id^="exp"], [role="gridcell"][data-column-id="pxNav"], [role="gridcell"][data-column-id^="trend"], [role="gridcell"][data-column-id^="m2"]').forEach((c) => {
+    document.querySelectorAll('[role="gridcell"][data-column-id^="perf"], [role="gridcell"][data-column-id^="exp"], [role="gridcell"][data-column-id="pxNav"], [role="gridcell"][data-column-id^="trend"], [role="gridcell"][data-column-id^="m2"], [role="gridcell"][data-column-id^="tsRec"], [role="gridcell"][data-column-id^="tsInt"], [role="gridcell"][data-column-id^="tsLun"]').forEach((c) => {
       const pc = PERF_BY_ID[c.getAttribute('data-column-id')];
       if (!pc) return;
       const r = c.closest('[data-row-id]');
@@ -2180,6 +2219,17 @@
       const v = pc.calc ? pc.calc(rowByIsin.get(rid)) : (e ? e[pc.key] : null);
       const sc = pc.fmt === 'score', nv = pc.fmt === 'nav', cv = pc.fmt === 'conv';
       if (pc.fmt === 'm2' || pc.fmt === 'm2s') { paintM2(c, pc, rowByIsin.get(rid)); return; }
+      if (pc.fmt === 'ts') {
+        const x = trendScore(rowByIsin.get(rid), pc.g);
+        let s4 = c.querySelector('.trsort-pv');
+        if (!s4) { s4 = document.createElement('span'); s4.className = 'trsort-pv'; c.appendChild(s4); }
+        const t4 = x === undefined ? '…' : x === null ? '-' : String(x.score).replace('.', ',') + '/10';
+        const tip = x ? pc.label + ': ' + t4 + ' (10 = salita forte e regolare, 5,5 = fermo, 1 = discesa forte)\n' +
+          x.parti.map(([n, ret, cv]) => n + ': ' + fmtN(ret) + '%' + (cv ? ' · andamento ' + fmtN(cv.v) : '')).join('\n') : x === null ? 'Storia troppo corta per questo periodo' : '';
+        if (s4.textContent !== t4) { s4.textContent = t4; s4.style.color = !x ? '' : x.score >= 7 ? '#138a43' : x.score >= 5 ? '#b86e00' : '#d32f2f'; s4.style.fontWeight = x && x.score >= 8 ? '700' : ''; }
+        if (c.title !== tip) c.title = tip;
+        return;
+      }
       const hx = { exp3m: [0.25, '3 mesi'], exp6m: [0.5, '6 mesi'], exp1y: [1, '1 anno'], exp3y: [3, '3 anni'], exp5y: [5, '5 anni'] }[pc.id];
       if (hx) { paintM2(c, { fmt: 'm2', h: hx[0], lbl: hx[1] }, rowByIsin.get(rid)); return; }
       if (sc && pc.hi !== undefined) {
@@ -2463,7 +2513,7 @@
       // in rialzo, poi gli altri; dentro ogni gruppo vale la colonna scelta. Non si applica se si ordina per un dato
       // dello screener, una performance o un andamento (li comanda la colonna) ne se l'ordine e crescente.
       const pc = PERF_BY_ID[vc];
-      const up = st.dir === -1 && !!(pc && pc.calc) && !/^trend/.test(vc) && (isSelEtf(ast) || isSelStockAst(ast));
+      const up = st.dir === -1 && !!(pc && pc.calc) && !/^(trend|ts)/.test(vc) && (isSelEtf(ast) || isSelStockAst(ast));
       const dec = arr.map((r, i) => [val(r, vc, key), i, r, sc ? tie(r) : null, up ? rise(r) : 0]);
       dec.sort((x, y) => (y[4] - x[4]) || cmp(x[0], y[0], st.dir) || (sc ? (y[3][0] - x[3][0]) || (y[3][1] - x[3][1]) : 0) || x[1] - y[1]);
       arr = dec.map((d) => d[2]);
@@ -2936,6 +2986,12 @@
       const quanti = (d, w) => have.filter((i) => trC[i].d.v >= d && trC[i].w.v >= w).length;
       add('Andamenti 1 giorno e 1 settimana', !ids.length || fresh.length / ids.length >= 0.7 ? 'ok' : 'warn', have.length + ' calcolati su ' + ids.length + ', ' + fresh.length + ' aggiornati; con 1G>=1 e 1S>=0: ' + quanti(1, 0) + '; con 1G>=0 e 1S>=0: ' + quanti(0, 0));
     }
+    {
+      let calcolati = 0;
+      const fuori = [];
+      for (const [id, r] of rows) for (const g of ['rec', 'int', 'lun']) { const x = trendScore(r, g); if (!x) continue; if (g === 'rec') calcolati++; if (!(x.score >= 1 && x.score <= 10)) fuori.push(id + ' ' + g + ' ' + x.score); }
+      add('Punteggi di trend 1-10', fuori.length ? 'err' : !rows.size || calcolati ? 'ok' : 'warn', calcolati + ' strumenti con punteggio recente su ' + rows.size + (fuori.length ? '; fuori scala: ' + fuori.slice(0, 5).join(', ') : ''));
+    }
     const classifica = [];
     for (const ast of astCache) {
       if (!isSelEtf(ast) && !isSelStockAst(ast)) continue;
@@ -2952,7 +3008,7 @@
       } else add('Ordine classifica ' + nome, 'ok', 'ordinata per una colonna scelta dall\'utente: ' + st.key);
       classifica.push({ scheda: nome, orizzonte: SEL_H[selH].label, colonna: st.key, righe: st.view.length,
         prime: st.view.slice(0, 10).map((r) => { const e = perf[String(r.isin || r.id)] || {}, cs = convScore(r);
-          return [String(r.isin || r.id), String(r.name || r['core.shortName'] || '').slice(0, 40), rise(r), m2Val(r, h), e.w, e.m, e.m3, e.y, cs ? convTxt(cs) : '-', m2Trend(r)]; }) });
+          return [String(r.isin || r.id), String(r.name || r['core.shortName'] || '').slice(0, 40), rise(r), m2Val(r, h), e.w, e.m, e.m3, e.y, cs ? convTxt(cs) : '-', m2Trend(r), tsVal(r, 'rec'), tsVal(r, 'int'), tsVal(r, 'lun')]; }) });
     }
     const age = (Date.now() - (convMan.t || 0)) / 864e5;
     add('Dati a mano (titoli di Stato, inflazione)', age > 31 ? 'warn' : 'ok', 'BTP ' + convMan.btp + '%, inflazione ' + convMan.infl + '%, impostati ' + Math.floor(age) + ' giorni fa');

@@ -13,7 +13,7 @@
   try { new MutationObserver(LIGHT).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] }); } catch (e) { /* riprova sotto */ }
   addEventListener('DOMContentLoaded', LIGHT);
   setInterval(LIGHT, 2000);
-  const KEY_RE = /^trsort\.(sel\.h|lastUrl|scrTab|expand|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+  const KEY_RE = /^trsort\.(sel\.h|lastUrl|scrTab|expand|(?:w-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
   const sent = {};
   let ready = false;
   try {

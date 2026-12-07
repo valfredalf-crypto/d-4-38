@@ -110,7 +110,7 @@
     const id = screenerIdOf(ast), st = state.get(ast);
     if (!id || !st) return;
     const ops = buildOps(ast, st);
-    const key = JSON.stringify(ops);
+    const key = JSON.stringify(ops) + (isStockScrId(id) && !isSelStockId(id) && needsFull(id) ? '|full' : '');
     srvOps.set(id, ops);
     if ((srvKey.get(id) || '[]') === key) { srvKey.set(id, key); return; }
     srvKey.set(id, key);
@@ -124,7 +124,7 @@
       const m = /\/screeners\/api\/v2\/screeners\/([0-9a-f-]{36})\/items\/query/.exec(url);
       const ops = (m && srvOps.get(m[1])) || [];
       const method = String((init && init.method) || (input instanceof Request ? input.method : 'GET')).toUpperCase();
-      if (m && method === 'POST' && (ops.length || selMaybe(m[1]))) {
+      if (m && method === 'POST' && (ops.length || selMaybe(m[1]) || stockMaybe(m[1]))) {
         return (async () => {
           const body = init && init.body !== undefined ? init.body : (input instanceof Request ? await input.clone().text() : '');
           let arr = null;
@@ -133,8 +133,21 @@
           const keyOf = (o) => (o && o.value ? o.value.filterId + '|' + (o.value.period || '') : '');
           const mine = new Set(ops.map(keyOf));
           const merged = arr.filter((o) => !mine.has(keyOf(o))).concat(ops);
+          const hdrs = (init && init.headers) || (input instanceof Request ? input.headers : null);
           if (await isSelStock(m[1])) {
-            try { return await selStockResponse(m[1], url, merged, (init && init.headers) || (input instanceof Request ? input.headers : null)); } catch (e) { /* richiesta originale */ }
+            try { return await selStockResponse(m[1], url, merged, hdrs); } catch (e) { /* richiesta originale */ }
+          }
+          // ogni altro screener azioni (anche appena creato): colonne fondamentali sempre richieste (netto atteso,
+          // vademecum, convenienza); con ordinamento o filtro su una colonna calcolata, lista completa in una risposta
+          if (isStockScrId(m[1])) {
+            if (needsFull(m[1])) { try { return await fullStockResponse(m[1], url, merged, hdrs); } catch (e) { /* pagine TR */ } }
+            try {
+              const nb = JSON.stringify(merged), u2 = withCols(url);
+              const r2 = input instanceof Request
+                ? await nativeFetch.call(window, new Request(u2, { method: 'POST', headers: input.headers, credentials: input.credentials || 'include', body: nb, signal: input.signal }))
+                : await nativeFetch.call(window, u2, Object.assign({}, init || {}, { body: nb }));
+              if (r2.ok) return r2;
+            } catch (e) { /* richiesta originale */ }
           }
           if (!ops.length) return nativeFetch.call(window, input, init);
           const nb = JSON.stringify(merged);
@@ -185,7 +198,72 @@
   function selMaybe(id) { return !selList.t || isSelStockId(id); }
   async function isSelStock(id) {
     if (!selList.t) await Promise.race([loadSelList(), sleep(4000)]);
+    else if (!selList.map.has(String(id))) await Promise.race([loadSelList(true), sleep(4000)]); // screener nuovo
     return isSelStockId(id);
+  }
+  function isStockScrId(id) { const x = selList.map.get(String(id)); return !!(x && x.type === 'SCREENER'); }
+  function stockMaybe(id) { return !selList.t || !selList.map.has(String(id)) || isStockScrId(id); }
+  // stato ordinamento/filtri dell'utente per lo screener (tabella aperta, altrimenti quello salvato)
+  function needsFull(id) {
+    let ast = null, st = null;
+    try { ast = astCache.find((a) => !a.isUnmounted && screenerIdOf(a) === id) || null; st = ast ? state.get(ast) : null; } catch (e) { ast = null; }
+    if (!st) { try { st = JSON.parse(localStorage.getItem('trsort.w-' + id) || 'null'); } catch (e) { st = null; } ast = null; }
+    if (!st) return false;
+    if (st.key && PERF_BY_ID[st.key]) return true;
+    return activeFilters({ filters: st.filters || {} }).some(([c, f]) => PERF_BY_ID[c] || !(ast ? isSrvFilter(ast, c, f) : srvFilter(c)));
+  }
+  function withCols(url) {
+    const u = new URL(url);
+    const c = new Set((u.searchParams.get('columns') || '').split(',').filter(Boolean));
+    const n = c.size;
+    SEL_COLS.forEach((x) => c.add(x));
+    if (c.size === n) return url;
+    u.searchParams.set('columns', [...c].join(','));
+    return u.toString().replace(/%2C/gi, ',');
+  }
+  // lista completa (fino a FULL_PAGES x 1000 titoli, nell'ordine chiesto da TR) con i filtri TR dello screener
+  const FULL_PAGES = 8;
+  const fullC = new Map();
+  async function fullStockResponse(id, url, userOps, headers) {
+    const u = new URL(url);
+    const json = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (u.searchParams.get('cursor')) return json({ total: null, items: [], cursor: null });
+    const sb = u.searchParams.get('sortBy') || 'technical.trAvgDailyValueTraded5d';
+    const so = String(u.searchParams.get('sortOrder') || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
+    const cols = [...new Set([...(u.searchParams.get('columns') || '').split(',').filter(Boolean), ...SEL_COLS, sb])].sort();
+    const key = id + '|' + cols.join(',') + '|' + JSON.stringify(userOps) + '|' + sb + '|' + so;
+    const ttl = marketOpen(Date.now()) ? 240e3 : 900e3;
+    let ent = fullC.get(key);
+    if (!ent || (!ent.p && Date.now() - ent.t > ttl)) {
+      ent = { t: 0, items: null, p: null };
+      const base = url.split('?')[0];
+      ent.p = (async () => {
+        const hd = new Headers(headers || {});
+        hd.set('content-type', 'application/json');
+        const body = JSON.stringify(userOps);
+        let all = [], cur = null, pages = 0;
+        do {
+          let q2 = base + '?pageSize=1000&sortBy=' + encodeURIComponent(sb) + '&sortOrder=' + so + '&columns=' + cols.join(',');
+          if (cur) q2 += '&cursor=' + encodeURIComponent(cur);
+          const r = await nativeFetch.call(window, q2, { method: 'POST', credentials: 'include', headers: hd, body });
+          if (!r.ok) throw new Error('items ' + r.status);
+          const j = await r.json();
+          all = all.concat((j && j.items) || []);
+          cur = j && j.cursor;
+        } while (cur && ++pages < FULL_PAGES);
+        const seen = new Set();
+        ent.items = all.filter((x) => x && x.isin && !seen.has(x.isin) && seen.add(x.isin));
+        try { secPeUpdate(ent.items); } catch (e) { /* al prossimo caricamento */ }
+        ent.t = Date.now();
+        ent.p = null;
+        return ent.items;
+      })();
+      for (const k of [...fullC.keys()]) if (k.split('|')[0] === id) fullC.delete(k); // una sola lista per screener
+      fullC.set(key, ent);
+    }
+    let items;
+    try { items = ent.p ? await ent.p : ent.items; } catch (e) { if (fullC.get(key) === ent) fullC.delete(key); throw e; }
+    return json({ total: items.length, items, cursor: null });
   }
   const isSelEtf = (ast) => !!(ast && !isServer(ast) && ast.props.screener && SEL_RE.test(String(ast.props.screener.name || '')) && ast.props.columns.some((c) => c.id === 'ter'));
   const isSelStockAst = (ast) => !!(ast && isServer(ast) && isSelStockId(screenerIdOf(ast)));
@@ -1060,7 +1138,7 @@
       return;
     }
     if (key === TAB_KEY) { applyTab(); return; }
-    const m = /^trsort\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(key || '');
+    const m = /^trsort\.((?:w-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(key || '');
     if (!m) return;
     let o = null;
     try { o = JSON.parse(val || 'null'); } catch (e) { o = null; }
@@ -1957,7 +2035,12 @@
       astCache.forEach(getState);
       astCache.forEach((a) => { try { syncServer(a); } catch (e) { /* riprova al giro dopo */ } });
       astCache.forEach((a) => { try { ensureColumns(a); } catch (e) { /* riprova al giro dopo */ } });
-      astCache.forEach((a) => { for (const r of baseRows(a)) rowByIsin.set(String(r.isin || r.id), r); });
+      {
+        const vis = new Set([...document.querySelectorAll('.widgetScreener [role="radiogroup"] input[type="radio"]:checked')].map((i) => i.value));
+        const isVis = (a) => { const id = sid(a); return !!id && vis.has(id.replace(/^w-/, '')); };
+        rowByIsin.clear();
+        for (const a of [...astCache.filter((a) => !isVis(a)), ...astCache.filter(isVis)]) if (!a.isUnmounted) for (const r of baseRows(a)) rowByIsin.set(String(r.isin || r.id), r);
+      }
       updateButton();
       perfRun();
       if (!perfBusy) trendRun();

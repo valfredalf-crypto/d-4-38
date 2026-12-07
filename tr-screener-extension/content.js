@@ -419,7 +419,7 @@
 
   // opzioni filtro grezze (id dei filtri capitalizzazione e valore scambiato)
   let rawOpt = null;
-  async function selBaseOps() {
+  async function selBaseOps(min) {
     if (!rawOpt) {
       try { const r = await nativeFetch.call(window, API + '/options', { credentials: 'include' }); if (r.ok) rawOpt = await r.json(); } catch (e) { rawOpt = null; }
     }
@@ -433,7 +433,7 @@
       if (period) v.period = period;
       return { op: 'add', path: '', value: v };
     };
-    return [op('trAvgDailyValueTraded', '5d', 3e5)].filter(Boolean);
+    return [op('trAvgDailyValueTraded', '5d', min || 3e5)].filter(Boolean);
   }
   const selUniM = new Map(); // una lista per scheda (selezionati e selezione 2 insieme non si rubano la cache)
   const selInfo = { stock: null, stock2: null };
@@ -444,7 +444,8 @@
     const ent = { key, t: 0, items: null, p: null };
     ent.p = (async () => {
       // selezione 2: nessun filtro di base (richiesta utente "togli tutti i filtri")
-      const body = JSON.stringify((v === 2 ? [] : await selBaseOps()).concat(userOps));
+      // selezione 2: solo scambi medi su TR >= 10.000 EUR/giorno (sotto, prezzo e uscita poco affidabili)
+      const body = JSON.stringify((await selBaseOps(v === 2 ? 1e4 : 3e5)).concat(userOps));
       const hd = new Headers(headers || {});
       hd.set('content-type', 'application/json');
       let all = [], cur = null, pages = 0;
@@ -582,7 +583,7 @@
       '\nAzioni: valore scambiato 5G > 300 k EUR; range 52S e SMA 200 ' + m('trend') + ', EPS, free cash flow, debito/EBITDA ' + m('fond') + ', netto atteso F6 ' + m('prezzo') + '; classe A >= ' + VAD_C.s.a[hi] + ', B >= ' + VAD_C.s.b[hi] +
       '\nETF: dimensione > 50 Mln; range 52S e SMA 200 ' + m('trend') + ', tipo e TER ' + m('strut') + ', netto atteso F7 ' + m('prezzo') + '; classe A >= ' + VAD_C.e.a[hi] + ', B >= ' + VAD_C.e.b[hi] +
       '\nIn lista classi A e B (C escluse). Ordine: punteggio %, a parita prima prezzo piu conveniente (Convenienza prezzo), poi netto atteso a 5 anni piu alto.' +
-      '\n\nSelezione 2 · ' + SEL_H[hi].label + ': ETF con ' + m2CritTxt(hi) + ' (leva/short esclusi); azioni con netto atteso calcolabile (P/E > 0), nessun altro filtro. Ordine: netto atteso v2 dell\'orizzonte.';
+      '\n\nSelezione 2 · ' + SEL_H[hi].label + ': ETF con ' + m2CritTxt(hi) + ' (leva/short esclusi); azioni con netto atteso calcolabile (P/E > 0, dati non fuori scala) e scambi medi su TR >= 10.000 EUR/giorno. Ordine: netto atteso v2 dell\'orizzonte.';
   }
   function selBar() {
     const sels = astCache.filter((a) => isSelEtf(a) || isSelStockAst(a));
@@ -773,14 +774,25 @@
        P/E equo: ETF radice(18 x P/E mediano degli ETF dello stesso settore) fra 12 e 28; azioni radice(16 x P/E
        mediano del settore) fra 10 e 30
      Breve periodo (solo il primo anno, una tantum): tendenza (prezzo vs SMA 200) e posizione nel range 52S
-       (ETF: alta = forza; azioni: bassa = prezzo migliore, come da tabella utente) + 25% dell'upside verso il prezzo
-       obiettivo degli analisti (azioni). Azioni: free cash flow negativo -1,5%/anno, debito/EBITDA > 4 -1%, > 6 -2%.
+       (alta = forza, per ETF e azioni: effetto "vicinanza al massimo 52 settimane", George-Hwang 2004) + 25%
+       dell'upside verso il prezzo obiettivo degli analisti (azioni, upside oltre +/-80% = dato scartato).
+       Azioni: free cash flow negativo -1,5%/anno, debito/EBITDA > 4 -1%, > 6 -2%.
+     Correzioni 7/12 (revisione modelli): ETF in lista con almeno 3 criteri su 4 della tabella (con tutti e 4 il P/E
+       < 20 escludeva MSCI World e S&P 500: il P/E alto pesa gia nel netto atteso); crescita EPS = media attuale + 3
+       anni (un anno solo e troppo instabile); dati TR fuori scala scartati (P/E < 3 o > 150, dividendo > 15%,
+       P/B / P/E con redditivita > 40%); azioni con scambi medi su TR >= 10.000 EUR/giorno.
      ETF obbligazionari: rendimento cedolare - TER.
      Tasse: 26% sul guadagno alla vendita (titoli di Stato 12,5%); dividendi tassati ogni anno (26%, azioni estere
      ~37% con la ritenuta) e reinvestiti. Stima statistica (scarto tipico +/- sigma x radice(anni)), non una previsione. */
   const M2_IDS = ['m2_6m', 'm2_1y', 'm2_3y', 'm2_5y'];
   const M2_CRIT = [{ pe: 26, ter: 0.6, dev: 0, pos: 50 }, { pe: 20, ter: 0.3, dev: -10, pos: 25 }];
-  const m2CritTxt = (hi) => { const c = M2_CRIT[hi < 2 ? 0 : 1]; return 'P/E < ' + c.pe + ', TER < ' + String(c.ter).replace('.', ',') + '%, prezzo vs SMA 200 > ' + c.dev + '%, range 52S > ' + c.pos + '%'; };
+  const M2_MIN = 3; // criteri della tabella da rispettare (su 4)
+  const m2CritTxt = (hi) => { const c = M2_CRIT[hi < 2 ? 0 : 1]; return 'almeno ' + M2_MIN + ' su 4 fra P/E < ' + c.pe + ', TER < ' + String(c.ter).replace('.', ',') + '%, prezzo vs SMA 200 > ' + c.dev + '%, range 52S > ' + c.pos + '%'; };
+  // media crescita EPS (attuale, FY-1, FY-2, FY-3) in %, ogni anno limitato a -50 / +100 (valori estremi = dati anomali)
+  function epsMean(r) {
+    const v = ['fundamental.annualEpsGrowthLatest', 'fundamental.annualEpsGrowth1y', 'fundamental.annualEpsGrowth2y', 'fundamental.annualEpsGrowth3y'].map((k) => S100(r, k)).filter((x) => x !== null).map((x) => clamp(x, -50, 100));
+    return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+  }
   let etfSecPE = {}, etfSecN = -1;
   function m2EtfSec(rows) {
     if (!rows || rows.length === etfSecN) return;
@@ -795,7 +807,7 @@
     const etf = isEtfR(r), isin = String(r.isin || r.id || '');
     const bond = etf && isBondEtf(r);
     const peRaw = etf ? SN(r, 'peRatio') : SN(r, 'fundamental.peRatio');
-    const pe = peRaw !== null && peRaw > 0 ? peRaw : null;
+    const pe = peRaw !== null && peRaw >= 3 && peRaw <= 150 ? peRaw : null;
     let dy;
     if (etf) { dy = SN(r, 'yield'); if (dy !== null && dy < 0.3) dy *= 100; } else dy = r['fundamental.dividendYield'] === undefined ? null : (S100(r, 'fundamental.dividendYield') || 0);
     const t = etf ? SN(r, 'ter') : null;
@@ -809,7 +821,10 @@
       if (adr > 0) { sig = clamp(adr / 100 * 0.6 * Math.sqrt(252), 0.03, 0.9); sigSrc = 'escursione giornaliera 20G'; }
     }
     if (sig === null) { sig = bond ? 0.06 : etf ? [0.25, 0.19, 0.15][etfKind(r)] : 0.35; sigSrc = 'valore tipico della categoria'; }
-    return { etf, bond, pe, peRaw, dy, ter, dev, pos, sig, sigSrc };
+    let bad = null;
+    if (!bond && peRaw !== null && peRaw > 0 && pe === null) bad = 'P/E ' + r2(peRaw) + ' fuori scala';
+    if (dy !== null && dy > 15) bad = 'dividendo ' + r2(dy) + '% fuori scala';
+    return { etf, bond, pe, peRaw, dy, ter, dev, pos, sig, sigSrc, bad };
   }
   // criteri tabella utente per gli ETF: { ok, L: [[nome, valore, soglia, esito]] }; dato non ancora caricato = attesa (passa)
   function m2Crit(r, hi) {
@@ -821,7 +836,8 @@
     chk('Posizione range 52S %', x.pos, '> ' + c.pos, (v) => v > c.pos);
     if (x.dev === null) L[2][3] = 'in caricamento';
     if (x.pos === null) L[3][3] = 'in caricamento';
-    return { ok: L.every((z) => z[3] === 'ok' || z[3] === 'n.a.' || z[3] === 'in caricamento'), L, x };
+    const pass = L.filter((z) => z[3] === 'ok' || z[3] === 'n.a.' || z[3] === 'in caricamento').length;
+    return { ok: pass >= M2_MIN, pass, L, x };
   }
   function m2EtfOk(r, hi) {
     if (!etfStatic(r)) return false;
@@ -849,6 +865,7 @@
       if (x.pos !== null) mom += 0.75 * clamp((x.pos - 50) / 50, -1, 1);
     } else {
       const pe = x.pe;
+      if (x.bad) return { net: null, why: 'dato Trade Republic dubbio: ' + x.bad };
       if (pe === null) return { net: null, why: x.peRaw !== null && x.peRaw <= 0 ? 'utili negativi (P/E < 0)' : 'P/E non disponibile' };
       const pb = x.etf ? SN(r, 'pbRatio') : SN(r, 'fundamental.pbRatio');
       const dy = x.dy !== null ? clamp(x.dy, 0, 12) : clamp(45 / pe, 0, 6); // ETF ad accumulo senza dato: payout 45%
@@ -856,10 +873,12 @@
       let roe = null;
       if (x.etf) roe = pb > 0 ? pb / pe : null;
       else { const q2 = SN(r, 'fundamental.returnOnEquity'); roe = q2 === null ? (pb > 0 ? pb / pe : null) : q2 > 2 ? q2 / 100 : q2; }
+      let roeBad = false;
+      if (roe !== null && (roe > 0.4 || roe < -0.4)) { roe = null; roeBad = true; } // P/B e P/E incoerenti: crescita al 4%
       // ROE x utili trattenuti sovrastima la crescita degli indici (verifica 7/12: Stoxx 600 dava +12%): a meta
       // strada con il 4% nominale di lungo periodo, limiti -3% / +9%
       let g0 = roe !== null ? clamp(0.5 * roe * (1 - payout) * 100 + 2, -3, 9) : null;
-      if (!x.etf) { const e = epsAvg(r); if (e !== null) g0 = g0 === null ? clamp(e, -3, 9) : (g0 + clamp(e, -3, 9)) / 2; }
+      if (!x.etf) { const e = epsMean(r); if (e !== null) g0 = g0 === null ? clamp(e, -3, 9) : (g0 + clamp(e, -3, 9)) / 2; }
       if (g0 === null) g0 = 4;
       const yrs = Math.max(1, Math.ceil(h));
       let fade = 0; for (let t = 1; t <= yrs; t++) fade += Math.pow(0.8, t); fade /= yrs;
@@ -870,14 +889,14 @@
       const ter = x.ter || 0;
       b = dy + g + v - ter - 0.2 - drag;
       div = x.etf ? (/distrib/i.test(String(r.distribution || '')) ? dy : 0) : dy;
-      P.push(['Dividendo' + (x.dy === null ? ' (stimato, payout 45%)' : ''), dy], ['Crescita utili (media orizzonte)', g], ['P/E ' + r2(pe) + ' verso equo ' + r2(fair), v]);
+      P.push(['Dividendo' + (x.dy === null ? ' (stimato, payout 45%)' : ''), dy], ['Crescita utili (media orizzonte)' + (roeBad ? ' - P/B incoerente, usato 4%' : ''), g], ['P/E ' + r2(pe) + ' verso equo ' + r2(fair), v]);
       if (x.etf) P.push(['TER', -ter]);
       P.push(['Bollo', -0.2], ['Volatilita ' + Math.round(sig * 100) + '% (' + x.sigSrc + ')', -drag]);
       if (x.dev !== null) mom += 2 * clamp(x.dev / 10, -1, 1);
       if (x.etf) { if (x.pos !== null) mom += 1.5 * clamp((x.pos - 50) / 50, -1, 1); }
       else {
-        if (x.pos !== null) mom += clamp((50 - x.pos) / 50, -1, 1);
-        const up = SP(SN(r, 'fundamental.targetPrice'), PX(r));
+        if (x.pos !== null) mom += 1.5 * clamp((x.pos - 50) / 50, -1, 1);
+        const up = m2Up(r);
         if (up !== null) { const u = 0.25 * clamp(up, -30, 50); mom += u; P.push(['Upside analisti ' + r2(up) + '% (x0,25, primo anno)', u]); }
         const fcf = SN(r, 'fundamental.annualFreeCashFlowLatest');
         if (fcf !== null && fcf < 0) { b -= 1.5; P.push(['Free cash flow negativo', -1.5]); }
@@ -902,16 +921,17 @@
     const net = r2((V - (gain > 0 ? gain * tGain : 0) - 1) * 100);
     return { net, b: r2(b), mom: r2(mom), sig, P, band: r2(sig * Math.sqrt(h) * 100 * (1 - tGain)), tDiv, tGain };
   }
+  function m2Up(r) { const u = SP(SN(r, 'fundamental.targetPrice'), PX(r)); return u !== null && Math.abs(u) <= 80 ? u : null; }
   function m2Val(r, h) { const n = m2Net(r, h); return n === undefined ? undefined : n && n.net !== null ? n.net : null; }
   // azioni selezione 2: punteggio = 50% netto atteso dell'orizzonte + 50% media dei 10 parametri della tabella utente,
   // ognuno come percentile (0-100) nell'universo TR, nel verso indicato (piu alto o piu basso e meglio)
   let m2Sc = { hi: -1, m: new Map() };
   const M2_SP = [
     ['P/E', -1, (r) => { const v = SN(r, 'fundamental.peRatio'); return v === null ? null : v > 0 ? v : 1e6; }],
-    ['PEG', -1, (r) => { const pe = SN(r, 'fundamental.peRatio'), g = S100(r, 'fundamental.annualEpsGrowthLatest'); return pe === null || g === null ? null : pe > 0 && g > 0 ? pe / g : 1e6; }],
-    ['Upside prezzo obiettivo %', 1, (r) => SP(SN(r, 'fundamental.targetPrice'), PX(r))],
-    ['Posizione range 52S %', -1, (r) => S100(r, 'technical.highLowFraction52w')],
-    ['Crescita EPS annuale attuale %', 1, (r) => S100(r, 'fundamental.annualEpsGrowthLatest')],
+    ['PEG (crescita EPS media)', -1, (r) => { const pe = SN(r, 'fundamental.peRatio'), g = epsMean(r); return pe === null || g === null ? null : pe > 0 && g > 0 ? pe / g : 1e6; }],
+    ['Upside prezzo obiettivo %', 1, (r) => m2Up(r)],
+    ['Posizione range 52S % (alta = forza)', 1, (r) => S100(r, 'technical.highLowFraction52w')],
+    ['Crescita EPS media (attuale + 3 anni) %', 1, (r) => epsMean(r)],
     ['Rendimento dividendo %', 1, (r) => (r['fundamental.dividendYield'] === undefined ? null : S100(r, 'fundamental.dividendYield') || 0)],
     ['Free cash flow / capitalizzazione %', 1, (r) => { const f = SN(r, 'fundamental.annualFreeCashFlowLatest'), m = SN(r, 'fundamental.marketCap'); return f === null ? null : m > 0 ? f / m * 100 : (f > 0 ? 0.01 : -0.01); }],
     ['Debito netto / EBITDA', -1, (r) => (BANK_RE.test(String(r[SECK] || '')) ? null : SN(r, 'fundamental.annualDebtToEbitda'))],
@@ -938,7 +958,7 @@
       m.set(String(r.isin), { s: Math.round((0.5 * nr.get(i) + 0.5 * pm) * 10) / 10, ps, nr: nr.get(i), pm });
     });
     m2Sc = { hi, m };
-    return items.filter((r, i) => nets[i] !== null);
+    return items.filter((r, i) => nets[i] !== null && (SN(r, 'technical.trAvgDailyValueTraded5d') || 0) >= 1e4);
   }
   function m2ScoreVal(r) {
     if (!r) return undefined;

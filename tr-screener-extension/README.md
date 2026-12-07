@@ -21,7 +21,10 @@ Schede «Azioni selezionate» e «ETF selezionati» (v5.0-5.1)
   - azioni 1A: nessun nuovo minimo, range 52S, prezzo vs SMA 200, EPS trimestrale, EPS annuale, ROIC
   - azioni 3A: nessun nuovo minimo, range 52S, ROIC, EPS annuale, EPS trimestrale, ATR % 14
   - azioni 5A: come 3A + P/E
-  - ETF: niente leva/short, TER, dimensione del fondo, proventi (3A e 5A solo accumulazione), range 52S;
+  - ETF: niente leva/short, TER (fino a 0,5% compreso anche a 5A), dimensione del fondo, proventi, range 52S;
+    a 3A e 5A gli ETF a distribuzione sono ammessi solo se il netto atteso dopo le tasse (26% sui dividendi
+    gia scontato) e nel 25% migliore di tutti gli ETF per quell'orizzonte (soglia ricalcolata ogni minuto,
+    window.__trsortDistThr(orizzonte));
     SMA 200, RSI 14 e ADR 20 (storico giornaliero 1 anno) a punteggio
 - universo azioni: capitalizzazione >= 1 Mld EUR e scambi medi su Trade Republic >= 10.000 EUR/giorno (~1.380 titoli);
   scaricato da TR in 2 richieste (~3 s); il cambio di orizzonte e immediato

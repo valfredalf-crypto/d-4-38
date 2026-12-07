@@ -245,9 +245,9 @@
   // scambiato degli ETF non e disponibile (volume 0 nello storico TR): criterio non applicabile.
   const SEL_EC = [
     { k: 'lev', n: 'Niente ETF a leva / short', g: '>=', t: [1, 1, 1, 1], f: (r) => (LEV_RE.test(String(r.name || '')) ? 0 : 1) },
-    { k: 'ter', n: 'TER', g: '<', t: [0.7, 0.6, 0.5, 0.4], f: (r) => (SN(r, 'ter') === null ? null : SN(r, 'ter') * 100) },
+    { k: 'ter', n: 'TER', g: '<=', t: [0.7, 0.6, 0.5, 0.5], f: (r) => (SN(r, 'ter') === null ? null : SN(r, 'ter') * 100) },
     { k: 'aum', n: 'Dimensione fondo', g: '>', t: [50e6, 50e6, 100e6, 200e6], f: (r) => SN(r, 'aum') },
-    { k: 'dist', n: 'Proventi (3A e 5A: accumulazione)', g: '>=', t: [0, 0, 1, 1], f: (r) => (r.distribution ? (/accum/i.test(String(r.distribution)) ? 1 : 0) : null) },
+    { k: 'dist', n: 'Proventi (3A e 5A: accumulazione, o distribuzione con netto atteso dopo le tasse nel 25% migliore degli ETF)', g: '>=', t: [0, 0, 1, 1], f: (r, hi) => distOk(r, hi) },
     { k: 'range', n: 'Posizione nel range 52S', g: 'in', t: [[50, 100], [40, 100], [20, 100], [10, 100]], f: (r) => etfRangePos(r) },
     { k: 'sma200', n: 'Prezzo vs SMA 200G', g: 'in', t: [[-3, 25], [-5, 30], [-10, 1e9], [-15, 1e9]], f: (r) => etfHv(r, 's200') },
     { k: 'rsi', n: 'RSI 14G', g: 'in', t: [[40, 75], [35, 75], [30, 80], [30, 80]], f: (r) => etfHv(r, 'rsi') },
@@ -276,6 +276,29 @@
     for (const r of cur) if (etfStatic(r)) m.set(String(r.isin || r.id), r);
     return [...m.values()];
   }
+  // ETF a distribuzione a 3A/5A: ammessi solo se il netto atteso (gia al netto del 26% sui dividendi, TER, bollo,
+  // costi e tassa finale) e nel 25% migliore di tutti gli ETF con stima valida (soglia ricalcolata ogni minuto)
+  const SEL_Y = [0.5, 1, 3, 5];
+  const distP75 = {};
+  function distThr(hi) {
+    const c = distP75[hi], now = Date.now();
+    if (c && now - c.t < 60e3) return c.v;
+    let pool = [];
+    try { const a = astCache.find(isSelEtf); if (a) pool = baseRows(a); } catch (e) { pool = []; }
+    if (!pool.length) { try { const o = JSON.parse(localStorage.getItem('trsort.etfrows') || 'null'); if (o && Array.isArray(o.rows)) pool = o.rows; } catch (e) { pool = []; } }
+    const v = pool.map((r) => expected(r, SEL_Y[hi])).filter((x) => typeof x === 'number' && isFinite(x)).sort((a, b) => a - b);
+    const thr = v.length >= 20 ? v[Math.floor(v.length * 0.75)] : null;
+    distP75[hi] = { t: now, v: thr };
+    return thr;
+  }
+  function distOk(r, hi) {
+    if (!r.distribution) return null;
+    if (/accum/i.test(String(r.distribution))) return 1;
+    if (hi < 2) return 0;
+    const x = expected(r, SEL_Y[hi]), thr = distThr(hi);
+    return typeof x === 'number' && thr !== null && x >= thr ? 1 : 0;
+  }
+  window.__trsortDistThr = (hi) => distThr(hi === undefined ? selH : hi);
   function etfRangePos(r) {
     const e = perf[String(r.isin || r.id)];
     if (!e || e.f || !(e.nh > 0) || !(e.rng > 1)) return null;
@@ -288,10 +311,10 @@
     let ok = true, p = 0, tot = 0;
     const fails = [];
     for (const c of crit) {
-      const v = c.f(r);
+      const v = c.f(r, hi);
       if (v === null || v === undefined || !isFinite(v)) continue;
       const t = c.t[hi];
-      const pass = c.g === 'in' ? v >= t[0] && v <= t[1] : c.g === '>' ? v > t : c.g === '>=' ? v >= t : v >= 0 && v < t;
+      const pass = c.g === 'in' ? v >= t[0] && v <= t[1] : c.g === '>' ? v > t : c.g === '>=' ? v >= t : c.g === '<=' ? v >= 0 && v <= t : v >= 0 && v < t;
       if (hard[hi].includes(c.k)) { if (!pass) { ok = false; fails.push(c.k); } } else { tot++; if (pass) p++; }
     }
     const soft = tot ? p / tot : 1;

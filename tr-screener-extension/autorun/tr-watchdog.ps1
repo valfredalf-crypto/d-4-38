@@ -1,10 +1,10 @@
 ﻿# Watchdog app Trade Republic (attivita pianificata "TR Screener - Autorun app", al login di Windows).
-# - riapre l'app se resta chiusa (controllo ogni 90 s)
+# - riapre l'app se resta chiusa (controllo ogni 3 minuti)
 # - lun-ven alle 7:25 porta l'app in primo piano e la ricarica (se la sessione e scaduta compare l'accesso)
 # - legge lo stato scritto dall'estensione nel titolo della finestra e manda notifiche al telefono (app TR Segnali):
 #   "serve l'accesso", "TR Screener attivo" dopo l'accesso o all'apertura della borsa, "indicatori fermi"
 # Prova senza notifiche vere: -Prova -Titoli 'Trade Republic · accesso richiesto' -Ora '2026-12-07 08:00'
-param([int]$Intervallo = 90, [switch]$Prova, [string[]]$Titoli, [string]$Ora)
+param([int]$Intervallo = 180, [switch]$Prova, [string[]]$Titoli, [string]$Ora)
 
 if (-not $Prova) {
   $mtx = New-Object System.Threading.Mutex($false, 'Local\TRScreenerWatchdog')

@@ -49,6 +49,10 @@ Aggiornamento continuo e fluidita (v5.1)
   (prima costava mezzo secondo ogni 2 s); profilo interno: window.__trsortProf() nella console
 - impostazioni (ordinamento, filtri, orizzonte) salvate anche nell'account Google (chrome.storage.sync):
   ripristinate da sole su un PC nuovo con lo stesso account Chrome e la stessa cartella dell'estensione
+- autorun: al login apre solo l'app desktop Trade Republic (PWA) e la riapre se viene chiusa o va in crash
+- l'app desktop riapre l'ultima pagina usata (bacheca e scheda), anche dopo l'accesso; F5 e navigazione normale invariati
+- niente si perde a chiusura o crash: impostazioni scritte subito nel browser e nell'account Google entro 5 s,
+  dati di mercato salvati anche quando la finestra si chiude o va in secondo piano (al massimo si riscaricano)
 
 Aggiornamento automatico
 - prezzi live: continui (come l'app)

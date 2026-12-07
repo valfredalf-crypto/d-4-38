@@ -5,7 +5,7 @@
 (() => {
   if (window.__trsortBridge) return;
   window.__trsortBridge = true;
-  const KEY_RE = /^trsort\.(sel\.h|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+  const KEY_RE = /^trsort\.(sel\.h|lastUrl|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
   const sent = {};
   let ready = false;
   try {
@@ -33,6 +33,27 @@
       chrome.storage.sync.set(out, () => { if (!chrome.runtime.lastError) Object.assign(sent, out); });
     } catch (e) { /* estensione ricaricata: riprova al giro dopo */ }
   }
-  setInterval(backup, 30000);
+  setInterval(backup, 5000);
+  addEventListener('visibilitychange', () => { if (document.hidden) backup(); });
   addEventListener('pagehide', backup);
+
+  // App desktop (finestra PWA): all'apertura torna all'ultima pagina usata (bacheca e scheda), anche dopo l'accesso.
+  // Vale solo per la prima pagina raggiunta in una nuova finestra: F5 e navigazione normale non vengono toccati.
+  const isApp = matchMedia('(display-mode: standalone), (display-mode: window-controls-overlay), (display-mode: minimal-ui)').matches;
+  if (isApp) {
+    const LK = 'trsort.lastUrl';
+    const noSave = (p) => p === '/' || /^\/(login|logout|register|signup)/.test(p);
+    const check = () => {
+      const p = location.pathname;
+      if (/^\/login/.test(p)) return;
+      if (!sessionStorage.getItem('trsort.restored')) {
+        sessionStorage.setItem('trsort.restored', '1');
+        const saved = localStorage.getItem(LK);
+        if (saved && saved !== location.href && saved.indexOf(location.origin + '/') === 0) { location.replace(saved); return; }
+      }
+      if (!noSave(p)) { try { localStorage.setItem(LK, location.href); } catch (e) { /* spazio pieno */ } }
+    };
+    check();
+    setInterval(check, 3000);
+  }
 })();

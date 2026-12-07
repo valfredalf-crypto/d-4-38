@@ -771,6 +771,10 @@
   }
   addEventListener('pagehide', () => { try { const L = JSON.parse(localStorage.getItem('trsort.leader') || 'null'); if (L && L.id === ME) localStorage.removeItem('trsort.leader'); } catch (e) { /* niente */ } });
   window.__trsortLeader = () => isLeader;
+  // chiusura, crash del renderer o finestra in secondo piano: si salva subito quel che e in memoria
+  const flush = () => { try { savePerf(); } catch (e) { /* niente */ } try { if (etfHDirty || etfHBusy) saveEtfH(); } catch (e) { /* niente */ } };
+  addEventListener('pagehide', flush);
+  addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
   let srvRefT = Date.now();
   function srvRefresh() {
     const now = Date.now();

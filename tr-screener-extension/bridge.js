@@ -5,7 +5,7 @@
 (() => {
   if (window.__trsortBridge) return;
   window.__trsortBridge = true;
-  const KEY_RE = /^trsort\.(sel\.h|lastUrl|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+  const KEY_RE = /^trsort\.(sel\.h|lastUrl|scrTab|expand|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
   const sent = {};
   let ready = false;
   try {

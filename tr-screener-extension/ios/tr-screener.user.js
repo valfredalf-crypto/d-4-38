@@ -559,6 +559,18 @@
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
   const F = (row, ...keys) => { for (const k of keys) { const v = row[k]; if (v !== null && v !== undefined && v !== '') return v; } return null; };
   const N = (v) => { const n = Number(v); return isFinite(n) ? n : null; };
+  // Convenienza del prezzo d'acquisto: scostamento % del prezzo attuale dalla media a 200 giorni (azioni: colonne TR
+  // dello screener; ETF: storico giornaliero). Negativo = prezzo sotto la tendenza = acquisto piu conveniente.
+  function priceDev(row) {
+    if (!row) return null;
+    const a = SP(PX(row), SN(row, 'technical.smaPrice200d'));
+    if (a !== null) return a;
+    const isin = String(row.isin || row.id || '');
+    const h = etfH[isin];
+    return h && !h.f && typeof h.s200 === 'number' ? h.s200 : null;
+  }
+  // quota dello scostamento che si ipotizza rientri entro l'orizzonte (ritorno verso la media, prudente)
+  const convF = (h) => (h <= 0.25 ? 0.05 : h <= 0.5 ? 0.1 : h <= 1 ? 0.15 : h <= 3 ? 0.3 : 0.4);
   function expected(row, h) {
     if (!row) return undefined;
     const e = perf[String(row.isin || row.id)];
@@ -615,6 +627,9 @@
       if (e.nh > 0) gross += clamp(0.03 * (e.nh - 0.85), -0.015, 0.015);
       if (e.w != null) gross -= clamp(0.1 * e.w / 100, -0.01, 0.01);
     }
+    // convenienza del prezzo attuale: sotto la media 200g aggiunge, sopra toglie (scostamento limitato a +/-25%)
+    const dev = priceDev(row);
+    if (dev !== null) gross -= convF(h) * clamp(dev / 100, -0.25, 0.25);
     // costi di ingresso/uscita e tasse
     const spread = e.sp > 0 && e.sp < 0.05 ? e.sp : 0.002;
     let net = gross - spread - 0.002;
@@ -827,6 +842,71 @@
     try { qc.invalidateQueries({ predicate: (x) => x.queryKey && x.queryKey[0] === 'screenerInstrumentsInfinite' && ids.has(x.queryKey[1]) }); } catch (e) { /* al prossimo giro */ }
   }
   window.__trsortSrvRefresh = () => { srvRefT = 0; srvRefresh(); };
+
+  /* ---------- stessa vista in tutte le finestre (app desktop, schede del browser, altre bacheche) ---------- */
+  // Orizzonte, ordinamento e filtri: localStorage condiviso + evento 'storage' (arriva subito alle altre finestre).
+  // Scheda dello Screener scelta nel widget e widget a tutto schermo: ricordati e riapplicati ovunque.
+  const TAB_KEY = 'trsort.scrTab', EXP_KEY = 'trsort.expand';
+  function syncFromStore(key, val) {
+    if (key === 'trsort.sel.h') {
+      const v = parseInt(val || '0', 10);
+      if (v >= 0 && v < 4 && v !== selH) setSelH(v);
+      return;
+    }
+    if (key === TAB_KEY) { applyTab(); return; }
+    const m = /^trsort\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(key || '');
+    if (!m) return;
+    let o = null;
+    try { o = JSON.parse(val || 'null'); } catch (e) { o = null; }
+    o = o || {};
+    for (const ast of astCache) {
+      if (sid(ast) !== m[1]) continue;
+      const st = state.get(ast);
+      if (!st) continue;
+      st.key = o.key || null; st.dir = o.dir || -1; st.filters = o.filters || {}; st.box = null;
+      applyView(ast, true);
+      try { syncServer(ast); } catch (e) { /* al prossimo giro */ }
+      try { updateButton(); } catch (e) { /* idem */ }
+      if (panel && panel.style.display !== 'none' && target === ast && !panel.contains(document.activeElement)) buildPanel();
+    }
+  }
+  addEventListener('storage', (ev) => { try { syncFromStore(ev.key, ev.newValue); } catch (e) { /* ignorato */ } });
+  // scheda dello Screener: la scelta dell'utente vale per tutte le finestre e bacheche
+  document.addEventListener('change', (ev) => {
+    const i = ev.target;
+    if (!i || i.type !== 'radio' || !i.closest || !i.closest('.widgetScreener [role="radiogroup"]')) return;
+    if (i.checked && /^[0-9a-f-]{36}$/.test(i.value)) { try { localStorage.setItem(TAB_KEY, i.value); } catch (e) { /* spazio pieno */ } }
+  }, true);
+  function applyTab() {
+    const want = localStorage.getItem(TAB_KEY);
+    if (!want) return;
+    document.querySelectorAll('.widgetScreener [role="radiogroup"]').forEach((rg) => {
+      const i = rg.querySelector('input[type="radio"][value="' + want + '"]');
+      if (!i || i.checked) return;
+      const l = i.id ? rg.querySelector('label[for="' + CSS.escape(i.id) + '"]') : i.closest('label');
+      (l || i).click();
+    });
+  }
+  // widget a tutto schermo: ricordato quando l'utente lo espande o lo riduce, riapplicato a ogni bacheca
+  document.addEventListener('click', (ev) => {
+    const b = ev.target && ev.target.closest && ev.target.closest('.ptWidgetHeader__fullScreenIcon');
+    if (!b || !b.closest('.widgetScreener') || !ev.isTrusted) return;
+    const exp = /espandi/i.test(b.getAttribute('aria-label') || '');
+    try { localStorage.setItem(EXP_KEY, exp ? '1' : '0'); } catch (e) { /* spazio pieno */ }
+  }, true);
+  let viewPath = '', viewTabDone = false, viewExpDone = false, viewT = 0;
+  function viewSync() {
+    if (location.pathname !== viewPath) { viewPath = location.pathname; viewTabDone = false; viewExpDone = false; viewT = Date.now(); }
+    if (viewPath.indexOf('/boards/') !== 0 || Date.now() - viewT > 60000) return;
+    const ws = document.querySelectorAll('.widgetScreener');
+    if (!ws.length) return;
+    if (!viewTabDone && document.querySelector('.widgetScreener [role="radiogroup"] input[type="radio"]')) { viewTabDone = true; applyTab(); }
+    if (!viewExpDone && document.querySelector('.gridDialog__widget .widgetScreener')) viewExpDone = true;
+    if (!viewExpDone && localStorage.getItem(EXP_KEY) !== '0' && ws.length === 1) {
+      const b = document.querySelector('.widgetScreener .ptWidgetHeader__fullScreenIcon');
+      if (b && /espandi/i.test(b.getAttribute('aria-label') || '')) { viewExpDone = true; b.click(); }
+    }
+  }
   window.__trsortPerf = (isin) => perf[isin];
 
   async function perfRun() {
@@ -1221,8 +1301,16 @@
     if (st.key) {
       const vc = SORT_AS[st.key] || st.key;
       const key = accessor(ast, vc);
-      const dec = arr.map((r, i) => [val(r, vc, key), i, r]);
-      dec.sort((x, y) => cmp(x[0], y[0], st.dir) || x[1] - y[1]);
+      const sc = PERF_BY_ID[vc] && PERF_BY_ID[vc].fmt === 'score';
+      // a parita di punteggio: prima netto atteso medio 3 e 5 anni piu alto (include la convenienza del prezzo),
+      // poi prezzo piu conveniente (piu sotto la media a 200 giorni)
+      const tie = (r) => {
+        const v = [expected(r, 3), expected(r, 5)].filter((x) => typeof x === 'number');
+        const d = priceDev(r);
+        return [v.length ? v.reduce((a, b) => a + b, 0) / v.length : -1e9, d === null ? 1e9 : d];
+      };
+      const dec = arr.map((r, i) => [val(r, vc, key), i, r, sc ? tie(r) : null]);
+      dec.sort((x, y) => cmp(x[0], y[0], st.dir) || (sc ? (y[3][0] - x[3][0]) || (x[3][1] - y[3][1]) : 0) || x[1] - y[1]);
       arr = dec.map((d) => d[2]);
     }
     if (cur === st.view && sameRows(cur, arr)) return;
@@ -1627,6 +1715,7 @@
       collectLive();
       leaderTick();
       srvRefresh();
+      try { viewSync(); } catch (e) { /* al prossimo giro */ }
       const r0 = document.querySelector('[data-row-id]');
       const sig = location.pathname + '|' + document.querySelectorAll('[role="columnheader"]').length + '|' + (r0 ? r0.getAttribute('data-row-id') : '');
       if (sig !== astSig || Date.now() - astScanT > 10000 || astCache.some((a) => a.isUnmounted)) { astSig = sig; astScanT = Date.now(); astCache = findASTs(); }

@@ -31,6 +31,13 @@ Schede «Azioni selezionate» e «ETF selezionati» (v5.0-5.1)
 - colonne "Punteggio documento 3 anni (%)" e "5 anni (%)" (solo nelle schede Azioni/ETF selezionati):
   % dei criteri del documento rispettati a 3 e 5 anni (categorici e a punteggio, solo quelli con il dato);
   verde >= 75%, arancione >= 50%, rosso sotto; clic sull'intestazione per ordinare
+  a parita di punteggio: prima netto atteso medio 3 e 5 anni piu alto, poi prezzo piu conveniente
+- netto atteso con la convenienza del prezzo d'acquisto attuale: scostamento dalla media a 200 giorni
+  (limitato a +/-25%), di cui si ipotizza rientri il 5% a 3 mesi, 10% a 6 mesi, 15% a 1 anno, 30% a 3 anni, 40% a 5 anni
+  (sotto la media aggiunge, sopra toglie); azioni: colonne TR, ETF: storico giornaliero
+- stessa vista ovunque: orizzonte, ordinamento e filtri si aggiornano subito in tutte le finestre (app desktop,
+  schede del browser, altre bacheche); la scheda scelta nel widget Screener e il widget a tutto schermo vengono
+  riapplicati a ogni bacheca (trsort.scrTab, trsort.expand, salvati anche nell'account Google)
 - elenco ordinato per netto atteso dell'orizzonte scelto (clic su un'intestazione TR = ordinamento per quella colonna)
 - modifiche al documento, verificate sul mercato TR del 7/12/2026: posizione nel range 52S a 3A e 5A >= 40% (invece di 20% e 10%).
   Con le soglie originali il gruppo 5 anni aveva il netto atteso a 5 anni uguale al mercato.

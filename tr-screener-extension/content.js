@@ -690,7 +690,7 @@
     for (const r of items) { const pe = SN(r, 'fundamental.peRatio'), sc = r[SECK]; if (sc && pe > 0 && pe < 200) (by[sc] = by[sc] || []).push(pe); }
     const m = {};
     for (const k in by) { const v = by[k].sort((a, b) => a - b); if (v.length >= 5) m[k] = v[Math.floor(v.length / 2)]; }
-    if (Object.keys(m).length) { secPE = m; try { localStorage.setItem('trsort.secpe', JSON.stringify({ t: Date.now(), m })); } catch (e) { /* spazio pieno */ } }
+    if (Object.keys(m).length) { if (JSON.stringify(m) !== JSON.stringify(secPE)) m2Bump++; secPE = m; try { localStorage.setItem('trsort.secpe', JSON.stringify({ t: Date.now(), m })); } catch (e) { /* spazio pieno */ } }
   }
   const BANK_RE = /banc|bank|assicur|insur/i;
   const lvl = (v, conv, neu) => (v === null || v === undefined || !isFinite(v) ? null : conv(v) ? 2 : neu(v) ? 1 : 0);
@@ -808,9 +808,26 @@
     for (const r of rows) { const pe = SN(r, 'peRatio'); if (pe >= 3 && pe <= 150 && !isBondEtf(r)) (by[r.sector || '?'] = by[r.sector || '?'] || []).push(pe); }
     const m = {};
     for (const k in by) { const v = by[k].sort((a, b) => a - b); if (v.length >= 5) m[k] = v[Math.floor(v.length / 2)]; }
-    etfSecPE = m;
+    if (JSON.stringify(m) !== JSON.stringify(etfSecPE)) { etfSecPE = m; m2Bump++; }
   }
-  function m2In(r) {
+  // memoria dei calcoli del modello v2 (velocita, 7/12/2026: all'apertura ~0,4 s per ogni ricalcolo della lista ETF):
+  // stessa riga -> stesso risultato per 3 s. I dati esterni (performance, storici, trend) cambiano con calma e la vista si
+  // ricalcola comunque ogni 8 s quando cambiano; settori e taratura azzerano subito la memoria (m2Bump).
+  let m2Bump = 0;
+  const m2Memo = new WeakMap();
+  function m2Cached(r, k, f) {
+    if (!r || typeof r !== 'object') return f();
+    const v = m2Bump * 1e7 + Math.floor(Date.now() / 3000);
+    let e = m2Memo.get(r);
+    if (!e || e.v !== v) { e = { v, m: new Map() }; m2Memo.set(r, e); }
+    if (e.m.has(k)) return e.m.get(k);
+    const x = f();
+    e.m.set(k, x);
+    return x;
+  }
+  function m2In(r) { return m2Cached(r, 'in', () => m2InRaw(r)); }
+  function m2Net(r, h) { return m2Cached(r, h, () => m2NetRaw(r, h)); }
+  function m2InRaw(r) {
     const etf = isEtfR(r), isin = String(r.isin || r.id || '');
     const bond = etf && isBondEtf(r);
     const peRaw = etf ? SN(r, 'peRatio') : SN(r, 'fundamental.peRatio');
@@ -852,7 +869,7 @@
     const n = m2Net(r, SEL_Y[hi]);
     return !!n && n.net !== null;
   }
-  function m2Net(r, h) {
+  function m2NetRaw(r, h) {
     if (!r) return undefined;
     const name = String(F(r, 'name', 'core.shortName') || '');
     if (isEtfR(r) && LEV_RE.test(name)) return null;
@@ -1429,7 +1446,7 @@
       const obs = clamp(slope * m2Lam(k), 0.1, 1.2);
       out[k] = { l: Math.round(clamp((300 * l0 + a.n * obs) / (300 + a.n), 0.1, 1.2) * 100) / 100, n: a.n, slope: Math.round(slope * 100) / 100, t: Date.now() };
     }
-    if (Object.keys(out).length) { m2Cal = Object.assign({}, m2Cal, out); try { localStorage.setItem('trsort.m2cal', JSON.stringify(m2Cal)); } catch (e) { /* spazio pieno */ } perfDirty = true; }
+    if (Object.keys(out).length) { m2Cal = Object.assign({}, m2Cal, out); m2Bump++; try { localStorage.setItem('trsort.m2cal', JSON.stringify(m2Cal)); } catch (e) { /* spazio pieno */ } perfDirty = true; }
   }
 
   // ---- Avvisi portafoglio (richiesta utente 7/12/2026) ----

@@ -1758,9 +1758,16 @@
     const lines = [];
     if (chg.length) lines.push('Cambiamenti dall\x27ultimo avviso:', ...chg.slice(0, 8).map((x) => '• ' + x));
     lines.push((etf ? 'ETF' : 'Azioni') + ' in portafoglio (netto atteso dopo tasse, lista ' + (etf ? 'ETF selezione 2, 1A' : 'Azioni selezione 2') + '):');
-    lines.push(...cur.slice(0, 12).map((x) => '• ' + x[1]));
-    if (cur.length > 12) lines.push('• altri ' + (cur.length - 12) + ' nell\'app');
-    if (top.length) lines.push('Riferimento, primi 3 della lista: ' + top.join('; '));
+    lines.push(...cur.slice(0, 8).map((x) => '• ' + x[1]));
+    if (cur.length > 8) lines.push('• altri ' + (cur.length - 8) + ' nell\'app');
+    // i 5 piu convenienti della scheda selezionata (giudizio + margine pesato del documento utente, "evitare" esclusi)
+    const best = [];
+    for (const r of lst) { let cs = null; try { cs = convScore(r); } catch (x) { cs = null; } if (cs && cs.sc !== null && !cs.evita && cs.giud !== 'caro') best.push([cs.key, r, cs]); }
+    best.sort((a, b) => b[0] - a[0]);
+    if (best.length) {
+      const at = chg.length ? Math.min(lines.length, 1 + Math.min(chg.length, 8)) : 0; // subito dopo i cambiamenti: non viene tagliato
+      lines.splice(at, 0, 'Più convenienti ora (' + (etf ? 'ETF selezionati' : 'azioni selezionate') + ', tuo documento):', ...best.slice(0, 5).map(([, r, cs], i) => (i + 1) + '. ' + nm(r) + ': ' + convNum(cs.sc) + '/' + cs.full + ' ' + cs.giud + (cs.wpct === null ? '' : ', margine ' + convNum(cs.wpct) + '%') + ' · 1A ' + pfPct(v1(r)) + (held.has(String(r.isin)) ? ' (in portafoglio)' : '')));
+    } else if (top.length) lines.push('Riferimento, primi 3 della lista: ' + top.join('; '));
     lines.push('Convenienza del prezzo dal tuo documento «Parametri a differenza»; netti attesi stimati dal modello. Dati, non raccomandazioni.');
     const nlv = [0, 1, 2].map((k) => Object.values(nst).filter((x) => x.cv === k).length);
     const cnt = [[2, 'convenienti'], [1, 'mediamente convenienti'], [0, 'sconvenienti']].filter(([k]) => nlv[k]).map(([k, t]) => nlv[k] + ' ' + t).join(', ');

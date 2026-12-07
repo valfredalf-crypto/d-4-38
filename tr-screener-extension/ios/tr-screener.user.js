@@ -1160,17 +1160,31 @@
     // simulazione anno per anno: dividendi tassati e reinvestiti, plusvalenza tassata alla vendita
     const tDiv = x.etf ? 0.26 : (/^IT/.test(String(r.isin || '')) ? 0.26 : 0.371);
     const tGain = govt ? 0.125 : 0.26;
-    let V = 1, B = 1, left = h, first = true;
+    // ANDAMENTO (utente 7/12/2026: "il netto atteso va calcolato anche in funzione dell'andamento"): performance TR di
+    // 1 mese, 3 mesi e 1 anno, in punti di rendimento annuo; conta per intero il primo anno, meta il secondo, un quarto
+    // il terzo, poi si esaurisce (il momentum non dura: oltre i 3 anni tende a rientrare)
+    const and = m2Trend(r);
+    if (and) P.push(['Andamento 1M/3M/1A (1° anno intero, 2° meta, 3° un quarto)', and]);
+    let V = 1, B = 1, left = h, year = 0;
     while (left > 1e-9) {
       const dt = Math.min(1, left);
-      const pr = Math.pow(1 + (b - div) / 100, dt) * (first ? 1 + mom * dt / 100 : 1);
+      const extra = (year === 0 ? mom : 0) + and * [1, 0.5, 0.25, 0, 0][Math.min(year, 4)];
+      const pr = Math.pow(1 + (b - div) / 100, dt) * (1 + extra * dt / 100);
       const d = V * div / 100 * dt * (1 - tDiv);
       V = V * pr + d; B += d;
-      left -= dt; first = false;
+      left -= dt; year++;
     }
     const gain = V - B;
     const net = r2((V - (gain > 0 ? gain * tGain : 0) - 1) * 100);
     return { net, b: r2(b), mom: r2(mom), sig, P, band: r2(sig * Math.sqrt(h) * 100 * (1 - tGain)), tDiv, tGain };
+  }
+  // spinta dell'andamento in punti annui: 15% di 1 mese (entro +/-12), 20% di 3 mesi (entro +/-25), 10% di 1 anno
+  // (entro -40/+60); totale entro -10/+12. Dati mancanti = 0.
+  function m2Trend(r) {
+    const e = perf[String(r.isin || r.id || '')];
+    if (!e) return 0;
+    const c = (v, lo, hi) => (typeof v === 'number' && isFinite(v) ? clamp(v, lo, hi) : 0);
+    return r2(clamp(0.15 * c(e.m, -12, 12) + 0.2 * c(e.m3, -25, 25) + 0.1 * c(e.y, -40, 60), -10, 12));
   }
   function m2Up(r) { const u = SP(SN(r, 'fundamental.targetPrice'), PX(r)); return u !== null && Math.abs(u) <= 80 ? u : null; }
   function m2Val(r, h) { const n = m2Net(r, h); return n === undefined ? undefined : n && n.net !== null ? n.net : null; }

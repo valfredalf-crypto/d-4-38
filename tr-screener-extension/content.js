@@ -286,9 +286,10 @@
   // di almeno un orizzonte (niente leva, TER < 0,70%, dimensione > 50 Mln): le aperture successive sono immediate.
   // (dal 7/12 «ETF selezione 2» non ha il minimo di dimensione: in cache tutti gli ETF senza leva, ~1,6 MB)
   const ETFC_KEY = 'trsort.etfrows3', ETFC_TTL = 24 * 3600e3;
-  try { localStorage.removeItem('trsort.etfrows'); localStorage.removeItem('trsort.etfrows2'); } catch (e) { /* niente */ }
+  try { localStorage.removeItem('trsort.etfrows'); } catch (e) { /* niente */ }
   let etfC = null;
-  try { etfC = JSON.parse(localStorage.getItem(ETFC_KEY) || 'null'); } catch (e) { etfC = null; }
+  // fino al prossimo caricamento completo vale la cache precedente (solo ETF > 50 Mln)
+  try { etfC = JSON.parse(localStorage.getItem(ETFC_KEY) || 'null') || JSON.parse(localStorage.getItem('trsort.etfrows2') || 'null'); } catch (e) { etfC = null; }
   const etfCFresh = () => !!(etfC && Array.isArray(etfC.rows) && etfC.rows.length > 50 && Date.now() - etfC.t < ETFC_TTL);
   function etfStatic(r) {
     return SN(r, 'ter') !== -1 && !LEV_RE.test(String(r.name || '')); // leva e short: modelli non applicabili
@@ -296,7 +297,7 @@
   function saveEtfC(rows) {
     const keep = rows.filter(etfStatic).map((r) => { const o = {}; for (const k in r) { const v = r[k]; if (v !== null && v !== undefined && v !== '') o[k] = v; } return o; });
     etfC = { t: Date.now(), n: rows.length, rows: keep };
-    try { localStorage.setItem(ETFC_KEY, JSON.stringify(etfC)); } catch (e) { /* spazio pieno: si ricarica dall'app */ }
+    try { localStorage.removeItem('trsort.etfrows2'); localStorage.setItem(ETFC_KEY, JSON.stringify(etfC)); } catch (e) { /* spazio pieno: si ricarica dall'app */ }
   }
   function etfMerged(cur) {
     const m = new Map();
@@ -631,7 +632,7 @@
     selBar();
     etfHistRun();
   }
-  window.__trsortSel = { h: () => selH, setH: (i) => setSelH(i), evalStock, evalEtf, universe: (id) => { const e = id ? selUniM.get(id) : [...selUniM.values()][0]; return e && e.items; }, m2Net: (r, h) => m2Net(r, h), m2Crit: (r, hi) => m2Crit(r, hi), m2Score: () => m2Sc, info: () => selInfo, etfH: () => etfH, etfRows: () => { const a = astCache.find(isSelEtf); return a ? baseRows(a) : []; }, vad, expected: (r, h) => expected(r, h) };
+  window.__trsortSel = { h: () => selH, setH: (i) => setSelH(i), evalStock, evalEtf, universe: (id) => { const e = id ? selUniM.get(id) : [...selUniM.values()][0]; return e && e.items; }, m2Net: (r, h) => m2Net(r, h), m2Crit: (r, hi) => m2Crit(r, hi), m2Score: () => m2Sc, m2EtfSec: (rows) => { etfSecN = -1; m2EtfSec(rows); return etfSecPE; }, m2StockList: (it, hi) => m2StockList(it, hi), m2EtfOk: (r, hi) => m2EtfOk(r, hi), info: () => selInfo, etfH: () => etfH, etfRows: () => { const a = astCache.find(isSelEtf); return a ? baseRows(a) : []; }, vad, expected: (r, h) => expected(r, h) };
 
   /* ---------- colonne performance 1 settimana / 1 mese / 3 mesi (dati Trade Republic) ---------- */
   // Netto atteso (stima annua composta, poi orizzonte):
@@ -767,8 +768,8 @@
      Rendimento annuo atteso (metodo "building block" di Grinold-Kroner / Bogle, usato per le stime a lungo termine):
        b = dividendo % + crescita utili (che rallenta verso il 4% nominale) + rivalutazione/svalutazione del P/E
            verso il P/E equo in 10 anni - TER - bollo 0,2% - sigma^2/2 (la volatilita abbassa il rendimento composto)
-       crescita: utili trattenuti x redditivita (ROE x (1 - payout)); ETF: ROE = P/B / P/E; azioni: media con la
-       crescita EPS degli ultimi anni; limiti -5% / +12% annuo
+       crescita: meta utili trattenuti x redditivita (ROE x (1 - payout)), meta 4% nominale; ETF: ROE = P/B / P/E;
+       azioni: media con la crescita EPS degli ultimi anni; limiti -3% / +9% annuo
        P/E equo: ETF radice(18 x P/E mediano degli ETF dello stesso settore) fra 12 e 28; azioni radice(16 x P/E
        mediano del settore) fra 10 e 30
      Breve periodo (solo il primo anno, una tantum): tendenza (prezzo vs SMA 200) e posizione nel range 52S
@@ -855,8 +856,10 @@
       let roe = null;
       if (x.etf) roe = pb > 0 ? pb / pe : null;
       else { const q2 = SN(r, 'fundamental.returnOnEquity'); roe = q2 === null ? (pb > 0 ? pb / pe : null) : q2 > 2 ? q2 / 100 : q2; }
-      let g0 = roe !== null ? clamp(roe * (1 - payout) * 100, -5, 12) : null;
-      if (!x.etf) { const e = epsAvg(r); if (e !== null) g0 = g0 === null ? clamp(e, -5, 12) : (g0 + clamp(e, -5, 12)) / 2; }
+      // ROE x utili trattenuti sovrastima la crescita degli indici (verifica 7/12: Stoxx 600 dava +12%): a meta
+      // strada con il 4% nominale di lungo periodo, limiti -3% / +9%
+      let g0 = roe !== null ? clamp(0.5 * roe * (1 - payout) * 100 + 2, -3, 9) : null;
+      if (!x.etf) { const e = epsAvg(r); if (e !== null) g0 = g0 === null ? clamp(e, -3, 9) : (g0 + clamp(e, -3, 9)) / 2; }
       if (g0 === null) g0 = 4;
       const yrs = Math.max(1, Math.ceil(h));
       let fade = 0; for (let t = 1; t <= yrs; t++) fade += Math.pow(0.8, t); fade /= yrs;

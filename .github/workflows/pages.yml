@@ -46,16 +46,34 @@ jobs:
           node-version: 22
       # Storici (validità 12 h) ed evidenze analisti riutilizzati tra un'esecuzione e l'altra:
       # ogni 15 minuti si riscaricano solo le quotazioni.
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/cache
+          key: market-cache-none
+          restore-keys: |
+            market-cache-
+            import-cache-
+      # Sopra, i dati più recenti del job live (storici aggiornati di continuo); un file già più recente non viene sostituito.
+      # Dal 6/12/2026 ogni build ripartiva dai dati dell'ultima pubblicazione riuscita e riscaricava tutto (~36 minuti).
+      - uses: actions/cache/restore@v4
+        with:
+          path: /tmp/live-cache.tar
+          key: live-tar-none
+          restore-keys: |
+            live-tar-
+      - name: Ripristino dei dati del job live
+        run: if [ -f /tmp/live-cache.tar ]; then tar --keep-newer-files -xf /tmp/live-cache.tar -C data 2>/dev/null || true; rm -f /tmp/live-cache.tar; fi
+      - run: npm test
+      # Niente LS Exchange dai server (regola fissa; ls-x.de li respinge comunque con HTTP 403): prezzi dal PC e dalla fonte di riserva
+      - run: node scripts/build-static.js
+        env:
+          LS_OFF: '1'
+      # I dati scaricati si salvano anche se la verifica non passa o la build viene interrotta: la successiva non riparte da zero
+      - uses: actions/cache/save@v4
+        if: always()
         with:
           path: data/cache
           key: market-cache-${{ github.run_id }}
-          restore-keys: |
-            market-cache-
-            live-cache-
-            import-cache-
-      - run: npm test
-      - run: node scripts/build-static.js
       # Regola fissa: l'app si pubblica SOLO se la verifica in un browser vero è superata (nessun errore, tabelle popolate,
       # netto più probabile valido per ogni strumento e periodo, ridisegno rapido, verifica dei dati superata)
       - name: Verifica dell'app prima della pubblicazione

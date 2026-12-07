@@ -48,6 +48,8 @@ jobs:
         run: if [ -f /tmp/live-cache.tar ]; then tar -xf /tmp/live-cache.tar -C data && rm /tmp/live-cache.tar; fi
       - id: loop
         run: node scripts/live-loop.js
+        env:
+          LS_OFF: '1'
       - name: Archivio dei dati per il prossimo job
         if: always()
         run: tar -cf /tmp/live-cache.tar --exclude='cache/ls-feed' -C data cache && ls -la /tmp/live-cache.tar

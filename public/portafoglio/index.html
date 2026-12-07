@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TR Portafoglio</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icona-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="TR Portafoglio">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0b3d2e">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #071f18; color: #e8f5ef; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  header { position: sticky; top: 0; background: #0b3d2e; padding: 14px 16px 12px; z-index: 2; box-shadow: 0 2px 8px #0006; }
+  h1 { margin: 0; font-size: 21px; }
+  #status { font-size: 13px; margin-top: 2px; color: #9fd8bf; }
+  #status.warn { color: #ffcf70; }
+  main { padding: 12px 14px 40px; max-width: 720px; margin: 0 auto; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 12px; }
+  button, .btn { appearance: none; border: 0; border-radius: 10px; padding: 11px 14px; font: 600 15px/1 inherit; font-family: inherit; background: #1f8a5b; color: #fff; text-decoration: none; display: inline-block; }
+  .btn.alt, button.alt { background: #24453a; }
+  .card { background: #0f2e24; border: 1px solid #1d4a3b; border-radius: 12px; margin: 10px 0; overflow: hidden; }
+  .card summary { list-style: none; padding: 12px 14px; cursor: pointer; }
+  .card summary::-webkit-details-marker { display: none; }
+  .card .t { font-weight: 700; }
+  .card .d { font-size: 12px; color: #8dbfa9; margin-top: 2px; }
+  .card .b { white-space: pre-wrap; padding: 0 14px 14px; font-size: 15px; }
+  .card.new { border-color: #3ccf8e; }
+  .muted { color: #8dbfa9; font-size: 14px; }
+  #setup { background: #10281f; border: 1px dashed #2f6b55; border-radius: 12px; padding: 12px 14px; margin: 8px 0 14px; }
+  textarea { width: 100%; height: 86px; font: 12px/1.3 ui-monospace, Menlo, monospace; background: #06150f; color: #cfe; border: 1px solid #2f6b55; border-radius: 8px; padding: 8px; }
+  #inapp { position: fixed; left: 10px; right: 10px; top: calc(env(safe-area-inset-top) + 8px); background: #145c41; border: 1px solid #3ccf8e; border-radius: 14px; padding: 12px 14px; z-index: 5; box-shadow: 0 6px 20px #000a; }
+  #inapp .b { white-space: pre-wrap; max-height: 45vh; overflow: auto; font-size: 14px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>📋 TR Portafoglio</h1>
+  <div id="status">…</div>
+</header>
+<div id="inapp" hidden></div>
+<main>
+  <div class="row">
+    <a class="btn" href="https://app.traderepublic.com/" data-tr>Apri Trade Republic</a>
+    <button class="alt" id="reload">Aggiorna</button>
+  </div>
+  <div id="setup" hidden>
+    <p id="hint" class="muted"></p>
+    <button id="enable" hidden>Attiva le notifiche</button>
+    <div id="code-box" hidden>
+      <p class="muted">Copia questo codice e incollalo nella chat con Claude: registra questo telefono per gli avvisi del portafoglio. Va fatto una volta sola.</p>
+      <textarea id="code" readonly></textarea>
+      <div class="row"><button id="copy">Copia il codice</button><button class="alt" id="done">Fatto, nascondi</button></div>
+    </div>
+  </div>
+  <div id="list"></div>
+  <p id="empty" class="muted" hidden>Nessun avviso ancora su questo telefono. Gli avvisi arrivano ogni 30 minuti, dalle 8 alle 23, quando sul PC l'app Trade Republic è aperta sulla scheda «ETF selezionati» o «Azioni selezionate» (selezione 2). Riportano i fatti sui titoli che hai: netto atteso, criteri, posizione in lista. Sono stime del modello, non raccomandazioni.</p>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const status = (text, cls = '') => { $('status').textContent = text; $('status').className = cls; };
+  const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const fromB64u = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const when = (t) => new Date(t).toLocaleString('it-IT', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  let reg = null, openAt = Number(new URLSearchParams(location.search).get('n')) || 0;
+
+  async function history() {
+    try { const c = await caches.open('tr-portafoglio'); const r = await c.match('storico.json'); return r ? await r.json() : []; } catch { return []; }
+  }
+  async function showList() {
+    const list = (await history()).sort((a, b) => b.at - a.at);
+    $('empty').hidden = list.length > 0;
+    const seen = Number(localStorage.getItem('pf.visto') || 0);
+    $('list').innerHTML = list.map((i, k) => `<details class="card${i.at > seen ? ' new' : ''}" ${k === 0 || i.at === openAt ? 'open' : ''} id="n${i.at}"><summary><div class="t">${esc(i.title)}</div><div class="d">${when(i.at)}</div></summary><div class="b">${esc(i.body)}</div></details>`).join('');
+    if (list[0]) localStorage.setItem('pf.visto', String(list[0].at));
+    if (openAt) { const el = document.getElementById('n' + openAt); if (el) el.scrollIntoView({ block: 'start' }); openAt = 0; }
+  }
+  function inApp(item) {
+    const box = $('inapp');
+    box.innerHTML = `<div class="t"><b>${esc(item.title)}</b></div><div class="b">${esc(item.body)}</div><div class="row" style="margin:10px 0 0"><button id="inapp-x" class="alt">Chiudi</button></div>`;
+    box.hidden = false;
+    $('inapp-x').onclick = () => { box.hidden = true; };
+    clearTimeout(inApp.t);
+    inApp.t = setTimeout(() => { box.hidden = true; }, 30000);
+  }
+  function showCode(sub) {
+    const j = sub.toJSON();
+    $('code').value = b64u(new TextEncoder().encode(JSON.stringify({ endpoint: j.endpoint, keys: j.keys })));
+    $('code-box').hidden = false;
+  }
+  // Apri Trade Republic: prima l'app installata, altrimenti il sito
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-tr]');
+    if (!a) return;
+    e.preventDefault();
+    const t = Date.now();
+    location.href = 'traderepublic://';
+    setTimeout(() => { if (document.visibilityState === 'visible' && Date.now() - t < 2500) location.href = a.href; }, 1500);
+  }, true);
+
+  async function init() {
+    if (!('serviceWorker' in navigator)) { status('Questo browser non gestisce le notifiche', 'warn'); return; }
+    reg = await navigator.serviceWorker.register('sw.js');
+    await navigator.serviceWorker.ready;
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      const m = e.data || {};
+      if (m.type === 'nuovo' || m.type === 'apri') { if (m.item) { openAt = m.item.at; if (document.visibilityState === 'visible') inApp(m.item); } showList(); }
+    });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') showList(); });
+    $('reload').onclick = () => showList();
+    await showList();
+    const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    const ios = /iPad|iPhone|iPod/.test(navigator.userAgent);
+    const sub = await reg.pushManager.getSubscription();
+    if (sub && Notification.permission === 'granted') {
+      status('Notifiche portafoglio attive su questo telefono');
+      if (!localStorage.getItem('pf.codice-dato')) { $('setup').hidden = false; $('hint').textContent = 'Se non hai ancora dato il codice a Claude, copialo qui sotto.'; showCode(sub); }
+      return;
+    }
+    $('setup').hidden = false;
+    if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+      status('Notifiche bloccate', 'warn');
+      $('hint').textContent = 'Consentile in Impostazioni → Notifiche → TR Portafoglio, poi riapri l\'app.';
+      return;
+    }
+    status('Notifiche non ancora attive', 'warn');
+    if (ios && !standalone) {
+      $('hint').textContent = 'Su iPhone installa prima l\'app: in Safari tocca Condividi → «Aggiungi alla schermata Home», poi aprila dall\'icona TR Portafoglio.';
+      return;
+    }
+    $('hint').textContent = 'Tocca il pulsante e consenti le notifiche.';
+    $('enable').hidden = false;
+    $('enable').onclick = async () => {
+      $('enable').disabled = true;
+      try {
+        if ((await Notification.requestPermission()) !== 'granted') throw new Error('permesso negato');
+        const { publicKey } = await (await fetch('chiave.json', { cache: 'no-store' })).json();
+        const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64u(publicKey) });
+        status('Notifiche portafoglio attive su questo telefono');
+        $('hint').textContent = 'Ultimo passo: copia il codice e incollalo nella chat con Claude.';
+        $('enable').hidden = true;
+        showCode(s);
+      } catch (e) {
+        status('Attivazione non riuscita', 'warn');
+        $('hint').textContent = e.message === 'permesso negato' ? 'Hai negato il permesso: consentilo in Impostazioni → Notifiche e riprova.' : `Errore: ${e.message}. Riprova tra poco.`;
+        $('enable').disabled = false;
+      }
+    };
+  }
+  $('copy').onclick = async () => {
+    try { await navigator.clipboard.writeText($('code').value); } catch { $('code').select(); document.execCommand('copy'); }
+    $('copy').textContent = 'Codice copiato';
+    setTimeout(() => { $('copy').textContent = 'Copia il codice'; }, 2500);
+  };
+  $('done').onclick = () => { localStorage.setItem('pf.codice-dato', '1'); $('setup').hidden = true; };
+  init().catch((e) => { status('Errore', 'warn'); $('hint').textContent = e.message; $('setup').hidden = false; });
+</script>
+</body>
+</html>

@@ -20,16 +20,18 @@ self.addEventListener('push', (e) => {
   let m = {};
   try { m = e.data ? e.data.json() : {}; } catch { m = { title: 'TR Portafoglio', body: e.data ? e.data.text() : '' }; }
   const item = { title: String(m.title || 'TR Portafoglio'), body: String(m.body || ''), tag: m.tag || null, at: Number(m.at) || Date.now() };
-  e.waitUntil((async () => {
+  // iPhone: la notifica va mostrata SUBITO (in parallelo all'archivio), altrimenti iOS la considera una push silenziosa e la scarta
+  const show = self.registration.showNotification(item.title, { body: item.body.slice(0, 500), tag: item.tag || undefined, icon: 'icona-192.png', badge: 'icona-192.png', data: { at: item.at } });
+  const store = (async () => {
     try {
       const old = await load();
       const from = Date.now() - DAYS * 86400e3;
       await save([item, ...old.filter((i) => i.at >= from && i.at !== item.at)].slice(0, MAX));
-    } catch { /* archivio pieno: la notifica si mostra comunque */ }
-    const cl = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    for (const c of cl) c.postMessage({ type: 'nuovo', item });
-    await self.registration.showNotification(item.title, { body: item.body.slice(0, 500), tag: item.tag || undefined, icon: 'icona-192.png', badge: 'icona-192.png', data: { at: item.at } });
-  })());
+      const cl = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const c of cl) c.postMessage({ type: 'nuovo', item });
+    } catch { /* archivio non disponibile: la notifica si mostra comunque */ }
+  })();
+  e.waitUntil(Promise.all([show, store]));
 });
 
 self.addEventListener('notificationclick', (e) => {

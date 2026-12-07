@@ -15,7 +15,7 @@ const DRIVE = 'G:\\Il mio Drive\\TR Screener App';
 const log = (t) => { try { fs.appendFileSync(path.join(dir, 'portafoglio.log'), new Date().toISOString() + ' ' + t + '\n'); } catch (e) { /* disco */ } };
 const reply = (o) => { const b = Buffer.from(JSON.stringify(o)); const h = Buffer.alloc(4); h.writeUInt32LE(b.length, 0); process.stdout.write(Buffer.concat([h, b]), () => process.exit(0)); };
 const push = (title, body, tag) => {
-  const r = spawnSync(process.execPath, [path.join(dir, 'tr-push.mjs'), title.slice(0, 120), body.slice(0, 1800), tag, '72000'], { encoding: 'utf8', timeout: 60000, windowsHide: true });
+  const r = spawnSync(process.execPath, [path.join(dir, 'tr-push.mjs'), title.slice(0, 120), body.slice(0, 2300), tag, '72000'], { encoding: 'utf8', timeout: 60000, windowsHide: true });
   const out = [(r.stdout || '').trim().split('\n').pop(), (r.stderr || '').trim().replace(/\s+/g, ' ')].filter(Boolean).join(' / ') || String(r.error || '');
   log(`[${tag}] ${title} -> ${out}` + (body ? "\n    " + body.split("\n").join("\n    ") : ""));
   return { ok: r.status === 0, out };

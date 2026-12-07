@@ -50,7 +50,7 @@
     if (ev.source !== window || ev.origin !== location.origin) return;
     const p = ev.data && ev.data.__trsortPush;
     if (!p || typeof p.title !== 'string' || typeof p.body !== 'string') return;
-    const msg = { push: { title: p.title.slice(0, 120), body: p.body.slice(0, 1800), tag: String(p.tag || 'tr-portafoglio').replace(/[^\w-]/g, '').slice(0, 60) } };
+    const msg = { push: { title: p.title.slice(0, 120), body: p.body.slice(0, 2300), tag: String(p.tag || 'tr-portafoglio').replace(/[^\w-]/g, '').slice(0, 60) } };
     try {
       chrome.runtime.sendMessage(msg, (r) => {
         const e = chrome.runtime.lastError;

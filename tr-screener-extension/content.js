@@ -1204,7 +1204,7 @@
   }
   function m2ScoreVal(r) {
     if (!r) return undefined;
-    if (isEtfR(r)) { const a = m2Crit(r, 1), b2 = m2Crit(r, 2); const n = (z) => z.L.filter((q2) => q2[3] === 'ok' || q2[3] === 'n.a.').length; return (n(a) + n(b2)) / 8 * 100; }
+    if (isEtfR(r)) return m2Crit(r, selH).L.filter((q2) => q2[3] === 'ok' || q2[3] === 'n.a.').length / 4 * 100; // un solo orizzonte: lungo da 1 anno in poi
     const e = m2Sc.m.get(String(r.isin || r.id));
     return e ? e.s : null;
   }
@@ -1225,12 +1225,12 @@
       }
     } else if (row && pc.fmt === 'm2s') {
       if (isEtfR(row)) {
-        const a = m2Crit(row, 1), b2 = m2Crit(row, 2);
-        const n = (z) => z.L.filter((q2) => q2[3] === 'ok' || q2[3] === 'n.a.').length;
-        txt = 'breve ' + n(a) + '/4 · lungo ' + n(b2) + '/4';
-        col = n(a) + n(b2) === 8 ? '#138a43' : n(a) + n(b2) >= 6 ? '#b86e00' : '#d32f2f';
-        const ln = (z) => z.L.map(([k, v, t, e]) => '  ' + k + ': ' + (v === null || v === undefined ? '-' : String(r2(v)).replace('.', ',')) + ' (' + t + ') ' + e).join('\n');
-        tip = 'Breve termine (6 mesi - 1 anno):\n' + ln(a) + '\nLungo termine (3 - 5 anni):\n' + ln(b2);
+        // un solo giudizio, dell'orizzonte scelto: da 1 anno in poi sempre criteri di lungo termine (utente 7/12/2026)
+        const z = m2Crit(row, selH), n = z.L.filter((q2) => q2[3] === 'ok' || q2[3] === 'n.a.').length;
+        txt = (selH < 1 ? 'breve ' : 'lungo ') + n + '/4' + (z.L.some((q2) => q2[3] === 'in caricamento') ? ' …' : '');
+        col = n === 4 ? '#138a43' : n === 3 ? '#b86e00' : '#d32f2f';
+        tip = (selH < 1 ? 'Criteri di breve termine (6 mesi):\n' : 'Criteri di lungo termine (da 1 anno in poi):\n') +
+          z.L.map(([k, v, t, e]) => '  ' + k + ': ' + (v === null || v === undefined ? '-' : String(r2(v)).replace('.', ',')) + ' (' + t + ') ' + e).join('\n');
       } else {
         const e = m2Sc.m.get(String(row.isin || row.id));
         if (e) {
@@ -1693,7 +1693,7 @@
     return Date.now() - (Number(localStorage.getItem('trsort.pfsent.' + kind)) || 0) >= PF_EVERY && !!pfHeld();
   }
   function pfPush(title, body, tag) {
-    try { window.postMessage({ __trsortPush: { title: String(title).slice(0, 120), body: String(body).slice(0, 1800), tag: String(tag).slice(0, 60) } }, location.origin); } catch (e) { /* bridge assente (app iOS) */ }
+    try { window.postMessage({ __trsortPush: { title: String(title).slice(0, 120), body: String(body).slice(0, 2300), tag: String(tag).slice(0, 60) } }, location.origin); } catch (e) { /* bridge assente (app iOS) */ }
   }
   const pfPct = (v) => (v === null || v === undefined || !isFinite(v) ? 'n.d.' : (v > 0 ? '+' : '') + String(Math.round(v * 10) / 10).replace('.', ',') + '%');
   const pfNum = (v) => (v === null || v === undefined || !isFinite(v) ? 'n.d.' : String(Math.round(v * 10) / 10).replace('.', ','));
@@ -1703,6 +1703,25 @@
   // premio netto negativo (regola "evitare" del documento) = SCONVENIENTE in ogni caso.
   const PF_LV = ['SCONVENIENTE', 'MEDIAMENTE CONVENIENTE', 'CONVENIENTE'];
   const PF_EM = ['❌', '🟡', '✅'];
+  // motivi in parole semplici: [a favore (punti 2), contro (punti 0)] per ogni parametro del documento
+  const PF_WHY = {
+    'P/E (terzili)': ['P/E basso rispetto agli altri', 'P/E alto rispetto agli altri'],
+    'Scarto di valutazione': ['P/E sotto il suo normale', 'P/E sopra il suo normale'],
+    'Premio per il rischio': ['utili/prezzo sopra i BTP', 'utili/prezzo sotto i BTP'],
+    'Costo extra': ['costi in linea o sotto i concorrenti', 'costi sopra i concorrenti'],
+    'Margine verso il prezzo obiettivo (upside)': ['ben sotto il prezzo obiettivo degli analisti', 'sopra il prezzo obiettivo'],
+    'Distanza dal minimo 52 settimane': ['vicino al minimo di 52 settimane', 'lontano dal minimo di 52 settimane'],
+    'Distanza dal massimo 52 settimane': ['sotto il massimo di 52 settimane', 'sul massimo di 52 settimane'],
+    'Posizione nel range 52 settimane': ['posizione favorevole nel range di 52 settimane', 'posizione sfavorevole nel range di 52 settimane'],
+    'Distanza dalla SMA 200G': ['sopra la media a 200 giorni', 'sotto la media a 200 giorni'],
+    'Crescita EPS annuale attuale': ['utili in crescita', 'utili in calo'],
+    'Crescita reale': ['crescita oltre l’inflazione', 'crescita sotto l’inflazione'],
+    'Rendimento da cassa extra': ['genera cassa sopra i BTP', 'genera poca cassa'],
+    'Rendimento da dividendo': ['paga dividendo', 'nessun dividendo'],
+    'Premio netto': ['netto atteso sopra i BTP dopo le tasse', 'netto atteso sotto i BTP dopo le tasse'],
+    'Scenario sfavorevole': ['regge anche lo scenario sfavorevole', 'nello scenario sfavorevole va in perdita']
+  };
+  const pfWhy = (cs, k) => cs.L.filter((x) => x.pt === (k ? 0 : 2) && PF_WHY[x.n]).map((x) => PF_WHY[x.n][k]);
   function pfConv(r) {
     let cs = null;
     try { cs = convScore(r); } catch (e) { cs = null; }
@@ -1763,13 +1782,21 @@
     for (const r of lst) { let cs = null; try { cs = convScore(r); } catch (x) { cs = null; } if (cs && cs.sc !== null && !cs.evita && cs.giud !== 'caro') best.push([cs.key, r, cs]); }
     best.sort((a, b) => b[0] - a[0]);
     const lines = [];
-    if (chg.length > 1) lines.push(...chg.slice(0, 5), ''); // una sola novita: e gia nel titolo
-    lines.push('I TUOI ' + T.toUpperCase(), ...cur.slice(0, 8).map((x) => x[1]));
-    if (cur.length > 8) lines.push('…e altri ' + (cur.length - 8) + ' nell\'app');
+    if (chg.length > 1) lines.push(...chg.slice(0, 5), '');
     if (best.length) {
-      lines.push('', '🏆 ' + T.toUpperCase() + ' PIÙ CONVENIENTI ORA');
-      lines.push(...best.slice(0, 5).map(([, r, cs], i) => (i + 1) + '. ' + nm(r) + ' · ' + convNum(cs.sc) + '/' + cs.full + ' · netto 1 anno ' + pfPct(v1(r)) + (held.has(String(r.isin)) ? ' (ce l\'hai)' : '')));
+      lines.push('🏆 ' + T.toUpperCase() + ' PIÙ CONVENIENTI ORA (tuo documento)');
+      for (const [i, [, r, cs]] of best.slice(0, 5).entries()) {
+        const pro = pfWhy(cs, 0), contro = pfWhy(cs, 1);
+        lines.push((i + 1) + '. ' + nm(r) + (held.has(String(r.isin)) ? ' (ce l’hai)' : ''),
+          '   ' + r.isin + ' · ' + convNum(cs.sc) + '/' + cs.full + ' ' + cs.giud + (cs.wpct === null ? '' : ' · margine pesato ' + convNum(cs.wpct) + '%'),
+          '   netto atteso: 1 anno ' + pfPct(v1(r)) + ' · 3 anni ' + pfPct(m2Val(r, 3)) + ' · 5 anni ' + pfPct(v5(r)));
+        if (pro.length) lines.push('   ✓ ' + pro.slice(0, 4).join(', '));
+        if (contro.length) lines.push('   ✗ ' + contro.slice(0, 3).join(', '));
+      }
+      lines.push('');
     }
+    lines.push('I TUOI ' + T.toUpperCase(), ...cur.slice(0, 6).map((x) => x[1]));
+    if (cur.length > 6) lines.push('…e altri ' + (cur.length - 6) + ' nell’app');
     lines.push('', 'Convenienza dal tuo documento, netti stimati dal modello. Dati, non consigli.');
     const nlv = [0, 1, 2].map((k) => Object.values(nst).filter((x) => x.cv === k).length);
     const cnt = [2, 1, 0].filter((k) => nlv[k]).map((k) => nlv[k] + ' ' + PF_EM[k]).join('  ');

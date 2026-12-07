@@ -22,9 +22,12 @@ const appUrl = pf && pfSubs.length ? `${SITE}/portafoglio/` : `${SITE}/segnali/`
 const ttl = Number(ttlArg) || 4 * 3600;
 const topic = createHash('sha256').update(tag).digest('base64url').slice(0, 24);
 let sent = 0, failed = 0;
+// la push regge al massimo 3000 byte: se serve si accorcia il testo (righe intere dal fondo)
+let text = String(body || '');
+while (Buffer.byteLength(JSON.stringify({ title, body: text, tag, url: appUrl })) > 2750 && text.includes('\n')) text = text.slice(0, text.lastIndexOf('\n'));
 for (const s of subs) {
   try {
-    const r = await sendPush(s, { kind: 'test', src: 'tr', tag, title, body, at: Date.now(), url: appUrl }, keys, { subject: `${SITE}/`, ttl, topic });
+    const r = await sendPush(s, { kind: 'test', src: 'tr', tag, title, body: text, at: Date.now(), url: appUrl }, keys, { subject: `${SITE}/`, ttl, topic });
     if (r.ok) sent++; else { failed++; console.error(`rifiutata HTTP ${r.status}`); }
   } catch (e) { failed++; console.error(String(e.message).split('\n')[0]); }
 }

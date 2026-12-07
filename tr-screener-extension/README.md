@@ -34,7 +34,12 @@ Schede «Azioni selezionate» e «ETF selezionati» (v5.0-5.1)
   a parita di punteggio: prima netto atteso medio 3 e 5 anni piu alto, poi prezzo piu conveniente
 - netto atteso con la convenienza del prezzo d'acquisto attuale: scostamento dalla media a 200 giorni
   (limitato a +/-25%), di cui si ipotizza rientri il 5% a 3 mesi, 10% a 6 mesi, 15% a 1 anno, 30% a 3 anni, 40% a 5 anni
-  (sotto la media aggiunge, sopra toglie); azioni: colonne TR, ETF: storico giornaliero
+  (sotto la media aggiunge, sopra toglie); azioni: colonne TR, ETF: media 200 giorni dallo storico confrontata
+  col prezzo live TR; se lo strumento e in calo (1 mese e 3 mesi negativi) il prezzo basso non da bonus e si
+  sconta meta del ribasso a 3 mesi (in proporzione all'orizzonte)
+- storico pluriennale limitato a +/-20% annuo e con peso 25% fino a 1 anno, 15% a 3 anni, 10% a 5 anni
+  (dopo rialzi molto forti non viene proiettato nel futuro); ETF obbligazionari con rendimento TR oltre il 9%
+  (dato anomalo) usano un valore prudente del 3,5%
 - stessa vista ovunque: orizzonte, ordinamento e filtri si aggiornano subito in tutte le finestre (app desktop,
   schede del browser, altre bacheche); la scheda scelta nel widget Screener e il widget a tutto schermo vengono
   riapplicati a ogni bacheca (trsort.scrTab, trsort.expand, salvati anche nell'account Google)

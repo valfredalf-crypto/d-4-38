@@ -292,7 +292,7 @@
     const lo = 1 / e.rng;
     return clamp((e.nh - lo) / (1 - lo), 0, 1) * 100;
   }
-  function etfHv(r, k) { const h = etfH[String(r.isin || r.id)]; return h && !h.f && typeof h[k] === 'number' ? h[k] : null; }
+  function etfHv(r, k) { if (k === 's200') return priceDev(r); const h = etfH[String(r.isin || r.id)]; return h && !h.f && typeof h[k] === 'number' ? h[k] : null; }
 
   const critPass = (c, v, t) => (c.g === 'in' ? v >= t[0] && v <= t[1] : c.g === '>' ? v > t : c.g === '>=' ? v >= t : c.g === '<=' ? v >= 0 && v <= t : v >= 0 && v < t);
   // Punteggio documento: % dei criteri del documento (categorici e a punteggio) rispettati all'orizzonte,
@@ -419,6 +419,7 @@
     etfH[isin] = {
       t: Date.now(),
       s200: cl.length >= 150 ? Math.round((last / sma - 1) * 1e4) / 100 : null,
+      sma: cl.length >= 150 ? Math.round(sma * 1e4) / 1e4 : null, // media 200g: lo scostamento si ricalcola col prezzo live
       rsi: Math.round((l === 0 ? 100 : 100 - 100 / (1 + g / l)) * 100) / 100,
       adr: a20.length >= 10 ? Math.round(a20.reduce((s, x) => s + (x.h / x.l - 1), 0) / a20.length * 1e4) / 100 : null
     };
@@ -435,7 +436,7 @@
         if (!i || seen.has(i)) continue;
         seen.add(i);
         const h = etfH[i];
-        if (!h || now - h.t > ETFH_TTL) want.push(i);
+        if (!h || now - h.t > ETFH_TTL || (!h.f && h.sma === undefined)) want.push(i);
       }
     }
     if (!want.length) return;
@@ -533,7 +534,8 @@
   //  - ancora di valutazione: rendimento degli utili 1/P/E e dividendo + crescita reale (metodo building-block / CAPE),
   //    correzione value con P/B, + inflazione 2%; obbligazioni: rendimento a scadenza (yield); altri: 2% + premio 1%
   //  - CAPM se c'e il beta (risk free 2,5% + beta x premio 4,5%)
-  //  - storico composto 5/3/1 anni (pesi 0,5/0,3/0,2) con peso prudente 25% (shrinkage)
+  //  - storico composto 5/3/1 anni (pesi 0,5/0,3/0,2), limitato a +/-20% annuo, peso 25% fino a 1 anno, 15% a 3 anni, 10% a 5 anni
+  //  - convenienza prezzo: scostamento del prezzo live dalla media 200g; in calo (1M e 3M negativi) niente bonus e sconto prudente
   //  - penalita di volatilita (sigma^2/2) da ATR 14 giorni o dall'escursione 52 settimane
   //  - breve periodo (fino a 1 anno): momentum 12-1 mesi, vicinanza al massimo 52 settimane, inversione a 1 settimana
   //  - costi annui: TER, imposta di bollo 0,2% sul valore (Trade Republic Italia), tassa sui dividendi
@@ -554,7 +556,10 @@
     if (a !== null) return a;
     const isin = String(row.isin || row.id || '');
     const h = etfH[isin];
-    return h && !h.f && typeof h.s200 === 'number' ? h.s200 : null;
+    if (!h || h.f) return null;
+    const p = perf[isin];
+    const live = p && !p.f ? SP(p.px, h.sma) : null; // prezzo live TR (aggiornato ogni 20 min) contro la media 200g
+    return live !== null ? Math.round(live * 100) / 100 : typeof h.s200 === 'number' ? h.s200 : null;
   }
   // quota dello scostamento che si ipotizza rientri entro l'orizzonte (ritorno verso la media, prudente)
   const convF = (h) => (h <= 0.25 ? 0.05 : h <= 0.5 ? 0.1 : h <= 1 ? 0.15 : h <= 3 ? 0.3 : 0.4);
@@ -580,7 +585,8 @@
     if (pe > 3 && pe < 80 && !isBond) {
       anchor = 0.5 * (1 / pe) + 0.5 * (dy + 0.015) + 0.02;
       if (pb > 0.2 && pb < 50) anchor += 0.01 * clamp(Math.log(2.5 / pb), -1, 1);
-    } else if (isBond && dy > 0 && dy < 0.15) anchor = dy;
+    } else if (isBond && dy > 0 && dy <= 0.09) anchor = dy;
+    else if (isBond && dy > 0.09) anchor = 0.035; // rendimento fuori scala nei dati TR (es. Treasury 1-3 anni al 14,6%): valore prudente
     else anchor = isCrypto ? 0.02 : 0.03;
     // CAPM
     const capm = beta !== null && beta > -1 && beta < 4 ? 0.025 + beta * 0.045 : null;
@@ -588,9 +594,12 @@
     const cg = (p, y) => (p === null || p === undefined || p <= -100) ? null : Math.pow(1 + p / 100, 1 / y) - 1;
     const hs = [[cg(e.y5, 5), 0.5], [cg(e.y3, 3), 0.3], [cg(e.y, 1), 0.2]].filter(([v]) => v !== null);
     const wsum = hs.reduce((a, [, w]) => a + w, 0);
-    const hist = wsum ? clamp(hs.reduce((a, [v, w]) => a + v * w, 0) / wsum, -0.4, 0.4) : null;
-    let mu = capm === null ? 0.75 * anchor : 0.6 * anchor + 0.15 * capm;
-    mu += hist === null ? 0.25 * anchor : 0.25 * hist;
+    // storico limitato a +/-20% annuo; su 3-5 anni pesa meno (dopo forti rialzi pluriennali i rendimenti tendono a
+    // tornare verso la media: inversione di lungo periodo), il resto va all'ancora di valutazione
+    const hist = wsum ? clamp(hs.reduce((a, [v, w]) => a + v * w, 0) / wsum, -0.2, 0.2) : null;
+    const wh = h <= 1 ? 0.25 : h <= 3 ? 0.15 : 0.1;
+    let mu = capm === null ? (1 - wh) * anchor : (0.85 - wh) * anchor + 0.15 * capm;
+    mu += hist === null ? wh * anchor : wh * hist;
     // volatilita (annua) da ATR o escursione 52 settimane
     let sig = null;
     if (atr > 0) sig = (atr > 1 ? atr / 100 : atr) / 1.25 * Math.sqrt(252);
@@ -616,7 +625,11 @@
     }
     // convenienza del prezzo attuale: sotto la media 200g aggiunge, sopra toglie (scostamento limitato a +/-25%)
     const dev = priceDev(row);
-    if (dev !== null) gross -= convF(h) * clamp(dev / 100, -0.25, 0.25);
+    // in calo (1 mese e 3 mesi negativi) il prezzo basso non e conveniente: niente bonus, solo la penalita se sopra la media
+    const falling = e.m !== null && e.m < 0 && e.m3 !== null && e.m3 < 0;
+    if (dev !== null && !(falling && dev < 0)) gross -= convF(h) * clamp(dev / 100, -0.25, 0.25);
+    // calo in corso: sconto prudente pari a una parte del ribasso a 3 mesi (il trend di breve tende a proseguire)
+    if (falling) gross += convF(h) * 0.5 * clamp(e.m3 / 100, -0.25, 0);
     // costi di ingresso/uscita e tasse
     const spread = e.sp > 0 && e.sp < 0.05 ? e.sp : 0.002;
     let net = gross - spread - 0.002;
@@ -777,7 +790,8 @@
       nh: pf && last > 0 && parseFloat(pf.high_52w) > 0 ? Math.round(last / parseFloat(pf.high_52w) * 10000) / 10000 : null,
       rng: pf && parseFloat(pf.low_52w) > 0 && parseFloat(pf.high_52w) > 0 ? Math.round(parseFloat(pf.high_52w) / parseFloat(pf.low_52w) * 10000) / 10000 : null,
       sp: tk && tk.bid && tk.ask && parseFloat(tk.bid.price) > 0 ? Math.round((parseFloat(tk.ask.price) - parseFloat(tk.bid.price)) / ((parseFloat(tk.ask.price) + parseFloat(tk.bid.price)) / 2) * 1e5) / 1e5 : null,
-      d: tk && tk.pre ? r(tk.pre.price) : null
+      d: tk && tk.pre ? r(tk.pre.price) : null,
+      px: last > 0 ? last : null
     };
     perfChg = true;
     perfDirty = true;

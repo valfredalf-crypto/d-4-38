@@ -1702,12 +1702,13 @@
   // ETF: molto conveniente = CONVENIENTE, conveniente = MEDIAMENTE CONVENIENTE, caro = SCONVENIENTE;
   // premio netto negativo (regola "evitare" del documento) = SCONVENIENTE in ogni caso.
   const PF_LV = ['SCONVENIENTE', 'MEDIAMENTE CONVENIENTE', 'CONVENIENTE'];
+  const PF_EM = ['❌', '🟡', '✅'];
   function pfConv(r) {
     let cs = null;
     try { cs = convScore(r); } catch (e) { cs = null; }
     if (!cs || cs.sc === null || !cs.giud) return null;
     const g = cs.giud, lv = cs.evita || g === 'caro' ? 0 : g === 'molto conveniente' || (!cs.etf && g === 'conveniente') ? 2 : 1;
-    return { lv, t: PF_LV[lv] + ' (' + convNum(cs.sc) + '/' + cs.full + ' ' + g + (cs.evita ? ', premio netto negativo' : '') + ')' };
+    return { lv, p: convNum(cs.sc) + '/' + cs.full + (cs.evita ? ', rende meno di un titolo di Stato' : ''), t: PF_LV[lv] + ' (' + convNum(cs.sc) + '/' + cs.full + ' ' + g + (cs.evita ? ', premio netto negativo' : '') + ')' };
   }
   function pfAlerts(kind, rows, list) {
     const held = pfHeld();
@@ -1731,13 +1732,13 @@
       const e = { n1: a1 === undefined ? null : a1, n5: a5 === undefined ? null : a5, rk };
       const cv = pfConv(r);
       e.cv = cv ? cv.lv : null;
-      if (cv && prev && prev.cv !== undefined && prev.cv !== null && prev.cv !== cv.lv) chg.push(nm(r) + ': prezzo da ' + PF_LV[prev.cv].toLowerCase() + ' a ' + PF_LV[cv.lv].toLowerCase());
+      if (cv && prev && prev.cv !== undefined && prev.cv !== null && prev.cv !== cv.lv) chg.push(PF_EM[cv.lv] + ' ' + nm(r) + ': da ' + PF_LV[prev.cv].toLowerCase() + ' a ' + PF_LV[cv.lv].toLowerCase());
       let crit = '';
       if (etf) {
         const c5 = m2Crit(r, 3); // solo lungo termine (da 1 anno in poi)
         e.ok5 = c5.ok;
         const why = (c) => c.L.filter((z) => z[3] === 'no').map((z) => z[0] + ' ' + pfNum(z[1]) + ' (soglia ' + z[2] + ')').join(', ');
-        if (prev && prev.ok5 !== undefined && prev.ok5 !== c5.ok) chg.push(nm(r) + (c5.ok ? ': rientra nei criteri di lungo termine' : ': esce dai criteri di lungo termine (' + why(c5) + ')'));
+        if (prev && prev.ok5 !== undefined && prev.ok5 !== c5.ok) chg.push((c5.ok ? '⬆️ ' : '⬇️ ') + nm(r) + (c5.ok ? ': rientra nei criteri di lungo termine' : ': esce dai criteri di lungo termine (' + why(c5) + ')'));
         const miss = c5.L.filter((z) => z[3] === 'no').map((z) => z[0]);
         crit = ' · criteri lungo termine ' + c5.pass + '/4' + (miss.length ? ' (manca: ' + miss.join(', ') + ')' : '');
       } else {
@@ -1747,31 +1748,35 @@
       }
       // riferimento tenuto finché il cambiamento non viene segnalato: anche le variazioni lente arrivano, una volta sola
       const rep1 = !!(prev && prev.n1 !== null && e.n1 !== null && Math.abs(e.n1 - prev.n1) >= 2), rep5 = !!(prev && prev.n5 !== null && e.n5 !== null && Math.abs(e.n5 - prev.n5) >= 5);
-      if (rep1) chg.push(nm(r) + ': netto atteso 1A da ' + pfPct(prev.n1) + ' a ' + pfPct(e.n1));
-      if (rep5) chg.push(nm(r) + ': netto atteso 5A da ' + pfPct(prev.n5) + ' a ' + pfPct(e.n5));
-      cur.push([(e.cv === null ? -1 : e.cv) * 1e6 + (e.n1 === null ? -1e5 : e.n1), nm(r) + ': ' + (cv ? cv.t : 'convenienza n.d. (dati insufficienti)') + ' · 1A ' + pfPct(e.n1) + ', 5A ' + pfPct(e.n5) + crit + ' · posto ' + (rk ? rk + ' su ' + lst.length : 'fuori lista')]);
+      if (rep1) chg.push('📈 ' + nm(r) + ': netto atteso a 1 anno da ' + pfPct(prev.n1) + ' a ' + pfPct(e.n1));
+      if (rep5) chg.push('📈 ' + nm(r) + ': netto atteso a 5 anni da ' + pfPct(prev.n5) + ' a ' + pfPct(e.n5));
+      // riga dello strumento: simbolo, nome, convenienza (punteggio del documento), netti attesi
+      cur.push([(e.cv === null ? -1 : e.cv) * 1e6 + (e.n1 === null ? -1e5 : e.n1),
+        (cv ? PF_EM[cv.lv] : '⚪') + ' ' + nm(r) + '\n     ' + (cv ? PF_LV[cv.lv].toLowerCase() + ' ' + cv.p : 'convenienza n.d.') + ' · netto atteso 1 anno ' + pfPct(e.n1) + ', 5 anni ' + pfPct(e.n5)]);
       nst[id] = Object.assign({}, e, { n1: !prev || prev.n1 === null || e.n1 === null || rep1 ? e.n1 : prev.n1, n5: !prev || prev.n5 === null || e.n5 === null || rep5 ? e.n5 : prev.n5 });
     }
     try { localStorage.setItem('trsort.pfstate.' + kind, JSON.stringify(nst)); } catch (e) { /* spazio pieno */ }
-    cur.sort((a, b) => a[0] - b[0]);
-    const top = lst.slice(0, 3).map((r) => nm(r) + ' ' + (etf ? pfPct(v1(r)) : 'punteggio ' + pfNum(sc(r))));
-    const lines = [];
-    if (chg.length) lines.push('Cambiamenti dall\x27ultimo avviso:', ...chg.slice(0, 8).map((x) => '• ' + x));
-    lines.push((etf ? 'ETF' : 'Azioni') + ' in portafoglio (netto atteso dopo tasse, lista ' + (etf ? 'ETF selezione 2, criteri lungo termine' : 'Azioni selezione 2') + '):');
-    lines.push(...cur.slice(0, 8).map((x) => '• ' + x[1]));
-    if (cur.length > 8) lines.push('• altri ' + (cur.length - 8) + ' nell\'app');
-    // i 5 piu convenienti della scheda selezionata (giudizio + margine pesato del documento utente, "evitare" esclusi)
+    cur.sort((a, b) => a[0] - b[0]); // prima gli sconvenienti
+    const T = etf ? 'ETF' : 'azioni';
+    // i 5 piu convenienti della scheda selezionata (giudizio + margine pesato del documento utente; "caro" ed "evitare" esclusi)
     const best = [];
     for (const r of lst) { let cs = null; try { cs = convScore(r); } catch (x) { cs = null; } if (cs && cs.sc !== null && !cs.evita && cs.giud !== 'caro') best.push([cs.key, r, cs]); }
     best.sort((a, b) => b[0] - a[0]);
+    const lines = [];
+    if (chg.length > 1) lines.push(...chg.slice(0, 5), ''); // una sola novita: e gia nel titolo
+    lines.push('I TUOI ' + T.toUpperCase(), ...cur.slice(0, 8).map((x) => x[1]));
+    if (cur.length > 8) lines.push('…e altri ' + (cur.length - 8) + ' nell\'app');
     if (best.length) {
-      const at = chg.length ? Math.min(lines.length, 1 + Math.min(chg.length, 8)) : 0; // subito dopo i cambiamenti: non viene tagliato
-      lines.splice(at, 0, 'Più convenienti ora (' + (etf ? 'ETF selezionati' : 'azioni selezionate') + ', tuo documento):', ...best.slice(0, 5).map(([, r, cs], i) => (i + 1) + '. ' + nm(r) + ': ' + convNum(cs.sc) + '/' + cs.full + ' ' + cs.giud + (cs.wpct === null ? '' : ', margine ' + convNum(cs.wpct) + '%') + ' · 1A ' + pfPct(v1(r)) + (held.has(String(r.isin)) ? ' (in portafoglio)' : '')));
-    } else if (top.length) lines.push('Riferimento, primi 3 della lista: ' + top.join('; '));
-    lines.push('Convenienza del prezzo dal tuo documento «Parametri a differenza»; netti attesi stimati dal modello. Dati, non raccomandazioni.');
+      lines.push('', '🏆 ' + T.toUpperCase() + ' PIÙ CONVENIENTI ORA');
+      lines.push(...best.slice(0, 5).map(([, r, cs], i) => (i + 1) + '. ' + nm(r) + ' · ' + convNum(cs.sc) + '/' + cs.full + ' · netto 1 anno ' + pfPct(v1(r)) + (held.has(String(r.isin)) ? ' (ce l\'hai)' : '')));
+    }
+    lines.push('', 'Convenienza dal tuo documento, netti stimati dal modello. Dati, non consigli.');
     const nlv = [0, 1, 2].map((k) => Object.values(nst).filter((x) => x.cv === k).length);
-    const cnt = [[2, 'convenienti'], [1, 'mediamente convenienti'], [0, 'sconvenienti']].filter(([k]) => nlv[k]).map(([k, t]) => nlv[k] + ' ' + t).join(', ');
-    pfPush((chg.length ? '🔔 ' : '📋 ') + 'Portafoglio ' + (etf ? 'ETF' : 'azioni') + ': ' + (cnt || mine.length + ' controllati') + (chg.length ? ' · ' + chg.length + ' cambiamenti' : ''), lines.join('\n'), 'tr-portafoglio-' + kind);
+    const cnt = [2, 1, 0].filter((k) => nlv[k]).map((k) => nlv[k] + ' ' + PF_EM[k]).join('  ');
+    const title = chg.length === 1 ? '🔔 ' + chg[0].replace(/^\S+ /, '').slice(0, 90)
+      : chg.length ? '🔔 ' + T + ' in portafoglio: ' + chg.length + ' novità'
+      : '📋 ' + T + ' in portafoglio: ' + (cnt || mine.length);
+    pfPush(title, lines.join('\n'), 'tr-portafoglio-' + kind);
   }
   window.__trsortPf = () => ({ held: pfHeld() ? pfHeld().size : 0, types: (() => { try { return Object.keys(JSON.parse(localStorage.getItem('trsort.pf') || '{}').byType || {}); } catch (e) { return []; } })(), subs: [...pfSubs.values()], sent: { etf: localStorage.getItem('trsort.pfsent.etf'), azioni: localStorage.getItem('trsort.pfsent.azioni') }, last: localStorage.getItem('trsort.pfpush') });
   window.__trsortM2Cal = () => ({ lambda: { etf: m2Lam('etf'), azioni: m2Lam('azioni') }, cal: m2Cal });

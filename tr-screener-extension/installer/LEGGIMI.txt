@@ -1,0 +1,40 @@
+TRADE REPUBLIC SCREENER - REINSTALLAZIONE (v5.1, aggiornata 8/12/2026)
+=====================================================================
+
+COME SI USA
+1. Doppio clic su "Installa TR Screener.exe" (oppure su "Installa TR Screener.bat" in questa cartella)
+2. Segui il messaggio a video
+3. Apri "Trade Republic" dal desktop e accedi
+Windows puo chiedere conferma (file non firmato): "Ulteriori informazioni" -> "Esegui comunque".
+
+COSA FA L'INSTALLAZIONE
+- Copia l'estensione "Trade Republic Screener Sort" in Documenti\TR-Sort-Extension
+- Crea/aggiorna il collegamento "Trade Republic" sul desktop
+- Attiva l'autorun "TR Screener - Autorun app": apre l'app al login di Windows e la riapre se resta
+  chiusa (controllo ogni 3 minuti), sulla stessa bacheca e scheda dove eri rimasto
+- Configura il collegamento di Chrome per le notifiche sul telefono (conferma amministratore)
+- Se l'estensione non e ancora caricata in Chrome, apre chrome://extensions e mostra i 3 clic da fare
+  (il percorso e gia negli appunti)
+
+COSA NON E NEL PACCHETTO (per sicurezza)
+- Le chiavi delle notifiche push e le iscrizioni del telefono restano solo sul PC
+  (cartella tr-montecarlo-live). Su un PC nuovo vanno ricreate e il telefono va registrato di nuovo.
+- Accesso a Trade Republic: numero, PIN e conferma sul telefono sono solo tuoi.
+- Le schede Screener sono nel tuo conto Trade Republic; le impostazioni nell'account Google di Chrome.
+
+FUNZIONI PRINCIPALI
+- Ordinamento e filtri su tutte le colonne, Perf. 1 settimana ... 5 anni
+- Andamento e trend (punteggi 1-10), Convenienza prezzo dal tuo documento, Netto atteso 6 mesi ... 5 anni
+  (anche in euro su 10.000), Punteggio 1-10
+- Schede "ETF selezione 2" e "Azioni selezione 2"
+- Netto atteso e punteggio sono stime di un modello, non previsioni certe ne consigli.
+
+IPHONE
+- App per la schermata Home (avvisi del portafoglio): https://valfredalf-crypto.github.io/d-4-38/portafoglio/
+  In Safari: Condividi -> "Aggiungi alla schermata Home". Poi apri l'icona, "Attiva le notifiche",
+  "Copia il codice" e registra il codice dal PC.
+- Colonne aggiunte dentro Safari (non dall'icona Home): app gratuita "Userscripts" + file
+  https://raw.githubusercontent.com/valfredalf-crypto/d-4-38/claude/trade-republic-monte-carlo-app-ysf7po/tr-screener-extension/ios/tr-screener.user.js
+
+AGGIORNARE
+Rilancia l'installazione e riapri Chrome (oppure chrome://extensions -> "Aggiorna").

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1
+// @version      5.1.202612080042
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -10,6 +10,7 @@
 // @updateURL    https://raw.githubusercontent.com/valfredalf-crypto/d-4-38/claude/trade-republic-monte-carlo-app-ysf7po/tr-screener-extension/ios/tr-screener.user.js
 // @downloadURL  https://raw.githubusercontent.com/valfredalf-crypto/d-4-38/claude/trade-republic-monte-carlo-app-ysf7po/tr-screener-extension/ios/tr-screener.user.js
 // ==/UserScript==
+
 (function () {
   'use strict';
   if (window.__trSortV51) return;
@@ -393,7 +394,7 @@
   // (F7 dava +11% annuo a un high yield con cedola 6,5%): per questi si usa il rendimento cedolare - TER
   const isBondEtf = (r) => /fixed/i.test(String(r.etfType || '')) || /obbligaz/i.test(String(r.sector || '')) || /\bbond|treasur|govt|gilt|\btips\b|aggregate|corporate|high yield|floating rate|t-bill|money market/i.test(String(r.name || '') + ' ' + String(r.underlyingIndex || ''));
   function etfGross(r) {
-    const t = SN(r, 'ter'), ter = t === null ? 0 : t * 100;
+    const t = SN(r, 'ter'), ter = t === null || t < 0 ? 0.35 : t * 100; // TER mancante: costo medio, non zero
     if (isBondEtf(r)) {
       let y = SN(r, 'yield');
       if (y === null) return null;
@@ -1175,8 +1176,9 @@
         if (x.pos !== null) mom += 1.5 * clamp((x.pos - 50) / 50, -1, 1);
         const up = m2Up(r);
         if (up !== null) {
-          // peso pieno fino a +/-50%, poi cala fino a zero a +/-80% (prima: a 79% valeva tutto e a 81% niente)
-          const peso = clamp((80 - Math.abs(up)) / 30, 0, 1);
+          // al rialzo peso pieno fino a +50%, poi cala fino a zero a +80% (prima: a 79% valeva tutto e a 81% niente);
+          // al ribasso la penalita resta intera: un obiettivo peggiore non deve mai migliorare il netto
+          const peso = up > 0 ? clamp((80 - up) / 30, 0, 1) : 1;
           tgt = peso * 0.3 * clamp(up, -30, 40);
           P.push(['Prezzo obiettivo ' + (up > 0 ? '+' : '') + r2(up) + '% (x0,3, solo 1° anno' + (peso < 1 ? ', peso ridotto: scarto molto alto' : '') + ')', tgt]);
         }
@@ -1315,8 +1317,9 @@
       const A = an === null ? 0 : clamp(an / ANNUO_MAX, 0, 1);
       // convenienza: la parte di peso senza dati vale la meta (prima chi non aveva dati veniva premiato);
       // premio netto negativo ("evitare") = zero, con un passaggio graduale di un punto attorno alla soglia
-      let C = !cs ? 0 : cs.wpct !== null ? cs.wpct / 100 * cs.cov + 0.5 * (1 - cs.cov) : cs.sc !== null ? cs.sc / cs.full : 0;
-      if (cs && cs.prem !== null) C *= clamp(cs.prem + 0.5, 0, 1);
+      let C = !cs ? 0.5 : cs.wpct !== null ? cs.wpct / 100 * cs.cov + 0.5 * (1 - cs.cov) : cs.sc !== null ? cs.sc / cs.full : 0;
+      const n1 = cs ? null : m2Val(r, 1), prem = cs ? cs.prem : typeof n1 === 'number' ? n1 - convMan.btp * 0.875 : null;
+      if (prem !== null) C *= clamp(prem + 0.5, 0, 1);
       return { score: Math.round((1 + 9 * (0.45 * A + 0.3 * C + 0.15 * R + 0.1 * base)) * 10) / 10, v, cs, an };
     });
   }
@@ -1833,7 +1836,14 @@
   try { m2Cal = JSON.parse(localStorage.getItem('trsort.m2cal') || '{}') || {}; } catch (e) { m2Cal = {}; }
   function m2Lam(k) { const c = m2Cal[k]; return c && c.periodi > 0 ? c.l : M2_LAM0[k]; }
   const m2All = (db) => new Promise((res) => { const t = db.transaction('snap'); const rq = t.objectStore('snap').getAll(); rq.onsuccess = () => res(rq.result || []); rq.onerror = () => res([]); });
-  const m2Put = (db, o) => new Promise((res, rej) => { const t = db.transaction('snap', 'readwrite'); t.objectStore('snap').put(o); t.oncomplete = res; t.onerror = () => rej(t.error); });
+  // nella stessa transazione si conservano gli esiti gia congelati da un'altra finestra (vince il primo)
+  const m2Put = (db, o) => new Promise((res, rej) => {
+    const t = db.transaction('snap', 'readwrite'), st = t.objectStore('snap'), g = st.get(o.k);
+    g.onsuccess = () => { const old = g.result; if (old && old.esiti && old.t === o.t) { o.esiti = o.esiti || {}; for (const h in old.esiti) o.esiti[h] = Object.assign({}, o.esiti[h], old.esiti[h]); } st.put(o); };
+    t.oncomplete = res; t.onerror = () => rej(t.error);
+  });
+  // prezzo in memoria abbastanza recente da valere come prezzo di adesso
+  const m2Fresco = (isin, t) => Date.now() - t <= ttlFor(isin, Date.now()) + 300e3;
   // coppie [previsto % annuo, reale % annuo dopo le imposte, riga] di una fotografia per l'orizzonte h
   function m2Coppie(sn, h, nome) {
     const es = sn.esiti && sn.esiti[h], col = sn.cols.indexOf(nome), cDiv = sn.cols.indexOf('div');
@@ -1852,7 +1862,7 @@
   // prezzo di verifica: [prezzo, ora, prezzo di partenza rettificato se c'e stato un salto]
   async function m2Esito(isin, px0, t0) {
     const p = perf[isin];
-    let px = p && !p.f && p.px > 0 && Date.now() - p.t < 4 * 864e5 ? p.px : null, ex = 'TIB';
+    let px = p && !p.f && p.px > 0 && m2Fresco(isin, p.t) ? p.px : null, ex = 'TIB';
     if (!px) {
       ensureWs();
       let tk = await q({ type: 'ticker', id: isin + '.TIB' }, 5000);
@@ -1864,8 +1874,8 @@
       if (v > 0) px = v;
     }
     if (!px) return null;
-    if (Math.abs(px / px0 - 1) <= 0.4) return [px, Date.now()];
-    // variazione molto grande: possibile frazionamento. Si usa lo storico TR, che e rettificato
+    if (Math.abs(px / px0 - 1) <= 0.15) return [px, Date.now()];
+    // variazione grande: possibile frazionamento. Si usa lo storico TR, che e rettificato
     ensureWs();
     let a = await q({ type: 'aggregateHistoryLight', range: '5y', id: isin + '.' + ex }, 10000);
     if (!a || !a.aggregates || !a.aggregates.length) {
@@ -1873,9 +1883,12 @@
       if (he && he.exchangeId) a = await q({ type: 'aggregateHistoryLight', range: '5y', id: isin + '.' + he.exchangeId }, 10000);
     }
     let best = null;
-    for (const x of (a && a.aggregates) || []) if (!best || Math.abs(x.time - t0) < Math.abs(best.time - t0)) best = x;
-    const b = best ? parseFloat(best.adjValue || best.close) : NaN;
-    return b > 0 && Math.abs(best.time - t0) < 14 * 864e5 ? [px, Date.now(), b] : null;
+    for (const x of (a && a.aggregates) || []) if (x.time <= t0 && (!best || x.time > best.time)) best = x; // settimana che contiene la fotografia
+    const c = best && t0 - best.time < 14 * 864e5 ? parseFloat(best.close) : NaN;
+    if (!(c > 0)) return Math.abs(px / px0 - 1) <= 0.4 ? [px, Date.now()] : null;
+    // frazionamento solo se il prezzo di allora sta fuori dall'intervallo (rettificato) di quella settimana
+    const split = px0 > (parseFloat(best.high) || c) * 1.15 || px0 < (parseFloat(best.low) || c) * 0.85;
+    return split ? [px, Date.now(), parseFloat(best.adjValue || best.close)] : [px, Date.now()];
   }
   async function m2Calibrate() {
     const day = dayKey();
@@ -1893,9 +1906,10 @@
           sn.esiti = sn.esiti || {};
           const es = sn.esiti[h] = sn.esiti[h] || {};
           for (const row of sn.rows) {
-            if (chiesti >= 800 || es[row[0]] || row[col] === null) continue;
+            if (es[row[0]] || row[col] === null) continue;
             const p = perf[row[0]];
-            if (!p || p.f) chiesti++; // strumenti usciti dalle liste: si chiedono lo stesso (niente solo sopravvissuti)
+            // il tetto vale solo per chi richiede la rete; gli usciti dalle liste si chiedono lo stesso (niente solo sopravvissuti)
+            if (!(p && !p.f && p.px > 0 && m2Fresco(row[0], p.t))) { if (chiesti >= 800) continue; chiesti++; }
             const e = await m2Esito(row[0], row[1], sn.t);
             if (e) { es[row[0]] = e; cambiato = true; }
           }
@@ -1906,22 +1920,26 @@
       const acc = {};
       for (const sn of all) {
         for (const [h, nome, days] of M2_VER.slice(0, 2)) {
-          const c = m2Coppie(sn, h, nome);
+          const cb = sn.cols.indexOf('bond');
+          if (sn.kind === 'etf' && cb < 0) continue; // senza il tipo non si possono togliere gli obbligazionari
+          const c = m2Coppie(sn, h, nome).filter((z) => cb < 0 || !z[2][cb]); // gli obbligazionari non usano lambda
           if (c.length < 30) continue;
           const mp = c.reduce((a, z) => a + z[0], 0) / c.length, mr = c.reduce((a, z) => a + z[1], 0) / c.length;
-          const a = acc[sn.kind] = acc[sn.kind] || { n: 0, sxx: 0, sxy: 0, sl: 0, periodi: new Set() };
+          const a = acc[sn.kind] = acc[sn.kind] || { n: 0, sxx: 0, sxy: 0, sl: 0, tt: [] };
           for (const [x, y] of c) { a.sxx += (x - mp) * (x - mp); a.sxy += (x - mp) * (y - mr); }
           a.n += c.length; a.sl += (sn.lam || M2_LAM0[sn.kind]) * c.length; // lambda con cui fu fatta la previsione
-          a.periodi.add(h + ':' + Math.floor(sn.t / (days * 864e5)));
+          a.tt.push(sn.t);
         }
       }
       const out = {};
       for (const k of Object.keys(M2_LAM0)) {
         const a = acc[k];
         if (!a || !(a.sxx / a.n > 1e-6)) continue;
-        const slope = a.sxy / a.sxx, l0 = M2_LAM0[k], peso = 100 * a.periodi.size;
+        let periodi = 0, ult = -Infinity; // periodi davvero non sovrapposti (almeno 6 mesi fra una fotografia e l'altra)
+        for (const t of a.tt.sort((p, q2) => p - q2)) if (t - ult >= 182 * 864e5) { periodi++; ult = t; }
+        const slope = a.sxy / a.sxx, l0 = M2_LAM0[k], peso = 100 * periodi;
         const obs = clamp(slope * a.sl / a.n, 0.1, 1.2);
-        out[k] = { l: Math.round(clamp((300 * l0 + peso * obs) / (300 + peso), 0.1, 1.2) * 100) / 100, n: a.n, periodi: a.periodi.size, slope: Math.round(slope * 100) / 100, t: Date.now() };
+        out[k] = { l: Math.round(clamp((300 * l0 + peso * obs) / (300 + peso), 0.1, 1.2) * 100) / 100, n: a.n, periodi, slope: Math.round(slope * 100) / 100, t: Date.now() };
       }
       if (Object.keys(out).length) { m2Cal = Object.assign({}, m2Cal, out); m2Bump++; try { localStorage.setItem('trsort.m2cal', JSON.stringify(m2Cal)); } catch (e) { /* spazio pieno */ } perfDirty = true; }
       try { localStorage.setItem('trsort.m2cal.d', day); } catch (e) { /* spazio pieno */ }
@@ -2017,6 +2035,7 @@
     const g = cs.giud, lv = cs.evita || g === 'caro' ? 0 : g === 'molto conveniente' || (!cs.etf && g === 'conveniente') ? 2 : 1;
     return { lv, p: convNum(cs.sc) + '/' + cs.full + (cs.evita ? ', rende meno di un titolo di Stato' : ''), t: PF_LV[lv] + ' (' + convNum(cs.sc) + '/' + cs.full + ' ' + g + (cs.evita ? ', premio netto negativo' : '') + ')' };
   }
+  const PF_VER = 2; // versione del modello dei netti
   function pfAlerts(kind, rows, list) {
     const held = pfHeld();
     if (!held || !rows || !rows.length) return;
@@ -2035,8 +2054,10 @@
     try { st = JSON.parse(localStorage.getItem('trsort.pfstate.' + kind) || '{}') || {}; } catch (e) { st = {}; }
     const chg = [], cur = [], nst = {};
     for (const r of mine) {
-      const id = String(r.isin), a1 = v1(r), a5 = v5(r), prev = st[id], rk = pos.get(id) || null;
-      const e = { n1: a1 === undefined ? null : a1, n5: a5 === undefined ? null : a5, rk };
+      const id = String(r.isin), a1 = v1(r), a5 = v5(r), rk = pos.get(id) || null;
+      let prev = st[id];
+      if (prev && prev.v !== PF_VER) prev = Object.assign({}, prev, { n1: null, n5: null, cv: null }); // modello cambiato
+      const e = { v: PF_VER, n1: a1 === undefined ? null : a1, n5: a5 === undefined ? null : a5, rk };
       const cv = pfConv(r);
       e.cv = cv ? cv.lv : null;
       if (cv && prev && prev.cv !== undefined && prev.cv !== null && prev.cv !== cv.lv) chg.push(PF_EM[cv.lv] + ' ' + nm(r) + ': da ' + PF_LV[prev.cv].toLowerCase() + ' a ' + PF_LV[cv.lv].toLowerCase());
@@ -2097,11 +2118,12 @@
   window.__trsortPf = () => ({ held: pfHeld() ? pfHeld().size : 0, types: (() => { try { return Object.keys(JSON.parse(localStorage.getItem('trsort.pf') || '{}').byType || {}); } catch (e) { return []; } })(), subs: [...pfSubs.values()], sent: { etf: localStorage.getItem('trsort.pfsent.etf'), azioni: localStorage.getItem('trsort.pfsent.azioni') }, last: localStorage.getItem('trsort.pfpush') });
   window.__trsortM2Cal = () => ({ lambda: { etf: m2Lam('etf'), azioni: m2Lam('azioni') }, cal: m2Cal });
   // fotografia settimanale: previsioni E fattori di ogni strumento, per misurare nel tempo cosa anticipa davvero
-  const M2_COLS = ['isin', 'px', 'n6m', 'n1y', 'n3y', 'n5y', 'sig', 'div', 'score', 'rise', 'conv', 'cp', 'base', 'up', 'eps', 'm', 'm3', 'y', 'pos', 'dev', 'ter', 'sp', 'elig'];
+  const M2_COLS = ['isin', 'px', 'n6m', 'n1y', 'n3y', 'n5y', 'sig', 'div', 'score', 'rise', 'conv', 'cp', 'base', 'up', 'eps', 'm', 'm3', 'y', 'pos', 'dev', 'ter', 'sp', 'elig', 'bond'];
   function m2Log(kind, rows) {
     const wk = weekKey(), lk = 'trsort.m2log.' + kind;
     if (m2LogBusy || localStorage.getItem(lk) === wk || !rows || rows.length < 20) return;
-    if (rows.filter((r) => perf[String(r.isin || r.id || '')]).length < 0.9 * rows.length) return; // si salva a dati TR arrivati
+    // si salva a dati TR appena arrivati: niente prezzi rimasti in memoria da giorni
+    if (rows.filter((r) => { const i = String(r.isin || r.id || ''), p = perf[i]; return p && m2Fresco(i, Math.max(p.t, p.tried || 0)); }).length < 0.9 * rows.length) return;
     m2LogBusy = true;
     setTimeout(async () => {
       try {
@@ -2111,13 +2133,13 @@
         for (const r of rows) {
           if (++i % 50 === 0) await sleep(20); // la pagina resta fluida
           const isin = String(r.isin || r.id || ''), p = perf[isin];
-          if (!p || p.f || !(p.px > 0)) continue; // stesso prezzo (ticker TR) usato poi per la verifica
+          if (!p || p.f || !(p.px > 0) || !m2Fresco(isin, p.t)) continue; // stesso prezzo (ticker TR) usato poi per la verifica
           const n = SEL_Y.map((h) => num(m2Val(r, h)));
           if (n.every((v) => v === null)) continue;
           const x = m2In(r), m1 = m2Net(r, 1), base = baseM2(r), pt = base === null ? null : punteggio(r, PUNT_H, base);
           out.push([isin, p.px, ...n, num(x.sig), m1 ? num(m1.div) : null, pt ? pt.score : null, rise(r), pt && pt.cs ? pt.cs.wpct : null,
             num(convPrezzo(r)), num(base), x.etf ? null : num(m2Up(r)), x.etf ? null : num(epsMean(r)), num(p.m), num(p.m3), num(p.y),
-            num(x.pos), num(x.dev), num(x.ter), num(p.sp), x.etf ? (m2EtfOk(r, PUNT_H) ? 1 : 0) : 1]);
+            num(x.pos), num(x.dev), num(x.ter), num(p.sp), x.etf ? (m2EtfOk(r, PUNT_H) ? 1 : 0) : 1, x.bond ? 1 : 0]);
         }
         if (out.length >= 20) {
           const db = await m2Db();

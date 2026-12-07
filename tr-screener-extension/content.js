@@ -294,6 +294,21 @@
   }
   function etfHv(r, k) { const h = etfH[String(r.isin || r.id)]; return h && !h.f && typeof h[k] === 'number' ? h[k] : null; }
 
+  const critPass = (c, v, t) => (c.g === 'in' ? v >= t[0] && v <= t[1] : c.g === '>' ? v > t : c.g === '>=' ? v >= t : c.g === '<=' ? v >= 0 && v <= t : v >= 0 && v < t);
+  // Punteggio documento: % dei criteri del documento (categorici e a punteggio) rispettati all'orizzonte,
+  // contando solo quelli con il dato disponibile (almeno 3); colonne a 3 e 5 anni
+  function docScore(r, hi) {
+    if (!r) return undefined;
+    const etf = r.ter !== undefined || r.etfType !== undefined || r.distribution !== undefined;
+    let p = 0, t = 0;
+    for (const c of etf ? SEL_EC : SEL_SC) {
+      const v = c.f(r, hi);
+      if (v === null || v === undefined || !isFinite(v)) continue;
+      t++;
+      if (critPass(c, v, c.t[hi])) p++;
+    }
+    return t >= 3 ? Math.round(p / t * 100) : null;
+  }
   function selEval(crit, hard, r, hi) {
     let ok = true, p = 0, tot = 0;
     const fails = [];
@@ -301,7 +316,7 @@
       const v = c.f(r, hi);
       if (v === null || v === undefined || !isFinite(v)) continue;
       const t = c.t[hi];
-      const pass = c.g === 'in' ? v >= t[0] && v <= t[1] : c.g === '>' ? v > t : c.g === '>=' ? v >= t : c.g === '<=' ? v >= 0 && v <= t : v >= 0 && v < t;
+      const pass = critPass(c, v, t);
       if (hard[hi].includes(c.k)) { if (!pass) { ok = false; fails.push(c.k); } } else { tot++; if (pass) p++; }
     }
     const soft = tot ? p / tot : 1;
@@ -599,6 +614,8 @@
     { id: 'exp1y', calc: (r) => expected(r, 1), label: 'Netto atteso 1 anno (%)' },
     { id: 'exp3y', calc: (r) => expected(r, 3), label: 'Netto atteso 3 anni (%)' },
     { id: 'exp5y', calc: (r) => expected(r, 5), label: 'Netto atteso 5 anni (%)' },
+    { id: 'expScore3y', calc: (r) => docScore(r, 2), label: 'Punteggio documento 3 anni (%)', sel: true, fmt: 'score' },
+    { id: 'expScore5y', calc: (r) => docScore(r, 3), label: 'Punteggio documento 5 anni (%)', sel: true, fmt: 'score' },
     { id: 'perf1w', key: 'w', label: 'Perf. 1 settimana (%)' },
     { id: 'perf1m', key: 'm', label: 'Perf. 1 mese (%)' },
     { id: 'perf3m', key: 'm3', label: 'Perf. 3 mesi (%)' },
@@ -907,41 +924,56 @@
     return true;
   }
 
-  function fixColumns(cols) {
-    if (!Array.isArray(cols) || !cols.length || PERF_COLS.every((p) => cols.some((c) => c.id === p.id))) return cols;
+  const colsFor = (sel) => (sel ? PERF_COLS : PERF_COLS.filter((p) => !p.sel));
+  function fixColumns(cols, sel) {
+    const L = colsFor(sel);
+    if (Array.isArray(cols) && !sel && cols.some((c) => PERF_BY_ID[c.id] && PERF_BY_ID[c.id].sel)) cols = cols.filter((c) => !(PERF_BY_ID[c.id] && PERF_BY_ID[c.id].sel));
+    if (!Array.isArray(cols) || !cols.length || L.every((p) => cols.some((c) => c.id === p.id))) return cols;
     const base = cols.find((c) => c.id === 'change') || cols.find((c) => c.id === 'technical.deltaClosingPricePct1d') || cols.find((c) => c.id === 'ter') || cols[cols.length - 1];
-    const add = PERF_COLS.filter((p) => !cols.some((c) => c.id === p.id))
+    const add = L.filter((p) => !cols.some((c) => c.id === p.id))
       .map((p) => Object.assign({}, base, { id: p.id, accessorKey: p.id, accessorFn: undefined, header: p.label, cell: () => '', size: 80, enableSorting: false }));
     const n = cols.slice();
     n.splice(n.indexOf(base) + 1, 0, ...add);
     return n;
   }
 
-  function fixVisibility(vis) {
-    if (!vis || typeof vis !== 'object' || PERF_COLS.every((p) => vis[p.id] === true)) return vis;
+  function fixVisibility(vis, sel) {
+    const L = colsFor(sel);
+    if (!vis || typeof vis !== 'object' || L.every((p) => vis[p.id] === true)) return vis;
     const nv = Object.assign({}, vis);
-    PERF_COLS.forEach((p) => { nv[p.id] = true; });
+    L.forEach((p) => { nv[p.id] = true; });
     return nv;
   }
 
-  function fixOrder(ord) {
-    if (!Array.isArray(ord) || !ord.length || PERF_COLS.every((p) => ord.includes(p.id))) return ord;
+  function fixOrder(ord, sel) {
+    const L = colsFor(sel);
+    if (!Array.isArray(ord) || !ord.length || (L.every((p) => ord.includes(p.id)) && (sel || !ord.some((x) => PERF_BY_ID[x] && PERF_BY_ID[x].sel)))) return ord;
     const o = ord.filter((x) => !PERF_IDS.has(x));
     let at = o.indexOf('change');
     if (at < 0) at = o.indexOf('technical.deltaClosingPricePct1d');
     if (at < 0) at = o.indexOf('price');
-    o.splice(at < 0 ? o.length : at + 1, 0, ...PERF_COLS.map((p) => p.id));
+    o.splice(at < 0 ? o.length : at + 1, 0, ...L.map((p) => p.id));
     return o;
   }
 
   const patched = new WeakSet();
+  const selAst = new WeakMap();
+  function refreshProp(inst, key) {
+    try { const c = inst.props[key]; inst.props[key] = Array.isArray(c) ? c.slice() : (c && typeof c === 'object' ? Object.assign({}, c) : c); } catch (e) { /* smontato */ }
+  }
   function ensureColumns(ast) {
-    if (!patched.has(ast) && patchProp(ast, 'columns', fixColumns)) patched.add(ast);
+    const sel = isSelEtf(ast) || isSelStockAst(ast);
+    const was = selAst.get(ast);
+    selAst.set(ast, sel);
+    if (!patched.has(ast)) { if (patchProp(ast, 'columns', (c) => fixColumns(c, selAst.get(ast)))) patched.add(ast); }
+    else if (was !== undefined && was !== sel) refreshProp(ast, 'columns');
     const dt = findDT(ast);
-    if (!dt || patched.has(dt)) return;
-    patchProp(dt, 'columnVisibility', fixVisibility);
-    patchProp(dt, 'columnOrder', fixOrder);
-    patched.add(dt);
+    if (!dt) return;
+    if (!patched.has(dt)) {
+      patchProp(dt, 'columnVisibility', (v) => fixVisibility(v, selAst.get(ast)));
+      patchProp(dt, 'columnOrder', (o) => fixOrder(o, selAst.get(ast)));
+      patched.add(dt);
+    } else if (was !== undefined && was !== sel) { refreshProp(dt, 'columnVisibility'); refreshProp(dt, 'columnOrder'); }
   }
 
   function paintPerf() {
@@ -953,12 +985,13 @@
       const rid = r.getAttribute('data-row-id');
       const e = perf[rid];
       const v = pc.calc ? pc.calc(rowByIsin.get(rid)) : (e ? e[pc.key] : null);
-      const txt = v === null || v === undefined ? (e && !e.f && v !== undefined ? '-' : '…') : (v > 0 ? '+' : '') + v.toFixed(2).replace('.', ',') + '%';
+      const sc = pc.fmt === 'score';
+      const txt = v === null || v === undefined ? (sc ? (v === null ? '-' : '…') : (e && !e.f && v !== undefined ? '-' : '…')) : sc ? v + '%' : (v > 0 ? '+' : '') + v.toFixed(2).replace('.', ',') + '%';
       let s = c.querySelector('.trsort-pv');
       if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
       if (s.textContent !== txt) {
         s.textContent = txt;
-        s.style.color = v === null || v === undefined ? '' : (v >= 0 ? '#2ecc71' : '#ff5a5f');
+        s.style.color = v === null || v === undefined ? '' : sc ? (v >= 75 ? '#2ecc71' : v >= 50 ? '#f5a623' : '#ff5a5f') : (v >= 0 ? '#2ecc71' : '#ff5a5f');
       }
     });
   }

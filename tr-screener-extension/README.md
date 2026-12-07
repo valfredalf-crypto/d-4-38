@@ -28,6 +28,9 @@ Schede «Azioni selezionate» e «ETF selezionati» (v5.0-5.1)
     SMA 200, RSI 14 e ADR 20 (storico giornaliero 1 anno) a punteggio
 - universo azioni: capitalizzazione >= 1 Mld EUR e scambi medi su Trade Republic >= 10.000 EUR/giorno (~1.380 titoli);
   scaricato da TR in 2 richieste (~3 s); il cambio di orizzonte e immediato
+- colonne "Punteggio documento 3 anni (%)" e "5 anni (%)" (solo nelle schede Azioni/ETF selezionati):
+  % dei criteri del documento rispettati a 3 e 5 anni (categorici e a punteggio, solo quelli con il dato);
+  verde >= 75%, arancione >= 50%, rosso sotto; clic sull'intestazione per ordinare
 - elenco ordinato per netto atteso dell'orizzonte scelto (clic su un'intestazione TR = ordinamento per quella colonna)
 - modifiche al documento, verificate sul mercato TR del 7/12/2026: posizione nel range 52S a 3A e 5A >= 40% (invece di 20% e 10%).
   Con le soglie originali il gruppo 5 anni aveva il netto atteso a 5 anni uguale al mercato.

@@ -997,7 +997,7 @@
   const M2_CRIT = [{ pe: 26, ter: 0.6, dev: 0, pos: 50 }, { pe: 20, ter: 0.3, dev: -10, pos: 25 }];
   const M2_STYLE = /income|yield|dividend|value|quality|momentum|min(imum)? ?vol|equal ?weight|factor|aristocrat/i; // ETF di stile: P/E diverso dal mercato per costruzione
   const M2_MIN = 3; // criteri della tabella da rispettare (su 4)
-  const m2CritTxt = (hi) => { const c = M2_CRIT[hi < 2 ? 0 : 1]; return 'almeno ' + M2_MIN + ' su 4 fra P/E < ' + c.pe + ', TER < ' + String(c.ter).replace('.', ',') + '%, prezzo vs SMA 200 > ' + c.dev + '%, range 52S > ' + c.pos + '%'; };
+  const m2CritTxt = (hi) => { const c = M2_CRIT[hi < 1 ? 0 : 1]; return 'almeno ' + M2_MIN + ' su 4 fra P/E < ' + c.pe + ', TER < ' + String(c.ter).replace('.', ',') + '%, prezzo vs SMA 200 > ' + c.dev + '%, range 52S > ' + c.pos + '%'; };
   // media crescita EPS (attuale, FY-1, FY-2, FY-3) in %, ogni anno limitato a -50 / +100 (valori estremi = dati anomali)
   function epsMean(r) {
     const v = ['fundamental.annualEpsGrowthLatest', 'fundamental.annualEpsGrowth1y', 'fundamental.annualEpsGrowth2y', 'fundamental.annualEpsGrowth3y'].map((k) => S100(r, k)).filter((x) => x !== null).map((x) => clamp(x, -50, 100));
@@ -1055,7 +1055,7 @@
   }
   // criteri tabella utente per gli ETF: { ok, L: [[nome, valore, soglia, esito]] }; dato non ancora caricato = attesa (passa)
   function m2Crit(r, hi) {
-    const x = m2In(r), c = M2_CRIT[hi < 2 ? 0 : 1], L = [];
+    const x = m2In(r), c = M2_CRIT[hi < 1 ? 0 : 1], L = []; // criteri lungo termine da 1 anno in poi (utente 7/12/2026); breve solo 6 mesi
     const chk = (n, v, s, f, na) => L.push([n, v, s, na ? 'n.a.' : v === null || v === undefined ? (f === 'w' ? 'in caricamento' : 'manca') : f(v) ? 'ok' : 'no']);
     chk('P/E indice', x.pe, '< ' + c.pe, (v) => v < c.pe, x.bond);
     chk('TER %', x.ter, '< ' + c.ter, (v) => v < c.ter);
@@ -1733,7 +1733,7 @@
     const v1 = (r) => m2Val(r, 1), v5 = (r) => m2Val(r, 5);
     const byDesc = (f) => (a, b) => { const x = f(a), y = f(b); return (y === null || y === undefined ? -1e9 : y) - (x === null || x === undefined ? -1e9 : x); };
     let lst, sc = null;
-    if (etf) lst = rows.filter((r) => m2EtfOk(r, 1)).sort(byDesc(v1));
+    if (etf) lst = rows.filter((r) => m2EtfOk(r, 3)).sort(byDesc(v1)); // lista ETF con i criteri di lungo termine
     else { sc = (r) => { const e = m2Sc.m.get(String(r.isin)); return e ? e.s : null; }; lst = (list || []).slice().sort(byDesc(sc)); }
     const pos = new Map(lst.map((r, i) => [String(r.isin), i + 1]));
     let st = {};
@@ -1747,12 +1747,12 @@
       if (cv && prev && prev.cv !== undefined && prev.cv !== null && prev.cv !== cv.lv) chg.push(nm(r) + ': prezzo da ' + PF_LV[prev.cv].toLowerCase() + ' a ' + PF_LV[cv.lv].toLowerCase());
       let crit = '';
       if (etf) {
-        const c1 = m2Crit(r, 1), c5 = m2Crit(r, 3);
-        e.ok1 = c1.ok; e.ok5 = c5.ok;
+        const c5 = m2Crit(r, 3); // solo lungo termine (da 1 anno in poi)
+        e.ok5 = c5.ok;
         const why = (c) => c.L.filter((z) => z[3] === 'no').map((z) => z[0] + ' ' + pfNum(z[1]) + ' (soglia ' + z[2] + ')').join(', ');
-        if (prev && prev.ok1 !== undefined && prev.ok1 !== c1.ok) chg.push(nm(r) + (c1.ok ? ': rientra nei criteri 6M-1A' : ': esce dai criteri 6M-1A (' + why(c1) + ')'));
-        if (prev && prev.ok5 !== undefined && prev.ok5 !== c5.ok) chg.push(nm(r) + (c5.ok ? ': rientra nei criteri 3-5A' : ': esce dai criteri 3-5A (' + why(c5) + ')'));
-        crit = ' · criteri breve ' + c1.pass + '/4, lungo ' + c5.pass + '/4';
+        if (prev && prev.ok5 !== undefined && prev.ok5 !== c5.ok) chg.push(nm(r) + (c5.ok ? ': rientra nei criteri di lungo termine' : ': esce dai criteri di lungo termine (' + why(c5) + ')'));
+        const miss = c5.L.filter((z) => z[3] === 'no').map((z) => z[0]);
+        crit = ' · criteri lungo termine ' + c5.pass + '/4' + (miss.length ? ' (manca: ' + miss.join(', ') + ')' : '');
       } else {
         const s = sc(r);
         e.sc = s;
@@ -1770,7 +1770,7 @@
     const top = lst.slice(0, 3).map((r) => nm(r) + ' ' + (etf ? pfPct(v1(r)) : 'punteggio ' + pfNum(sc(r))));
     const lines = [];
     if (chg.length) lines.push('Cambiamenti dall\x27ultimo avviso:', ...chg.slice(0, 8).map((x) => '• ' + x));
-    lines.push((etf ? 'ETF' : 'Azioni') + ' in portafoglio (netto atteso dopo tasse, lista ' + (etf ? 'ETF selezione 2, 1A' : 'Azioni selezione 2') + '):');
+    lines.push((etf ? 'ETF' : 'Azioni') + ' in portafoglio (netto atteso dopo tasse, lista ' + (etf ? 'ETF selezione 2, criteri lungo termine' : 'Azioni selezione 2') + '):');
     lines.push(...cur.slice(0, 8).map((x) => '• ' + x[1]));
     if (cur.length > 8) lines.push('• altri ' + (cur.length - 8) + ' nell\'app');
     // i 5 piu convenienti della scheda selezionata (giudizio + margine pesato del documento utente, "evitare" esclusi)

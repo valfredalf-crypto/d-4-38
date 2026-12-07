@@ -16,7 +16,8 @@ const keys = read('push-vapid.json');
 const pf = true;
 let pfSubs = [];
 try { pfSubs = pf ? read('push-portafoglio.json') : []; } catch { pfSubs = []; }
-const subs = pf && pfSubs.length ? pfSubs : read('push-iscritti.json');
+// PROVVISORIO (7/12/2026): anche a TR Segnali finché l'utente non conferma che TR Portafoglio mostra le notifiche
+const subs = [...pfSubs, ...read('push-iscritti.json')];
 const appUrl = pf && pfSubs.length ? `${SITE}/portafoglio/` : `${SITE}/segnali/`;
 const ttl = Number(ttlArg) || 4 * 3600;
 const topic = createHash('sha256').update(tag).digest('base64url').slice(0, 24);

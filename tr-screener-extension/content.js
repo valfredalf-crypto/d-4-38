@@ -678,7 +678,16 @@
   // ---------- Convenienza prezzo (documento utente "Parametri a differenza: convenienza del prezzo", 7/12/2026) ----------
   // Azioni 10 differenze, ETF 8 (formule del documento). Regola di lettura del documento: prezzo conveniente quando le
   // differenze da massimizzare (su) sono positive e quelle da minimizzare (giu) negative o vicine a zero. Indicatore =
-  // % delle differenze del documento che rispettano la regola (solo quelle con il dato TR disponibile, minimo 3).
+  // % PESATA delle differenze che rispettano la regola. Pesi: tabella utente "Parametri classificati per impatto sul
+  // guadagno netto" (7/12/2026), per orizzonte (6 mesi-1 anno / 3 anni / 5 anni, dal selettore orizzonte). Ogni peso di
+  // parametro si divide fra le differenze del documento che lo misurano (solo quelle con il dato):
+  //   azioni: Valutazione (P/E, PEG) 40/30/20 = scarto di valutazione + premio per il rischio + margine verso il prezzo
+  //   obiettivo; Crescita EPS 20/30/35 = crescita reale; Volatilita (ADR % 20G) 20/15/10 = scenario sfavorevole;
+  //   Qualita (FCF, debito/EBITDA) 10/15/20 = rendimento da cassa extra; Dividendo 10/10/15 = rendimento da dividendo %.
+  //   ETF: Valutazione 35/35/35 = scarto + premio per il rischio; Trend (SMA 200G, range 52S) 30/25/20 = distanze da
+  //   minimo, massimo e SMA 200G; Volatilita 25/20/15 = scenario sfavorevole; TER 10/20/30 = costo extra.
+  //   Senza parametro in tabella (peso 0, solo informativi): azioni distanze 52S e SMA 200G; premio netto (che resta la
+  //   regola "evitare"). Minimo 3 differenze pesate con il dato.
   // "Vicino a zero" (il documento non da un numero): scarto di valutazione fino a +10% del P/E normale, distanza dal minimo
   // 52S fino a 10%, costo extra fino a +0,05 punti di TER. Premio netto negativo = "evitare" (rende meno di un titolo di
   // Stato dopo le tasse): in fondo all'ordinamento. Dati a mano del documento: rendimento titoli di Stato 10 anni e
@@ -743,7 +752,17 @@
     }
     return { dMin: (P - L) / P * 100, dMax: (H - P) / P * 100 };
   }
-  // [{ n: nome, d: 'su'|'giu', f: formula con i valori, v: differenza, ok: true/false/null (dato mancante) }]
+  // pesi % per orizzonte [6 mesi-1 anno, 3 anni, 5 anni] (tabella utente "Parametri classificati per impatto sul guadagno netto")
+  const CONV_W = {
+    s: { val: [40, 30, 20], eps: [20, 30, 35], vol: [20, 15, 10], qual: [10, 15, 20], div: [10, 10, 15] },
+    e: { val: [35, 35, 35], trend: [30, 25, 20], vol: [25, 20, 15], ter: [10, 20, 30] }
+  };
+  const CONV_GN = { val: 'Valutazione', eps: 'Crescita EPS', vol: 'Volatilita', qual: 'Qualita', div: 'Dividendo', trend: 'Trend', ter: 'TER' };
+  const CONV_G = {
+    s: { 'Scarto di valutazione': 'val', 'Premio per il rischio': 'val', 'Margine verso il prezzo obiettivo': 'val', 'Crescita reale': 'eps', 'Scenario sfavorevole': 'vol', 'Rendimento da cassa extra': 'qual', 'Rendimento da dividendo': 'div' },
+    e: { 'Scarto di valutazione': 'val', 'Premio per il rischio': 'val', 'Distanza dal minimo 52 settimane': 'trend', 'Distanza dal massimo 52 settimane': 'trend', 'Distanza dalla SMA 200G': 'trend', 'Scenario sfavorevole': 'vol', 'Costo extra': 'ter' }
+  };
+  // [{ n: nome, d: 'su'|'giu', f: formula con i valori, v: differenza, ok: true/false/null (dato mancante), g/gw/w: parametro, peso parametro, peso }]
   function convParams(r) {
     if (!r) return null;
     const etf = isEtfRow(r), isin = String(r.isin || r.id || '');
@@ -790,32 +809,43 @@
       const pf = SN(r, 'fundamental.priceToFreeCashFlow');
       const v8 = pf !== null && pf !== 0 ? 100 / pf - btp : null;
       add('Rendimento da cassa extra', 'su', '100 / Price/FCF ' + fx(pf) + ' - titoli di Stato ' + fx(btp), v8, v8 !== null && v8 > 0);
+      // dividendo: parametro della tabella d'impatto (non c'e fra le differenze): regola di lettura, positivo = favorevole
+      const dv = r['fundamental.dividendYield'] === undefined ? null : (S100(r, 'fundamental.dividendYield') || 0);
+      add('Rendimento da dividendo', 'su', 'rendimento da dividendo %', dv, dv !== null && dv > 0);
     }
     // premio netto (su) e scenario sfavorevole (su): rendimento netto atteso a 1 anno del modello (selezione 2)
     const m = m2Net(r, 1), net = m && m.net !== null && m.net !== undefined ? m.net : null;
     const v9 = net === null ? null : net - btp * 0.875;
     add('Premio netto', 'su', 'netto atteso 1 anno ' + fx(net) + '% - titoli di Stato ' + fx(btp) + ' x 0,875', v9, v9 !== null && v9 > 0);
-    const sg = m && m.sig > 0 ? m.sig * 100 : null;
+    // volatilita annua dall'ADR % 20G (Parkinson: sigma giornaliera ~ 0,6 x escursione, x radice(252)); senza ADR quella del modello
+    let adr = etf ? (etfH[isin] && !etfH[isin].f ? etfH[isin].adr : null) : SN(r, 'technical.adrPct20d');
+    if (adr !== null && !etf && adr < 1) adr *= 100;
+    const sg = adr > 0 ? adr * 0.6 * Math.sqrt(252) : m && m.sig > 0 ? m.sig * 100 : null;
     const v10 = net === null || sg === null ? null : net - sg;
-    add('Scenario sfavorevole', 'su', 'netto atteso 1 anno ' + fx(net) + '% - volatilita ' + fx(sg) + '%', v10, v10 !== null && v10 > 0);
+    add('Scenario sfavorevole', 'su', 'netto atteso 1 anno ' + fx(net) + '% - volatilita ' + fx(sg) + '%' + (adr > 0 ? ' (ADR 20G ' + fx(adr) + '%)' : ' (modello)'), v10, v10 !== null && v10 > 0);
+    // pesi dalla tabella d'impatto per l'orizzonte scelto, divisi fra le differenze dello stesso parametro con il dato
+    const hc = selH <= 1 ? 0 : selH === 2 ? 1 : 2, W = CONV_W[etf ? 'e' : 's'], G = CONV_G[etf ? 'e' : 's'], cnt = {};
+    for (const x of L) { x.g = G[x.n] || null; if (x.g && x.ok !== null) cnt[x.g] = (cnt[x.g] || 0) + 1; }
+    for (const x of L) { x.gw = x.g ? W[x.g][hc] : 0; x.w = x.g && x.ok !== null ? x.gw / cnt[x.g] : 0; }
     return L;
   }
-  // { p: differenze favorevoli, max: differenze con dato, pct, evita: premio netto negativo }
+  // { p: pesi delle differenze favorevoli, max: pesi delle differenze con dato, n, pct, evita: premio netto negativo }
   function convScore(r) {
     const L = convParams(r);
     if (!L) return null;
-    let p = 0, n = 0;
-    for (const x of L) { if (x.ok === null) continue; n++; if (x.ok) p++; }
-    if (n < 3) return null;
+    let p = 0, max = 0, n = 0;
+    for (const x of L) { if (!(x.w > 0)) continue; n++; max += x.w; if (x.ok) p += x.w; }
+    if (n < 3 || !max) return null;
     const pn = L.find((x) => x.n === 'Premio netto');
-    return { p, max: n, n, pct: Math.round(p / n * 1000) / 10, evita: !!pn && pn.v !== null && pn.v < 0, etf: isEtfRow(r) };
+    return { p: r2(p), max: r2(max), n, pct: Math.round(p / max * 1000) / 10, evita: !!pn && pn.v !== null && pn.v < 0, etf: isEtfRow(r) };
   }
   // valore della colonna (ordinamento): % del documento; "evitare" (premio netto negativo) sotto tutti gli altri
   const convPct = (r) => { const c = convScore(r); return c ? (c.evita ? c.pct - 1000 : c.pct) : (r && perf[String(r.isin || r.id)] ? null : undefined); };
   window.__trsortConv = (r) => ({ s: convScore(r), params: convParams(r), man: convMan });
-  const convTitle = (L, cs) => L.map((x) => (x.d === 'su' ? '\u2191 ' : '\u2193 ') + x.n + ': ' + x.f + ' = ' + (x.v === null ? 'n.d.' : (x.v > 0 ? '+' : '') + String(x.v).replace('.', ',')) + (x.ok === null ? '' : x.ok ? '  \u2713' : '  \u2717')).join('\n') +
-    '\n\nFavorevoli ' + cs.p + ' su ' + cs.max + ' = ' + String(cs.pct).replace('.', ',') + '%' + (cs.evita ? '\nPremio netto negativo: rende meno di un titolo di Stato dopo le tasse, conviene evitarlo (documento).' : '') +
-    '\nTitoli di Stato 10 anni ' + String(convMan.btp).replace('.', ',') + '%, inflazione ' + String(convMan.infl).replace('.', ',') + '% (clic destro per cambiarli). Soglie di selezione, non garanzie di rendimento.';
+  const convTitle = (L, cs) => 'Orizzonte ' + ['6 mesi', '1 anno', '3 anni', '5 anni'][selH] + ': pesi della classifica d\'impatto sul guadagno netto\n\n' +
+    L.map((x) => (x.d === 'su' ? '\u2191 ' : '\u2193 ') + x.n + (x.g ? ' [' + CONV_GN[x.g] + ' ' + x.gw + '%' + (x.w > 0 && x.w !== x.gw ? ', peso ' + String(r2(x.w)).replace('.', ',') + '%' : '') + ']' : ' [non in classifica: peso 0]') + ': ' + x.f + ' = ' + (x.v === null ? 'n.d.' : (x.v > 0 ? '+' : '') + String(x.v).replace('.', ',')) + (x.ok === null ? '' : x.ok ? '  \u2713' : '  \u2717')).join('\n') +
+    '\n\nPunti ' + String(cs.p).replace('.', ',') + ' su ' + String(cs.max).replace('.', ',') + ' (pesi con il dato) = ' + String(cs.pct).replace('.', ',') + '%' + (cs.evita ? '\nPremio netto negativo: rende meno di un titolo di Stato dopo le tasse, conviene evitarlo (documento).' : '') +
+    '\nTitoli di Stato 10 anni ' + String(convMan.btp).replace('.', ',') + '%, inflazione ' + String(convMan.infl).replace('.', ',') + '% (clic destro per cambiarli). Pesi indicativi e soglie di selezione, non garanzie di rendimento.';
   // NETTO ATTESO (vademecum utente, 7/12/2026): azioni F5 = dividendo % + crescita EPS media (F3, max 15%) +
   // effetto rivalutazione F4 = ((P/E settore, o 16) / P/E)^(1/N) - 1 con N = anni dell'orizzonte (minimo 1);
   // ETF F7 lordo = 100 / P/E indice + 1,5 - TER %. Rendimento annuo composto per l'orizzonte, poi x 0,74 (imposta
@@ -1276,7 +1306,7 @@
     { id: 'expScore1y', calc: (r) => docScore(r, 1), hi: 1, label: 'Punteggio vademecum 1 anno (%)', sel: 1, fmt: 'score' },
     { id: 'expScore3y', calc: (r) => docScore(r, 2), hi: 2, label: 'Punteggio vademecum 3 anni (%)', sel: 1, fmt: 'score' },
     { id: 'expScore5y', calc: (r) => docScore(r, 3), hi: 3, label: 'Punteggio vademecum 5 anni (%)', sel: 1, fmt: 'score' },
-    { id: 'expConv', calc: (r) => convPct(r), label: 'Convenienza prezzo (differenze documento, %)', fmt: 'conv' }, // anche in selezione 2 (richiesta utente 7/12 sera)
+    { id: 'expConv', calc: (r) => convPct(r), label: 'Convenienza prezzo (differenze pesate per impatto, %)', fmt: 'conv' }, // anche in selezione 2 (richiesta utente 7/12 sera)
     { id: 'pxNav', calc: (r) => pxNav(r), label: 'Prezzo / NAV (%)', fmt: 'nav' },
     { id: 'perf1w', key: 'w', label: 'Perf. 1 settimana (%)' },
     { id: 'perf1m', key: 'm', label: 'Perf. 1 mese (%)' },
@@ -1965,7 +1995,7 @@
       }
       if (cv) {
         const rw = rowByIsin.get(rid), cs = convScore(rw);
-        const t2 = cs ? cs.p + '/' + cs.max + ' · ' + String(cs.pct).replace('.', ',') + '%' + (cs.evita ? ' · evitare' : '') : v === null ? '-' : '…';
+        const t2 = cs ? String(cs.pct).replace('.', ',') + '%' + (cs.evita ? ' · evitare' : '') : v === null ? '-' : '…';
         let s2 = c.querySelector('.trsort-pv');
         if (!s2) {
           s2 = document.createElement('span'); s2.className = 'trsort-pv'; c.appendChild(s2);

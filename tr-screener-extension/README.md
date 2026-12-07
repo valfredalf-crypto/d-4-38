@@ -105,7 +105,7 @@ Aggiornamento automatico
 - cache condivisa tra finestre (app desktop e scheda Chrome)
 
 Autorun (autorun/tr-watchdog.ps1, installato in Documenti\TR-Screener-Autorun): attivita pianificata "TR Screener - Autorun app" al login di Windows.
-- apre l'app Trade Republic e la riapre se resta chiusa (controllo ogni 90 secondi)
+- apre l'app Trade Republic e la riapre se resta chiusa (controllo ogni 3 minuti)
 - lun-ven alle 7:25 la porta in primo piano e la ricarica (se la sessione e scaduta compare l'accesso, con numero e PIN salvati in Chrome)
 - l'estensione scrive lo stato nel titolo della finestra ("accesso richiesto" / "aggiornato HH:MM · n/tot");
   il watchdog lo legge e manda notifiche al telefono con l'app TR Segnali (autorun/tr-push.mjs): serve l'accesso (lun-ven 7-23, ogni 2 ore),

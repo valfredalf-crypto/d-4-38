@@ -17,7 +17,7 @@ const reply = (o) => { const b = Buffer.from(JSON.stringify(o)); const h = Buffe
 const push = (title, body, tag) => {
   const r = spawnSync(process.execPath, [path.join(dir, 'tr-push.mjs'), title.slice(0, 120), body.slice(0, 1800), tag, '72000'], { encoding: 'utf8', timeout: 60000, windowsHide: true });
   const out = [(r.stdout || '').trim().split('\n').pop(), (r.stderr || '').trim().replace(/\s+/g, ' ')].filter(Boolean).join(' / ') || String(r.error || '');
-  log(`[${tag}] ${title} -> ${out}`);
+  log(`[${tag}] ${title} -> ${out}` + (body ? "\n    " + body.split("\n").join("\n    ") : ""));
   return { ok: r.status === 0, out };
 };
 

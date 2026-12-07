@@ -36,7 +36,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # 50 minuti non bastavano dal 7/12/2026: il confronto degli storici sospetti con la seconda fonte (~578 strumenti)
+    # da solo richiede ~40 minuti e ogni build veniva interrotta (nessuna pubblicazione dal 6/12).
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -5,6 +5,14 @@
 (() => {
   if (window.__trsortBridge) return;
   window.__trsortBridge = true;
+
+  // Sempre tema chiaro (sfondo bianco), anche nell'app desktop: Trade Republic usa html[data-theme="dark"|"light"].
+  // Si imposta subito (document_start, niente lampo scuro) e si ripristina se l'app lo rimette scuro.
+  const LIGHT = () => { const h = document.documentElement; if (h && h.getAttribute('data-theme') !== 'light') h.setAttribute('data-theme', 'light'); };
+  LIGHT();
+  try { new MutationObserver(LIGHT).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] }); } catch (e) { /* riprova sotto */ }
+  addEventListener('DOMContentLoaded', LIGHT);
+  setInterval(LIGHT, 2000);
   const KEY_RE = /^trsort\.(sel\.h|lastUrl|scrTab|expand|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
   const sent = {};
   let ready = false;

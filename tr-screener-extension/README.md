@@ -37,6 +37,9 @@ Schede «Azioni selezionate» e «ETF selezionati» (v5.0-5.1)
   (sotto la media aggiunge, sopra toglie); azioni: colonne TR, ETF: media 200 giorni dallo storico confrontata
   col prezzo live TR; se lo strumento e in calo (1 mese e 3 mesi negativi) il prezzo basso non da bonus e si
   sconta meta del ribasso a 3 mesi (in proporzione all'orizzonte)
+- sempre tema chiaro (sfondo bianco) su app desktop, browser e iPhone: html[data-theme="light"] forzato; colori
+  dell estensione per sfondo chiaro. Dove non c e una scheda salvata (nuovo dispositivo) il widget Screener apre
+  "ETF selezionati" come nell app desktop
 - colonna e filtro "Convenienza prezzo (% punti documento)" (azioni ed ETF), dal documento
   "Convenienza_prezzo_azioni_ETF": 2 punti conveniente / 1 neutro / 0 caro, parametri #1 e #2 doppi.
   Azioni: P/E vs mediana del settore, PEG (P/E / crescita EPS annuale), Prezzo/FCF, EV/EBITDA, upside prezzo

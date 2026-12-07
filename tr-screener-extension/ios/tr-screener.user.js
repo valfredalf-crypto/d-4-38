@@ -15,6 +15,13 @@
   'use strict';
   if (window.__trSortV51) return;
   window.__trSortV51 = true;
+  // Sempre tema chiaro (anche dove manca bridge.js, es. userscript iPhone)
+  (() => {
+    const L = () => { const h = document.documentElement; if (h && h.getAttribute('data-theme') !== 'light') h.setAttribute('data-theme', 'light'); };
+    L();
+    try { new MutationObserver(L).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] }); } catch (e) { /* niente */ }
+    setInterval(L, 2000);
+  })();
 
   const MONTHS = { gen: 0, feb: 1, mar: 2, apr: 3, mag: 4, giu: 5, lug: 6, ago: 7, set: 8, ott: 9, nov: 10, dic: 11 };
   const LABELS = {
@@ -1020,9 +1027,10 @@
   }, true);
   function applyTab() {
     const want = localStorage.getItem(TAB_KEY);
-    if (!want) return;
     document.querySelectorAll('.widgetScreener [role="radiogroup"]').forEach((rg) => {
-      const i = rg.querySelector('input[type="radio"][value="' + want + '"]');
+      // nessuna scelta salvata su questo dispositivo/browser: scheda "ETF selezionati" come nell'app desktop
+      let i = want ? rg.querySelector('input[type="radio"][value="' + want + '"]') : null;
+      if (!want) { const lb = [...rg.querySelectorAll('label')].find((x) => /etf selezionat/i.test(x.textContent || '')); i = lb ? (lb.htmlFor ? rg.querySelector('#' + CSS.escape(lb.htmlFor)) : lb.querySelector('input')) : null; }
       if (!i || i.checked) return;
       const l = i.id ? rg.querySelector('label[for="' + CSS.escape(i.id) + '"]') : i.closest('label');
       (l || i).click();
@@ -1230,7 +1238,7 @@
         if (s2.textContent !== t2) {
           s2.textContent = t2;
           const hiT = cs && cs.etf ? 66.7 : 70, loT = cs && cs.etf ? 44.4 : 45;
-          s2.style.color = !cs ? '' : cs.pct > hiT ? '#2ecc71' : cs.pct >= loT ? '#f5a623' : '#ff5a5f';
+          s2.style.color = !cs ? '' : cs.pct > hiT ? '#138a43' : cs.pct >= loT ? '#b86e00' : '#d32f2f';
           s2.title = cs ? convParams(rw).map(([n, w, x]) => n + (w > 1 ? ' (x2)' : '') + ': ' + (x === null ? 'n.d.' : ['caro', 'neutro', 'conveniente'][x])).join('\n') : '';
         }
         return;
@@ -1240,7 +1248,7 @@
       if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
       if (s.textContent !== txt) {
         s.textContent = txt;
-        s.style.color = v === null || v === undefined ? '' : nv ? (v <= 100 ? '#2ecc71' : '') : sc ? (v >= 75 ? '#2ecc71' : v >= 50 ? '#f5a623' : '#ff5a5f') : (v >= 0 ? '#2ecc71' : '#ff5a5f');
+        s.style.color = v === null || v === undefined ? '' : nv ? (v <= 100 ? '#138a43' : '') : sc ? (v >= 75 ? '#138a43' : v >= 50 ? '#b86e00' : '#d32f2f') : (v >= 0 ? '#138a43' : '#d32f2f');
       }
     });
   }
@@ -1272,31 +1280,31 @@
       #trsort-btn { position: fixed; left: 16px; bottom: 16px; z-index: 99999; background: #2196F3; color: #fff;
         border: 0; border-radius: 6px; padding: 7px 12px; font: 600 12px sans-serif; cursor: pointer; display: none; }
       #trsort-panel { position: fixed; top: 70px; right: 16px; width: 390px; max-height: calc(100vh - 110px); overflow: auto;
-        background: #1e1e20; color: #eee; border: 1px solid #3a3a3c; border-radius: 8px; z-index: 99999;
-        font: 12px sans-serif; padding: 0 12px 12px; box-shadow: 0 8px 30px rgba(0,0,0,.5); display: none; }
-      #trsort-panel .trf-head { position: sticky; top: 0; background: #1e1e20; padding: 10px 0 8px; border-bottom: 1px solid #333;
+        background: #fff; color: #1a1a1a; border: 1px solid #d0d0d0; border-radius: 8px; z-index: 99999;
+        font: 12px sans-serif; padding: 0 12px 12px; box-shadow: 0 8px 30px rgba(0,0,0,.18); display: none; }
+      #trsort-panel .trf-head { position: sticky; top: 0; background: #fff; padding: 10px 0 8px; border-bottom: 1px solid #e0e0e0;
         display: flex; flex-wrap: wrap; gap: 6px; align-items: center; z-index: 1; }
       #trsort-panel .trf-title { font-weight: 700; font-size: 13px; flex: 1 1 100%; }
-      #trsort-panel .trf-count { flex: 1 1 auto; color: #9ad; }
-      #trsort-panel button { background: #333; color: #eee; border: 1px solid #555; border-radius: 4px; padding: 3px 9px; cursor: pointer; font: 12px sans-serif; }
-      #trsort-panel select, #trsort-panel input[type="text"] { background: #111; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; font: 12px sans-serif; }
+      #trsort-panel .trf-count { flex: 1 1 auto; color: #1565c0; }
+      #trsort-panel button { background: #f2f2f2; color: #1a1a1a; border: 1px solid #c8c8c8; border-radius: 4px; padding: 3px 9px; cursor: pointer; font: 12px sans-serif; }
+      #trsort-panel select, #trsort-panel input[type="text"] { background: #fff; color: #1a1a1a; border: 1px solid #c8c8c8; border-radius: 4px; padding: 4px 6px; font: 12px sans-serif; }
       #trsort-panel select { flex: 1 1 100%; }
-      #trsort-panel .trf-note { color: #c9a227; margin: 8px 0 0; }
+      #trsort-panel .trf-note { color: #9a6400; margin: 8px 0 0; }
       #trsort-panel .trf-row { margin: 10px 0 0; }
       #trsort-panel .trf-label { font-weight: 600; margin-bottom: 4px; }
-      #trsort-panel .trf-label small { font-weight: 400; color: #999; }
+      #trsort-panel .trf-label small { font-weight: 400; color: #666; }
       #trsort-panel .trf-pair { display: flex; gap: 6px; }
       #trsort-panel .trf-pair input { flex: 1 1 0; min-width: 0; }
       #trsort-panel .trf-wide { width: 100%; box-sizing: border-box; }
-      #trsort-panel .trf-enum { max-height: 120px; overflow: auto; border: 1px solid #333; border-radius: 4px; padding: 4px 6px; }
+      #trsort-panel .trf-enum { max-height: 120px; overflow: auto; border: 1px solid #d0d0d0; border-radius: 4px; padding: 4px 6px; }
       #trsort-panel .trf-enum label { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
       #trsort-panel .trf-on .trf-label { color: #2196F3; }
       #trsort-sel { position: fixed; left: 16px; bottom: 52px; z-index: 99999; display: none; gap: 4px; align-items: center; flex-wrap: wrap;
-        max-width: 560px; background: #1e1e20; color: #ddd; border: 1px solid #3a3a3c; border-radius: 8px; padding: 6px 8px; font: 12px sans-serif; }
+        max-width: 560px; background: #fff; color: #1a1a1a; border: 1px solid #d0d0d0; box-shadow: 0 2px 10px rgba(0,0,0,.12); border-radius: 8px; padding: 6px 8px; font: 12px sans-serif; }
       #trsort-sel .trs-t { font-weight: 700; margin-right: 4px; }
-      #trsort-sel button { background: #333; color: #eee; border: 1px solid #555; border-radius: 4px; padding: 3px 9px; cursor: pointer; font: 12px sans-serif; }
+      #trsort-sel button { background: #f2f2f2; color: #1a1a1a; border: 1px solid #c8c8c8; border-radius: 4px; padding: 3px 9px; cursor: pointer; font: 12px sans-serif; }
       #trsort-sel button.on { background: #2196F3; border-color: #2196F3; color: #fff; font-weight: 700; }
-      #trsort-sel .trs-n { color: #9ad; margin-left: 6px; }
+      #trsort-sel .trs-n { color: #1565c0; margin-left: 6px; }
       .trsort-pv { display: block; width: 100%; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
     `;
     (document.head || document.documentElement).appendChild(s);

@@ -1304,9 +1304,10 @@
   for (const k of Object.keys(trC)) if (!trC[k] || !/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(k) || Date.now() - (trC[k].tl || 0) > 3 * 86400e3) delete trC[k];
   let trChg = false, trBusy = false;
   const TR_LONG = 12 * 3600e3;
-  function trendOf(pts) {
+  function trendOf(pts, minN) {
+    if (!pts) return null;
     pts = pts.filter((p) => p.c > 0 && isFinite(p.x));
-    if (pts.length < 8) return null;
+    if (pts.length < (minN || 8)) return null;
     const x0 = pts[0].x, span = pts[pts.length - 1].x - x0;
     if (!(span > 0)) return null;
     let sx = 0, sy = 0, sxx = 0, sxy = 0;
@@ -1324,7 +1325,7 @@
     if (!a || !Array.isArray(a.aggregates) || a.aggregates.length < 8) {
       const he = await q({ type: 'homeInstrumentExchange', id: isin }, 5000);
       const ex = he && he.exchangeId;
-      if (ex && ex !== 'TIB') a = await one(ex);
+      if (ex && ex !== 'TIB') { const b = await one(ex); if (b && Array.isArray(b.aggregates) && (!a || !Array.isArray(a.aggregates) || b.aggregates.length > a.aggregates.length)) a = b; }
     }
     if (!a) return null;
     return ((a && a.aggregates) || []).map((x) => ({ x: Number(x.time), c: parseFloat(x.close) })).filter((x) => x.c > 0 && x.x > 0).sort((p, q2) => p.x - q2.x);
@@ -1332,26 +1333,33 @@
   async function fetchTrend(isin, long) {
     const o = Object.assign({}, trC[isin] || {});
     const [d1, d5] = await Promise.all([aggr(isin, '1d'), aggr(isin, '5d')]);
-    o.ts = Date.now();
-    o.d = d1 ? trendOf(d1) : null;
-    o.w = d5 ? trendOf(d5) : null;
+    // richiesta senza risposta (rete o limite): NON si salva "nessun dato", si riprova (prima restava vuoto per 12 ore)
+    if (d1) o.d = trendOf(d1, 4);
+    if (d5) o.w = trendOf(d5);
+    let ok = !!(d1 && d5);
     if (long) {
       const [y1, y5] = await Promise.all([aggr(isin, '1y'), aggr(isin, '5y')]);
-      o.tl = Date.now();
       const cut = (a, days) => { if (!a || !a.length) return null; const t = a[a.length - 1].x - days * 864e5; return a.filter((p) => p.x >= t); };
-      o.m3 = y1 ? trendOf(cut(y1, 91)) : null;
+      if (y1) o.m3 = trendOf(cut(y1, 91));
       // volatilita annua vera (deviazione standard dei rendimenti giornalieri): l'escursione 52 settimane
       // scambiava una salita regolare per volatilita
       if (y1 && y1.length >= 100) {
         const rr = []; for (let j = 1; j < y1.length; j++) rr.push(Math.log(y1[j].c / y1[j - 1].c));
         const mean = rr.reduce((a, b) => a + b, 0) / rr.length;
         o.sig = Math.round(Math.sqrt(rr.reduce((a, b) => a + (b - mean) * (b - mean), 0) / (rr.length - 1) * 252) * 1e4) / 1e4;
-      } else o.sig = null;
-      o.y = y1 ? trendOf(y1) : null;
+      } else if (y1) o.sig = null;
+      if (y1) o.y = trendOf(y1);
       // 3 anni: serve storia di almeno ~3 anni, altrimenti n.d.
       const y3 = cut(y5, 1096);
-      o.y3 = y3 && y3.length && y5[0].x <= y5[y5.length - 1].x - 1050 * 864e5 ? trendOf(y3) : null;
+      if (y5) o.y3 = y3 && y3.length && y5[0].x <= y5[y5.length - 1].x - 1050 * 864e5 ? trendOf(y3) : null;
+      if (y1 && y5) o.tl = Date.now(); else ok = false;
     }
+    if (ok) { o.ts = Date.now(); delete o.retry; delete o.fail; }
+    else if ((o.fail = (o.fail || 0) + 1) >= 3) { // tre tentativi a vuoto: per questo strumento il grafico non c'e
+      if (!d1) o.d = null;
+      if (!d5) o.w = null;
+      o.ts = o.tl = Date.now(); delete o.retry; delete o.fail;
+    } else o.retry = Date.now() + 120e3;
     trC[isin] = o;
     trChg = true;
     perfDirty = true;
@@ -1369,21 +1377,36 @@
     if (!e || !(k in e)) return undefined;
     return e[k] ? e[k].v : null;
   }
+  let trCl = 0, trClAt = 0;
+  // ultimo momento di mercato aperto (passi di 15 minuti), ricalcolato al massimo ogni 10 minuti
+  function trCloseT(now) {
+    if (now - trClAt < 600e3) return trCl;
+    let t = now;
+    for (let i = 0; i < 400 && !marketOpen(t); i++) t -= 900e3;
+    trCl = t; trClAt = now;
+    return t;
+  }
+  const usaAndamento = (st) => !!st && (/^trend/.test(st.key || '') || activeFilters(st).some(([id]) => /^trend/.test(id)));
   async function trendRun() {
     if (trBusy || !isLeader || !ws || ws.readyState !== 1) return;
-    const now = Date.now(), open = marketOpen(now), want = [], seen = new Set();
-    const add = (i, isHot) => {
+    const now = Date.now(), open = marketOpen(now), closeT = open ? 0 : trCloseT(now), want = [], seen = new Set();
+    // pri: 2 = riga a schermo, 1 = tabella filtrata o ordinata per andamento, 0 = altre righe delle schede selezionate
+    const add = (i, pri) => {
       if (!i || seen.has(i) || !/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i)) return; // solo ISIN (no righe segnaposto)
       seen.add(i);
       const e = trC[i];
+      if (e && e.retry > now) return;
       const long = !e || !e.tl || now - e.tl > TR_LONG;
-      const short = !e || !e.ts || now - e.ts > (isHot && open ? LIVE_TTL : TR_LONG);
-      if (long || short) want.push([i, long, isHot]);
+      const short = !e || !e.ts || e.retry > 0 || (open ? now - e.ts > (pri ? LIVE_TTL : COLD_TTL) : e.ts < closeT);
+      if (long || short) want.push([i, long, pri]);
     };
-    hot.forEach((i) => add(i, true));
-    for (const ast of astCache) if (isSelEtf(ast) || isSelStockAst(ast)) for (const r of (state.get(ast) && state.get(ast).view) || baseRows(ast)) add(String(r.isin || r.id || ''), false);
+    hot.forEach((i) => add(i, 2));
+    // TUTTI gli strumenti della tabella, non solo quelli rimasti dopo il filtro (prima chi non aveva il dato veniva
+    // escluso dal filtro e quindi non veniva mai calcolato: lista vuota)
+    for (const ast of astCache) if (usaAndamento(state.get(ast))) for (const r of baseRows(ast)) add(String(r.isin || r.id || ''), 1);
+    for (const ast of astCache) if (isSelEtf(ast) || isSelStockAst(ast)) for (const r of (state.get(ast) && state.get(ast).view) || baseRows(ast)) add(String(r.isin || r.id || ''), 0);
     if (!want.length) return;
-    want.sort((a, b) => (b[2] ? 1 : 0) - (a[2] ? 1 : 0));
+    want.sort((a, b) => b[2] - a[2]);
     trBusy = true;
     let k = 0, done = 0;
     const worker = async () => {
@@ -1988,7 +2011,8 @@
     const want = [], seen = new Set();
     for (const ast of astCache) {
       const st = state.get(ast);
-      const list = isSelEtf(ast) ? baseRows(ast) : st && st.view && ast.props.rows === st.view ? st.view : baseRows(ast);
+      const tutte = isSelEtf(ast) || isSelStockAst(ast) || (!!st && activeFilters(st).some(([id]) => PERF_IDS.has(id) || id === 'change'));
+      const list = !tutte && st && st.view && ast.props.rows === st.view ? st.view : baseRows(ast);
       for (const r of list) {
         const i = String(r.isin || r.id || '');
         if (!i || seen.has(i)) continue;
@@ -2906,6 +2930,12 @@
     } else add('Dati live delle righe visibili', 'ok', 'mercato chiuso');
     if (astCache.some(isSelStockAst)) add('Terzili P/E azioni', peTerS ? 'ok' : 'warn', peTerS ? peTerS.map((x) => r2(x)).join(' / ') : 'non ancora calcolati');
     if (astCache.some(isSelEtf)) { const t = terPeers().pe; add('Terzili P/E ETF', t ? 'ok' : 'warn', t ? t.map((x) => r2(x)).join(' / ') : 'cache ETF non pronta'); }
+    {
+      const now = Date.now(), open = marketOpen(now), ids = [...rows.keys()];
+      const have = ids.filter((i) => trC[i] && trC[i].d && trC[i].w), fresh = have.filter((i) => !open || now - trC[i].ts < 90 * 60e3);
+      const quanti = (d, w) => have.filter((i) => trC[i].d.v >= d && trC[i].w.v >= w).length;
+      add('Andamenti 1 giorno e 1 settimana', !ids.length || fresh.length / ids.length >= 0.7 ? 'ok' : 'warn', have.length + ' calcolati su ' + ids.length + ', ' + fresh.length + ' aggiornati; con 1G>=1 e 1S>=0: ' + quanti(1, 0) + '; con 1G>=0 e 1S>=0: ' + quanti(0, 0));
+    }
     const classifica = [];
     for (const ast of astCache) {
       if (!isSelEtf(ast) && !isSelStockAst(ast)) continue;

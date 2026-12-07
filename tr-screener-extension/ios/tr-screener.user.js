@@ -1710,6 +1710,18 @@
   }
   const pfPct = (v) => (v === null || v === undefined || !isFinite(v) ? 'n.d.' : (v > 0 ? '+' : '') + String(Math.round(v * 10) / 10).replace('.', ',') + '%');
   const pfNum = (v) => (v === null || v === undefined || !isFinite(v) ? 'n.d.' : String(Math.round(v * 10) / 10).replace('.', ','));
+  // convenienza del prezzo di ogni strumento in portafoglio, dal giudizio del documento utente (sezione 4) in 3 livelli:
+  // azioni: molto conveniente/conveniente = CONVENIENTE, nella media = MEDIAMENTE CONVENIENTE, caro = SCONVENIENTE;
+  // ETF: molto conveniente = CONVENIENTE, conveniente = MEDIAMENTE CONVENIENTE, caro = SCONVENIENTE;
+  // premio netto negativo (regola "evitare" del documento) = SCONVENIENTE in ogni caso.
+  const PF_LV = ['SCONVENIENTE', 'MEDIAMENTE CONVENIENTE', 'CONVENIENTE'];
+  function pfConv(r) {
+    let cs = null;
+    try { cs = convScore(r); } catch (e) { cs = null; }
+    if (!cs || cs.sc === null || !cs.giud) return null;
+    const g = cs.giud, lv = cs.evita || g === 'caro' ? 0 : g === 'molto conveniente' || (!cs.etf && g === 'conveniente') ? 2 : 1;
+    return { lv, t: PF_LV[lv] + ' (' + convNum(cs.sc) + '/' + cs.full + ' ' + g + (cs.evita ? ', premio netto negativo' : '') + ')' };
+  }
   function pfAlerts(kind, rows, list) {
     const held = pfHeld();
     if (!held || !rows || !rows.length) return;
@@ -1730,6 +1742,9 @@
     for (const r of mine) {
       const id = String(r.isin), a1 = v1(r), a5 = v5(r), prev = st[id], rk = pos.get(id) || null;
       const e = { n1: a1 === undefined ? null : a1, n5: a5 === undefined ? null : a5, rk };
+      const cv = pfConv(r);
+      e.cv = cv ? cv.lv : null;
+      if (cv && prev && prev.cv !== undefined && prev.cv !== null && prev.cv !== cv.lv) chg.push(nm(r) + ': prezzo da ' + PF_LV[prev.cv].toLowerCase() + ' a ' + PF_LV[cv.lv].toLowerCase());
       let crit = '';
       if (etf) {
         const c1 = m2Crit(r, 1), c5 = m2Crit(r, 3);
@@ -1747,7 +1762,7 @@
       const rep1 = !!(prev && prev.n1 !== null && e.n1 !== null && Math.abs(e.n1 - prev.n1) >= 2), rep5 = !!(prev && prev.n5 !== null && e.n5 !== null && Math.abs(e.n5 - prev.n5) >= 5);
       if (rep1) chg.push(nm(r) + ': netto atteso 1A da ' + pfPct(prev.n1) + ' a ' + pfPct(e.n1));
       if (rep5) chg.push(nm(r) + ': netto atteso 5A da ' + pfPct(prev.n5) + ' a ' + pfPct(e.n5));
-      cur.push([e.n1 === null ? -1e9 : e.n1, nm(r) + ': 1A ' + pfPct(e.n1) + ', 5A ' + pfPct(e.n5) + crit + ' · posto ' + (rk ? rk + ' su ' + lst.length : 'fuori lista')]);
+      cur.push([(e.cv === null ? -1 : e.cv) * 1e6 + (e.n1 === null ? -1e5 : e.n1), nm(r) + ': ' + (cv ? cv.t : 'convenienza n.d. (dati insufficienti)') + ' · 1A ' + pfPct(e.n1) + ', 5A ' + pfPct(e.n5) + crit + ' · posto ' + (rk ? rk + ' su ' + lst.length : 'fuori lista')]);
       nst[id] = Object.assign({}, e, { n1: !prev || prev.n1 === null || e.n1 === null || rep1 ? e.n1 : prev.n1, n5: !prev || prev.n5 === null || e.n5 === null || rep5 ? e.n5 : prev.n5 });
     }
     try { localStorage.setItem('trsort.pfstate.' + kind, JSON.stringify(nst)); } catch (e) { /* spazio pieno */ }
@@ -1759,8 +1774,10 @@
     lines.push(...cur.slice(0, 12).map((x) => '• ' + x[1]));
     if (cur.length > 12) lines.push('• altri ' + (cur.length - 12) + ' nell\'app');
     if (top.length) lines.push('Riferimento, primi 3 della lista: ' + top.join('; '));
-    lines.push('Stime del modello sui tuoi criteri, non raccomandazioni.');
-    pfPush((chg.length ? '🔔 ' : '📋 ') + 'Portafoglio ' + (etf ? 'ETF' : 'azioni') + ': ' + mine.length + ' controllati' + (chg.length ? ', ' + chg.length + ' cambiamenti' : ''), lines.join('\n'), 'tr-portafoglio-' + kind);
+    lines.push('Convenienza del prezzo dal tuo documento «Parametri a differenza»; netti attesi stimati dal modello. Dati, non raccomandazioni.');
+    const nlv = [0, 1, 2].map((k) => Object.values(nst).filter((x) => x.cv === k).length);
+    const cnt = [[2, 'convenienti'], [1, 'mediamente convenienti'], [0, 'sconvenienti']].filter(([k]) => nlv[k]).map(([k, t]) => nlv[k] + ' ' + t).join(', ');
+    pfPush((chg.length ? '🔔 ' : '📋 ') + 'Portafoglio ' + (etf ? 'ETF' : 'azioni') + ': ' + (cnt || mine.length + ' controllati') + (chg.length ? ' · ' + chg.length + ' cambiamenti' : ''), lines.join('\n'), 'tr-portafoglio-' + kind);
   }
   window.__trsortPf = () => ({ held: pfHeld() ? pfHeld().size : 0, types: (() => { try { return Object.keys(JSON.parse(localStorage.getItem('trsort.pf') || '{}').byType || {}); } catch (e) { return []; } })(), subs: [...pfSubs.values()], sent: { etf: localStorage.getItem('trsort.pfsent.etf'), azioni: localStorage.getItem('trsort.pfsent.azioni') }, last: localStorage.getItem('trsort.pfpush') });
   window.__trsortM2Cal = () => ({ lambda: { etf: m2Lam('etf'), azioni: m2Lam('azioni') }, cal: m2Cal });

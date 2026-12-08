@@ -40,7 +40,7 @@ $prove = @(Get-ChildItem -LiteralPath (Join-Path $ar 'prove') -Filter '*.cjs' -E
 $coppie = @(
   foreach ($f in 'content.js', 'manifest.json', 'bridge.js', 'bg.js') { , @((Join-Path $ext $f), (Join-Path $repo $f)); , @((Join-Path $ext $f), (Join-Path $D "extension\$f")) }
   foreach ($f in 'tr-push.mjs', 'tr-watchdog.ps1', 'tr-push-host.mjs', 'installa-avvisi.ps1', 'registra-portafoglio.mjs', 'salva.ps1') { , @((Join-Path $ar $f), (Join-Path $repo "autorun\$f")); , @((Join-Path $ar $f), (Join-Path $D "autorun\$f")) }
-  foreach ($f in 'installa.ps1', 'Installa TR Screener.bat', 'LEGGIMI.txt', 'Apri su iPhone.html') { , @((Join-Path $D $f), (Join-Path $repo "installer\$f")) }
+  foreach ($f in 'installa.ps1', 'Installa TR Screener.bat', 'LEGGIMI.txt', 'Apri su iPhone.html', 'Apri Trade Republic.html') { , @((Join-Path $D $f), (Join-Path $repo "installer\$f")) }
   foreach ($f in $prove) { , @($f.FullName, (Join-Path $D "prove\$($f.Name)")) }
 )
 $diversi = @($coppie | Where-Object { -not (Test-Path -LiteralPath $_[1]) -or (Get-FileHash -LiteralPath $_[0]).Hash -ne (Get-FileHash -LiteralPath $_[1]).Hash })
@@ -59,7 +59,7 @@ New-Item -ItemType Directory -Force (Join-Path $D 'prove') | Out-Null
 foreach ($f in $prove) { Copy-Item -LiteralPath $f.FullName (Join-Path $D "prove\$($f.Name)") -Force }
 $inst = Join-Path $repo 'installer'
 New-Item -ItemType Directory -Force $inst | Out-Null
-foreach ($f in 'installa.ps1', 'Installa TR Screener.bat', 'LEGGIMI.txt', 'Apri su iPhone.html') { Copy-Item -LiteralPath (Join-Path $D $f) (Join-Path $inst $f) -Force }
+foreach ($f in 'installa.ps1', 'Installa TR Screener.bat', 'LEGGIMI.txt', 'Apri su iPhone.html', 'Apri Trade Republic.html') { Copy-Item -LiteralPath (Join-Path $D $f) (Join-Path $inst $f) -Force }
 
 # userscript iPhone: stessa intestazione, versione nuova solo se il codice e cambiato
 $usPath = Join-Path $repo 'ios\tr-screener.user.js'
@@ -77,6 +77,7 @@ $ic = Join-Path $env:USERPROFILE 'iCloudDrive\User scripts'
 try {
   if (-not (Test-Path -LiteralPath $ic)) { New-Item -ItemType Directory -Path $ic -Force | Out-Null }
   Copy-Item $usPath (Join-Path $ic 'tr-screener.user.js') -Force
+  Copy-Item -LiteralPath (Join-Path $D 'Apri Trade Republic.html') (Join-Path $ic 'Apri Trade Republic.html') -Force
   "userscript copiato in iCloud Drive\User scripts"
 } catch { Write-Warning "iCloud Drive non disponibile, userscript non copiato su iPhone: $($_.Exception.Message)" }
 

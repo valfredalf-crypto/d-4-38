@@ -4506,7 +4506,7 @@
      Non si tocca cio che non si sa valutare (leva, derivati, titoli fuori elenco, dati mancanti o vecchi).
      Prima di qualsiasi modifica l'elenco di partenza viene salvato. Chi viene tolto a mano non viene rimesso. */
   const WL_API = 'https://api.traderepublic.com/api-gateway/watchlists/api/v2/watchlists';
-  const PREF = { scrive: true, toglie: false, ogni: 30 * 60e3, ra: 15, n3: 25, raTiene: 12, n3Tiene: 20, cr: 10, crTiene: 6, calo: -3, vecchia: 6 * 3600e3, max: 1000, stime: 300 };
+  const PREF = { scrive: true, toglie: false, ogni: 30 * 60e3, ra: 12, n3: 20, raTiene: 10, n3Tiene: 15, cr: 10, crTiene: 6, calo: -3, vecchia: 6 * 3600e3, max: 1000, stime: 300 };
   async function wlReq(path, method, body) {
     const hd = new Headers(wlHdr || ultimiHdr || {});
     if (body) hd.set('content-type', 'application/json'); else hd.delete('content-type');
@@ -4604,6 +4604,22 @@
     // margine per non far entrare e uscire lo stesso strumento per pochi decimali
     return { s: forte && p.m > 0 && p.m3 > 0 ? 'forte' : tiene && p.m3 > PREF.calo ? 'tiene' : 'debole', ra, n };
   }
+  // per la verifica dei netti chiesta l'8/12: i primi 30 per netto atteso a 5 anni di ETF e azioni, con le voci del calcolo
+  function prefPrimi(classi) {
+    const out = {};
+    try {
+      for (const [classe, l] of classi) {
+        const ord = l.map(([i, r]) => [m2Val(r, 5), i, r]).filter((z) => typeof z[0] === 'number').sort((a, b) => b[0] - a[0]);
+        const nome = (z) => String(z[2].name || z[2]['core.shortName'] || z[1]).slice(0, 40);
+        const voce = (z, pos) => { const [, i, r] = z, e = perf[i] || {}, cs = convScore(r);
+          return [i, nome(z), pos + 1, raVal(r, 1), [0.5, 1, 3, 5].map((h) => m2Val(r, h)), e.w, e.m, e.m3, e.y, cs ? convTxt(cs) : '-', Math.round(m2In(r).sig * 100)]; };
+        out[classe] = { n: ord.length, prime: ord.slice(0, 30).map(voce),
+          cercati: ord.map((z, k) => [z, k]).filter(([z]) => /cyber|digital security|gold|mining|miners/i.test(nome(z))).slice(0, 20).map(([z, k]) => voce(z, k)),
+          calcolo: ord.slice(0, 6).map(([, i, r]) => { const es = raStima(r) || {}; return [i, es.P, es.G1, es.G2, es.A, es.dpaid, es.T ? [1, 2, 3, 4, 5].map((k) => r2(es.T(k))) : null, m2In(r).ter, (es.voci || []).map(([a, b]) => [String(a).slice(0, 70), r2(b)])]; }) };
+      }
+    } catch (e) { out.errore = String((e && e.message) || e).slice(0, 100); }
+    return out;
+  }
   async function prefPiano() {
     const t0 = Date.now();
     const etf = etfCUso() && etfC.v === ETFC_V && etfC.rows.length >= 1000 ? etfC.rows : [];
@@ -4619,7 +4635,7 @@
     const lista = await prefLista(), presenti = new Set(lista.items.map((x) => x[0]));
     // prima le azioni gia in elenco, poi quelle vicine alle soglie, dalla piu alta
     const raDi = (r) => { const v = raVal(r, 1); return typeof v === 'number' ? v : -1e9; };
-    const vicine = classi[1][1].filter(([i, r]) => presenti.has(i) || (raDi(r) >= PREF.raTiene - 8 && prefFresco(perf[i], t0) && perf[i].m3 > 0))
+    const vicine = classi[1][1].filter(([i, r]) => presenti.has(i) || (raDi(r) >= PREF.ra - 8 && prefFresco(perf[i], t0) && perf[i].m3 > 0))
       .sort((a, b) => (presenti.has(b[0]) - presenti.has(a[0])) || (raDi(b[1]) - raDi(a[1])));
     const senzaStime = await prefStime(vicine);
     const voti = new Map(), conti = [];
@@ -4635,12 +4651,13 @@
         if (v.s === 'forte') forti++;
         const p = perf[i];
         if (v.s === 'ignoto' || !(p.m > 0 && p.m3 > 0)) continue;
-        for (const x of cripto ? [6, 10, 14, 18] : [12, 15, 20, 25]) for (const y of cripto ? [0] : [20, 25, 30, 40]) {
+        for (const x of cripto ? [6, 10, 14, 18] : [8, 10, 12, 15]) for (const y of cripto ? [0] : [10, 15, 20, 25]) {
           if (v.ra >= x && (cripto || v.n >= y)) soglie[x + '/' + y] = (soglie[x + '/' + y] || 0) + 1;
         }
       }
       conti.push([nome, l.length, lette, completa, forti, soglie]);
     }
+    const primi = prefPrimi(classi.slice(0, 2));
     const salvata = prefLeggi('trsort.pref.lista', null), cambiata = !!salvata && salvata !== lista.id;
     const recenti = new Set(prefLeggi('trsort.pref.tolti', []).filter((x) => t0 - x[0] < 86400e3).map((x) => x[1]));
     // quello che si e visto in elenco e non c'e piu l'ha tolto l'utente: non si rimette
@@ -4665,7 +4682,7 @@
     const dopo = lista.items.length + aggiungi.length - (PREF.toglie ? togli.length : 0);
     const motivo = !lista.completa ? 'elenco letto solo in parte' : cambiata ? 'l\'elenco Preferiti non e piu quello di prima'
       : vuota ? 'elenco risultato vuoto' : !memoria ? 'spazio pieno' : !conti.some((c) => c[3]) ? 'dati incompleti' : null;
-    return { ok: !motivo, motivo, lista, attuali, togli, aggiungi, senzaPosto: candidati.length - aggiungi.length, conti, dopo, voti, esclusi, senzaStime: senzaStime.size };
+    return { ok: !motivo, motivo, primi, lista, attuali, togli, aggiungi, senzaPosto: candidati.length - aggiungi.length, conti, dopo, voti, esclusi, senzaStime: senzaStime.size };
   }
   function prefScrivi(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
   async function prefApplica(pl) {
@@ -4715,17 +4732,19 @@
   let prefBusy = false, prefUlt = Date.now() - PREF.ogni + 90e3, prefRap = null;
   async function prefUnGiro() {
     // un solo giro alla volta anche con piu finestre aperte
-    const ult = +localStorage.getItem('trsort.pref.ult') || 0;
+    const chiaveUlt = 'trsort.pref.ult2.' + PREF.ra + '-' + PREF.n3, ult = +localStorage.getItem(chiaveUlt) || 0;
     if (Date.now() - ult < PREF.ogni - 60e3) return false;
-    try { localStorage.setItem('trsort.pref.ult', String(Date.now())); } catch (e) { /* spazio pieno */ }
+    try { localStorage.setItem(chiaveUlt, String(Date.now())); } catch (e) { /* spazio pieno */ }
     try {
       const pl = await prefPiano();
       const fatti = PREF.scrive && pl.ok ? await prefApplica(pl) : null;
-      prefRap = { t: Date.now(), scrive: PREF.scrive, toglie: PREF.toglie, ok: pl.ok, motivo: pl.motivo, lista: pl.lista.nome, elenchi: pl.lista.elenchi, completaLista: pl.lista.completa, conti: pl.conti, dopo: pl.dopo,
+      prefRap = { t: Date.now(), primi: pl.primi, scrive: PREF.scrive, toglie: PREF.toglie, ok: pl.ok, motivo: pl.motivo, lista: pl.lista.nome, elenchi: pl.lista.elenchi, completaLista: pl.lista.completa, conti: pl.conti, dopo: pl.dopo,
         senzaStime: pl.senzaStime, senzaPosto: pl.senzaPosto, esclusi: pl.esclusi.size, attuali: pl.attuali, togli: pl.togli.map((a) => a[0]), nAggiungi: pl.aggiungi.length, aggiungi: pl.aggiungi.slice(0, 300),
         fatti: fatti && { aggiunti: fatti.aggiunti.length, tolti: fatti.tolti.length, rifiutati: fatti.rifiutati, errore: fatti.errore } };
     } catch (e) {
       prefRap = { t: Date.now(), errore: String((e && e.message) || e).slice(0, 150) };
+      try { localStorage.setItem(chiaveUlt, String(Date.now() - PREF.ogni + 3 * 60e3)); } catch (_) { /* spazio pieno */ }
+      return 'errore';
     }
     return true;
   }
@@ -4733,12 +4752,16 @@
     const h = new Date().getHours();
     // solo dal PC: il telefono non ha tutti i dati e le due liste di decisioni si disferebbero a vicenda
     if (/iPhone|iPad|Android/i.test(navigator.userAgent)) return;
+    // sessione scaduta: nessuna richiesta; dopo l'accesso parte al controllo successivo (30 s)
+    if (/^\/login/.test(location.pathname)) return;
     if (prefBusy || !isLeader || h < 8 || h >= 23 || Date.now() - prefUlt < PREF.ogni || !ws || ws.readyState !== 1 || !etfCUso()) return;
     prefBusy = true; prefUlt = Date.now();
     let fatto = false;
     try {
       fatto = navigator.locks ? await navigator.locks.request('trsort-pref', { ifAvailable: true }, (blocco) => (blocco ? prefUnGiro() : false)) : await prefUnGiro();
     } finally { prefBusy = false; }
+    if (!fatto) prefUlt = Date.now() - PREF.ogni + 60e3;
+    else if (fatto === 'errore') prefUlt = Date.now() - PREF.ogni + 3 * 60e3;
     if (fatto) selfTest().catch(() => { /* la verifica periodica lo riporta dopo */ });
   }
   setInterval(() => { prefGiro().catch(() => { prefBusy = false; }); }, 30e3);

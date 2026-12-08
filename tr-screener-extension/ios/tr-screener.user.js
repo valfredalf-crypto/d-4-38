@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612081832
+// @version      5.1.202612081932
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -304,8 +304,12 @@
   // 20. Quindi: swap fuori di oltre il 10% dai fisici sullo stesso indice = mediana dei fisici; swap senza fisico gemello di un
   // emittente che sbaglia nella maggior parte dei casi controllabili = P/E non usabile; materie prime, VIX e simili = nessun
   // P/E. La regola si ricalcola dai dati a ogni nuova lista. undefined = dato TR tenuto.
-  const IDX_VIA = /^(nr|tr|gr|cr|net|gross|total|return|index|eur|usd|gbp|chf|jpy|cny|hedged|hdg|eurh|ucits|price|pr|ntr|dtr|euro|currency|daily|tax|monthly)$/;
-  const idxNorm = (r) => String(r.underlyingIndex || '').toLowerCase().replace(/emerging markets?/g, 'em').replace(/health ?care/g, 'healthcare').replace(/\(.*?\)/g, ' ').replace(/[^a-z0-9&]+/g, ' ').split(' ').filter((w) => w && !IDX_VIA.test(w)).join(' ');
+  const IDX_VIA = /^(nr|tr|gr|cr|net|gross|total|return|index|hedged|hdg|ucits|price|pr|ntr|dtr|currency|daily|tax|monthly)$/, IDX_CUR = /^(eur|usd|gbp|chf|jpy|cny|eurh|euro)$/;
+  const idxNorm = (r) => {
+    const w = String(r.underlyingIndex || '').toLowerCase().replace(/emerging markets?/g, 'em').replace(/health ?care/g, 'healthcare').replace(/\(.*?\)/g, ' ').replace(/[^a-z0-9&]+/g, ' ').split(' ').filter((x) => x && !IDX_VIA.test(x));
+    while (w.length && IDX_CUR.test(w[w.length - 1])) w.pop();
+    return w.join(' ');
+  };
   const COMM_RE = /commodit|metal|futures|carry|enhanced roll|optimi[sz]ed roll|steepen|cmci|bcom/i;
   const pTxt = (v) => String(r2(v)).replace('.', ',');
   const medi = (a) => { a = a.slice().sort((x, y) => x - y); const n = a.length; return n % 2 ? a[n >> 1] : (a[n / 2 - 1] + a[n / 2]) / 2; };
@@ -347,7 +351,7 @@
   }
   function peFix(r) {
     if (!r || !(r.ter !== undefined || r.etfType !== undefined || r.distribution !== undefined)) return undefined;
-    const G = gemelli(), i = String(r.isin || r.id || '');
+    const G = gemelli(), i = String(r.isin || r.id || '') + '|' + SN0(r, 'peRatio') + '|' + (r.replication || '');
     if (G.fix.has(i)) return G.fix.get(i);
     let out;
     const p = SN0(r, 'peRatio'), txt = String(r.name || '') + ' ' + String(r.underlyingIndex || '');
@@ -494,9 +498,11 @@
   // classe coperta in una valuta / non coperta: il range 52 settimane cambia (S&P 500: ~77% non coperto, ~55% coperto EUR).
   // null = gestione attiva o «enhanced»: nessun gemello affidabile
   function rngTag(r) {
-    const t = (String(r.name || '') + ' ' + String(r.underlyingIndex || '')).toLowerCase();
+    const t = (String(r.name || '') + ' ' + String(r.underlyingIndex || '')).toLowerCase().replace(/\bun-?hedged\b|\bnon[- ]hedged\b/g, ' ');
     if (/\bactive\b|enhanced|premium|equal weight/.test(t)) return null;
     if (!/hedg|\bhdg\b|\b(eur|usd|chf|gbp|jpy)h\b/.test(t)) return 'U';
+    const m = t.match(/\b(eur|usd|chf|gbp|jpy|sek|mxn|cad|aud)[- ]?(?:daily )?(?:hedg|hdg)|hedged (?:to |in )?(eur|usd|chf|gbp|jpy|sek|mxn|cad|aud)\b|\b(eur|usd|chf|gbp|jpy)h\b/);
+    if (m) return 'H' + (m[1] || m[2] || m[3]);
     const c = t.match(/\b(eur|usd|chf|gbp|jpy|sek|mxn|cad|aud)h?\b/g);
     return 'H' + (c ? [...new Set(c.map((x) => x.slice(0, 3)))].sort().join('') : '?');
   }
@@ -509,7 +515,7 @@
     if (tag === null || isLev(r)) return null;
     for (const j of G.all.get(idxNorm(r)) || []) {
       const g = G.byI.get(j);
-      if (j !== isin && g && rngSano(perf[j], j) && !isLev(g) && rngTag(g) === tag) ok.push(j);
+      if (j !== isin && g && rngSano(perf[j], j) && (!p || !(p.t > 0) || Math.abs(perf[j].t - p.t) < 6 * 3600e3) && !isLev(g) && rngTag(g) === tag) ok.push(j);
     }
     if (!ok.length) return null;
     return { nh: medi(ok.map((j) => perf[j].nh)), rng: medi(ok.map((j) => perf[j].rng)), da: ok[0], n: ok.length };
@@ -1550,7 +1556,10 @@
       if (!(px > 0)) return no('prezzo Trade Republic non disponibile');
       // prezzo della riga molto diverso da quello TR (ne oggi ne alla chiusura di ieri): altra valuta, obiettivo in proporzione
       const ieri = tr && typeof tr.d === 'number' && tr.d > -90 ? tr.px / (1 + tr.d / 100) : null;
-      const altra = base > 0 && Math.abs(px / base - 1) > 0.15 && !(ieri && Math.abs(ieri / base - 1) <= 0.05);
+      const hS = SN0(r, 'technical.highPrice52w'), lS = SN0(r, 'technical.lowPrice52w');
+      const hT = tr && tr.nh > 0 ? tr.px / tr.nh : null, lT = hT && tr.rng >= 1 ? hT / tr.rng : null;
+      const stessaScala = (hT && hS > 0 && Math.abs(hT / hS - 1) <= 0.1) || (lT && lS > 0 && Math.abs(lT / lS - 1) <= 0.1);
+      const altra = base > 0 && Math.abs(px / base - 1) > 0.15 && !(ieri && Math.abs(ieri / base - 1) <= 0.05) && !stessaScala;
       t = altra ? px * tg / base : tg;
       const f = fwdC[isin];
       n = f && f.n > 0 ? f.n : null;
@@ -1558,7 +1567,7 @@
     if (!(px > 0)) return no('prezzo Trade Republic non disponibile');
     const marg = (t / px - 1) * 100;
     if (!etf && (marg > 200 || marg < -90)) return no('obiettivo non coerente col prezzo (dato rotto o in altra valuta)');
-    return { t, px, ora, etf, e, n, marg: r2(marg), diff: px - t };
+    return { t, px, ora, etf, e, n, marg: r2(marg), diff: px - t, rif: etf ? t / (1 + e.P / 100) : null };
   }
   const tpFmt2 = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const tpFmt4 = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR', minimumFractionDigits: 4, maximumFractionDigits: 4 });
@@ -1586,7 +1595,8 @@
         const an = z.e && z.e.an;
         tip = (z.etf
           ? 'Target price a 12 mesi: ' + tpEur(z.t) + ' = STIMA DEL MODELLO (Trade Republic non dà un target price per gli ETF)' +
-            '\nCalcolo: prezzo TR × (1 + rialzo di prezzo atteso ' + fmtN(z.e.P) + '%). Dividendi esclusi.' +
+            '\nCalcolo: prezzo TR ' + tpEur(z.rif) + ' × (1 + rialzo di prezzo atteso ' + fmtN(z.e.P) + '%) = ' + tpEur(z.t) + '. Dividendi esclusi.' +
+            (Math.abs(z.rif / z.px - 1) > 1e-6 ? ' Il target resta fermo; il prezzo live si muove.' : '') +
             '\nFonte della stima: ' + z.e.src +
             (an && an.up !== null && an.up !== undefined && an.cov ? '\nPer confronto, obiettivi degli analisti sui titoli contenuti: ' + fmtN(an.up) + '% (coprono il ' + Math.round(an.cov * 100) + '% del fondo)' : '')
           : 'Target price degli analisti (media, dato Trade Republic): ' + tpEur(z.t) + (z.n ? ' · ' + z.n + ' giudizi' : '')) +
@@ -1608,14 +1618,15 @@
     const etf = isEtfRow(r), isin = String(r.isin || r.id || ''), X = convPx(r, etf), k = liveTk.get(isin);
     const no = (why) => ({ v: null, why });
     if (!(X.P > 0 && X.H > 0 && X.L > 0)) return perf[isin] ? no('prezzo, massimo o minimo a 52 settimane non disponibili') : undefined;
-    let P = X.P, H = X.H, L = X.L;
-    if (k && X.t && k.t > X.t && Math.abs(k.px / P - 1) <= 0.15) { P = k.px; H = Math.max(H, P); L = Math.min(L, P); }
+    let P = X.P, H = X.H, L = X.L, src = X.src;
+    if (k && X.t && k.t > X.t && Math.abs(k.px / P - 1) <= 0.15) { P = k.px; src = String(X.src).replace(/^(prezzo|dati) TR delle \d{1,2}:\d{2}/, 'prezzo TR delle ' + oraTxt(k.tt || k.t)); }
+    H = Math.max(H, P); L = Math.min(L, P);
     if (!(H > L)) return no('massimo e minimo a 52 settimane uguali');
     // dato rotto di Trade Republic: oggi risulterebbe sotto il massimo molto piu di quanto sia mai sceso in un anno
     const e = trC[isin], dd = e && e.y && e.y.dd !== undefined ? Math.abs(e.y.dd) : null;
     if (H / L > 30 || (dd !== null && (1 - P / H) * 100 > dd + 25)) return no('massimo o minimo a 52 settimane di Trade Republic non coerenti con lo storico');
     const su = Math.max(0, H - P), giu = Math.max(0, P - L), alMin = giu <= P * 0.001;
-    return { v: r2(alMin ? 999 : Math.min(999, su / giu)), P, H, L, su, giu, alMin, src: X.src };
+    return { v: r2(alMin ? 999 : Math.min(999, su / giu)), P, H, L, su, giu, alMin, src };
   }
   const gp52Val = (r) => { const z = gp52(r); return z === undefined ? undefined : z.v; };
   // Scenario sfavorevole dell'utente = netto atteso - volatilita. Volatilita = quella degli scenari dell'app; il netto a
@@ -1668,13 +1679,145 @@
         txt = uno(x.v) + '% · ' + uno(x.net) + ' − ' + x.vol.toFixed(1).replace('.', ',');
         col = x.v >= 0 ? '#138a43' : '#d32f2f';
         tip = 'Netto atteso − volatilità (formula tua), ' + anniTxt(pc.hs) +
-          '\nNetto atteso (scenario moderato) ' + fmtN(x.net) + '% − volatilità ' + due(x.vol) + '% = ' + fmtN(x.v) + '% (' + euroTxt(x.v) + ' su 10.000 €)' +
+          '\nNetto atteso ' + fmtN(x.net) + '% − volatilità ' + due(x.vol) + '% = ' + fmtN(x.v) + '% (' + euroTxt(x.v) + ' su 10.000 €)' +
           (x.lim !== null ? '\nLimitato a −100%: non si può perdere più del capitale (il conto darebbe ' + fmtN(x.lim) + '%).' : '') +
           (pc.hs > 1 ? '\nVolatilità del periodo = annua ' + Math.round(x.z.sig * 100) + '% × radice di ' + pc.hs + ' (il netto è di tutti i ' + pc.hs + ' anni).' : '\nVolatilità annua usata dall\'app: ' + Math.round(x.z.sig * 100) + '%.') +
           '\nPiù alto = meglio.' +
-          '\nIl netto è quello dello scenario MODERATO, non dello sfavorevole (che sarebbe ' + fmtN(x.z.sfav) + '%).' +
+          '\nIl netto atteso è lo stesso della colonna «Netto atteso ' + anniTxt(pc.hs) + '» (prezzo live compreso).' +
           '\nStima, non garanzia: si può perdere di più.';
       }
+    }
+    if (s.textContent !== txt) s.textContent = txt;
+    if (s.style.color !== col) s.style.color = col;
+    tip = entro(tip);
+    if (c.title !== tip) c.title = tip;
+  }
+  // RIALZO ULTIMI 15 / 30 / 60 MINUTI (utente 8/12/2026) = variazione giornaliera attuale - variazione giornaliera di N
+  // minuti prima = (prezzo attuale - prezzo di N minuti prima) / chiusura di ieri x 100, in punti percentuali.
+  // Prezzi della giornata: grafico «1 giorno» di Trade Republic, chiesto solo per le righe a schermo con queste colonne
+  // (ogni minuto a mercato aperto, ogni 15 minuti a mercato chiuso). Prezzo attuale e prezzo di N minuti prima: entrambi dal grafico (stessa borsa).
+  const intraG = new Map(), intraKo = new Map(), intraEx = new Map(); // isin -> { a: [{ x, c }], step, t, ex }; ultimo tentativo vuoto; borsa del grafico
+  let intraBusy = false;
+  // Prezzo attuale e prezzo di N minuti prima vengono dallo STESSO grafico (stessa borsa, stessa serie): mescolare ticker e
+  // grafico dava differenze finte (borse o valute diverse, grafico vecchio con ticker nuovo).
+  function intraDati(r, min) {
+    if (!r) return undefined;
+    const isin = String(r.isin || r.id || ''), g = intraG.get(isin), k = liveTk.get(isin), p = perf[isin];
+    if (!g) return intraKo.has(isin) ? { v: null, why: 'grafico della giornata non ricevuto da Trade Republic (nuovo tentativo fra qualche minuto)' } : undefined;
+    const A = g.a, step = g.step, fine = (z) => z.x + step; // ogni punto chiude alla fine del suo intervallo
+    if (!A.length) return { v: null, why: 'nessuno scambio oggi' };
+    // l'ultimo intervallo puo essere ancora in corso: il suo prezzo vale all'ora in cui e stato scaricato il grafico
+    const ult = A[A.length - 1], P = ult.c;
+    if (g.ap && new Date(ult.x).toDateString() !== new Date(g.t).toDateString()) return { v: null, why: 'nessuno scambio oggi (la borsa del grafico non ha ancora aperto)' };
+    const ora = g.ap ? Math.max(g.t, Math.min(fine(ult), g.t)) : Math.min(fine(ult), g.t);
+    // chiusura di ieri: quella del ticker TR se il ticker e della stessa borsa del grafico; altrimenti dalla variazione del
+    // giorno di Trade Republic (sul prezzo del grafico, cosi la valuta e quella del grafico)
+    const stessa = (tkEx.get(isin) || 'TIB') === (g.ex || 'TIB');
+    const dTR = p && !p.f && typeof p.d === 'number' && p.d > -90 ? p.d : null;
+    const pre = k && k.pre > 0 && stessa && Math.abs(k.pre / P - 1) <= 0.5 ? k.pre
+      : dTR !== null ? ((g.ex || 'TIB') === 'TIB' && p.px > 0 && Math.abs(p.px / P - 1) <= 0.15 ? p.px : P) / (1 + dTR / 100) : null;
+    if (!(pre > 0)) return { v: null, why: 'chiusura di ieri non disponibile' };
+    const lim = ora - min * 60e3;
+    let rif = fine(ult) <= lim + step / 2 ? ult : null; // nessuno scambio negli ultimi N minuti: prezzo fermo
+    // il punto che chiude piu vicino a N minuti prima (con punti ogni 5 minuti lo scarto e al massimo di 2,5 minuti)
+    if (!rif) for (let j = A.length - 2; j >= 0; j--) {
+      const dz = Math.abs(fine(A[j]) - lim);
+      if (fine(A[j]) <= Math.min(ora - step, lim + step / 2) && (!rif || dz < Math.abs(fine(rif) - lim))) rif = A[j];
+      if (fine(A[j]) < lim - step) break;
+    }
+    if (!rif) return { v: null, why: 'meno di ' + min + ' minuti di scambi oggi' };
+    if (rif !== ult && lim - fine(rif) > Math.max(30 * 60e3, min * 60e3)) return { v: null, why: 'nessuno scambio intorno a ' + min + ' minuti prima' };
+    const dOra = (P / pre - 1) * 100, dPrima = (rif.c / pre - 1) * 100;
+    return { v: r2(r2(dOra) - r2(dPrima)), P, ora, rif, tRif: rif === ult ? lim : fine(rif), fermo: rif === ult ? Math.min(fine(ult), g.t) : null, pre, dOra, dPrima, preTk: !!(k && k.pre > 0 && stessa), ex: g.ex || 'TIB', scaricato: g.t };
+  }
+  const intraVal = (r, min) => { const z = intraDati(r, min); return z === undefined ? undefined : z.v; };
+  // grafico 1 giorno; la borsa usata si ricorda (prima: 3 richieste a ogni giro per chi non ha il grafico su TIB)
+  async function intraAggr(isin) {
+    const one = (e) => q({ type: 'aggregateHistoryLight', range: '1d', id: isin + '.' + e }, 10000);
+    const pieno = (x) => !!x && Array.isArray(x.aggregates) && x.aggregates.length >= 8;
+    let ex = intraEx.get(isin) || 'TIB', a = await one(ex);
+    if (!pieno(a) && !intraEx.has(isin)) {
+      const he = await q({ type: 'homeInstrumentExchange', id: isin }, 5000), h = he && he.exchangeId;
+      if (he && (!h || h === 'TIB') && a) intraEx.set(isin, 'TIB');
+      if (h && h !== 'TIB') {
+        const b = await one(h);
+        if (b && Array.isArray(b.aggregates)) {
+          if (!a || !Array.isArray(a.aggregates) || b.aggregates.length > a.aggregates.length) { a = b; ex = h; intraEx.set(isin, h); }
+          else intraEx.set(isin, 'TIB');
+        }
+      }
+    }
+    if (!a) return null;
+    const out = (Array.isArray(a.aggregates) ? a.aggregates : []).map((x) => ({ x: Number(x.time), c: parseFloat(x.close) })).filter((x) => x.c > 0 && x.x > 0).sort((u, w) => u.x - w.x);
+    out.ex = ex;
+    return out;
+  }
+  const usaIntra = (st) => !!st && (/^dIn/.test(st.key || '') || activeFilters(st).some(([id]) => /^dIn/.test(id)));
+  async function intraGiro() {
+    if (intraBusy || !ws || ws.readyState !== 1 || document.hidden) return 0;
+    const now = Date.now(), eta = marketOpen(now) ? 60e3 : 900e3, voglio = new Set(), fuori = new Set();
+    const aperto = eta === 60e3, visti = new Set();
+    const serve = (i, ogni) => {
+      visti.add(i);
+      const g = intraG.get(i), ko = intraKo.get(i);
+      if (g && g.fin && !aperto) return false; // grafico finale della sessione: non cambia fino alla riapertura
+      return !(g && now - g.t < ogni) && !(ko && now - ko < Math.max(ogni, 180e3));
+    };
+    document.querySelectorAll('[role="gridcell"][data-column-id^="dIn"]').forEach((c) => {
+      const r = c.closest('[data-row-id]'), i = r && r.getAttribute('data-row-id');
+      if (i && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) && serve(i, eta)) voglio.add(i);
+    });
+    // tabelle ordinate o filtrate per queste colonne: servono anche le righe fuori schermo (aggiornate ogni 15 minuti)
+    for (const ast of astCache) if (usaIntra(state.get(ast))) for (const r of baseRows(ast)) {
+      const i = String(r.isin || r.id || '');
+      if (!voglio.has(i) && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) && serve(i, Math.max(eta, 900e3))) fuori.add(i);
+    }
+    // memoria: via i grafici non piu guardati da mezz'ora
+    for (const [i, g] of intraG) if (now - g.t > 1800e3 && !visti.has(i)) intraG.delete(i);
+    for (const [i, t] of intraKo) if (now - t > 900e3) intraKo.delete(i);
+    const lista = [...voglio, ...fuori].slice(0, 40);
+    if (!lista.length) return 0;
+    intraBusy = true;
+    let k = 0, presi = 0;
+    const uno = async () => {
+      while (k < lista.length && ws && ws.readyState === 1) {
+        const i = lista[k++], A = await intraAggr(i).catch(() => null);
+        if (A && A.length) {
+          const d = []; for (let j = 1; j < A.length; j++) d.push(A[j].x - A[j - 1].x);
+          d.sort((x, y) => x - y);
+          const step = d.length ? d[d.length >> 1] : 60e3;
+          // solo gli scambi della giornata dell'ultimo punto (il grafico 1 giorno puo iniziare dalla sera prima), ultime 2 ore
+          const ultimo = new Date(A[A.length - 1].x).toDateString(), da = A[A.length - 1].x - 2 * 3600e3;
+          intraG.set(i, { a: A.filter((z) => z.x >= da && new Date(z.x).toDateString() === ultimo), step: step > 0 && step <= 900e3 ? step : 60e3, t: Date.now(), ex: A.ex, ap: marketOpen(Date.now()), fin: !marketOpen(Date.now()) && !marketOpen(Date.now() - 600e3) });
+          intraKo.delete(i); presi++;
+        } else if (A) { intraG.set(i, { a: [], step: 60e3, t: Date.now(), ex: A.ex, ap: marketOpen(Date.now()), fin: false }); presi++; }
+        else if (ws && ws.readyState === 1) intraKo.set(i, Date.now()); // collegamento caduto: resta «…» e si riprova al giro dopo
+      }
+    };
+    try { await Promise.all([uno(), uno(), uno()]); } finally { intraBusy = false; }
+    if (presi) { perfDirty = true; paintPerf(); }
+    return presi;
+  }
+  setInterval(() => { intraGiro().catch(() => { intraBusy = false; }); }, 10e3);
+  function paintIntra(c, pc, row) {
+    let s = c.querySelector('.trsort-pv');
+    if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
+    const z = intraDati(row, pc.min);
+    let txt = '…', col = '', tip = 'Rialzo ultimi ' + pc.min + ' minuti: in caricamento (grafico della giornata di Trade Republic)';
+    if (z && z.v === null) { txt = 'n.d.'; tip = 'Rialzo ultimi ' + pc.min + ' minuti non calcolabile: ' + z.why; }
+    else if (z) {
+      txt = fmtN(z.v) + '%';
+      col = z.v > 0 ? '#138a43' : z.v < 0 ? '#d32f2f' : '';
+      const quando = (t) => (new Date(t).toDateString() === new Date().toDateString() ? oraTxt(t) : tpGiorno.format(t));
+      tip = 'Rialzo ultimi ' + pc.min + ' minuti = variazione giornaliera attuale − variazione giornaliera di ' + pc.min + ' minuti prima' +
+        '\nAttuale: ' + fmtN(r2(z.dOra)) + '% (prezzo ' + tpEur(z.P) + ' alle ' + quando(z.ora) + ')' +
+        '\n' + pc.min + ' minuti prima: ' + fmtN(r2(z.dPrima)) + '% (prezzo ' + tpEur(z.rif.c) + ' alle ' + quando(z.tRif) + ')' +
+        '\n' + fmtN(r2(z.dOra)) + ' − ' + fmtN(r2(z.dPrima)) + ' = ' + fmtN(z.v) + ' punti' +
+        (z.fermo ? '\nNessuno scambio dalle ' + quando(z.fermo) + ': prezzo invariato negli ultimi ' + pc.min + ' minuti.' : '') +
+        '\nVariazioni sulla chiusura di ieri ' + tpEur(z.pre) + (z.preTk ? ' (Trade Republic)' : ' (dal prezzo e dalla variazione del giorno di Trade Republic)') + '.' +
+        '\nPrezzi dal grafico «1 giorno» di Trade Republic (borsa ' + z.ex + '), scaricato alle ' + oraTxt(z.scaricato) + ': controllabili sul grafico.' +
+        (marketOpen(Date.now()) ? '' : '\nMercato chiuso: sono gli ultimi ' + pc.min + ' minuti di scambi.') +
+        '\nÈ un dato di quello che è già successo, non una previsione.';
     }
     if (s.textContent !== txt) s.textContent = txt;
     if (s.style.color !== col) s.style.color = col;
@@ -1687,9 +1830,10 @@
   async function tpTicker() {
     if (tkBusy || !ws || ws.readyState !== 1 || document.hidden) return 0;
     const now = Date.now(), eta = marketOpen(now) ? TP_SEC : 600e3, voglio = new Set();
-    document.querySelectorAll('[role="gridcell"][data-column-id^="raTgt"]').forEach((c) => {
+    document.querySelectorAll('[role="gridcell"][data-column-id^="raTgt"], [role="gridcell"][data-column-id^="dIn"]').forEach((c) => {
       const r = c.closest('[data-row-id]'), i = r && r.getAttribute('data-row-id');
-      if (i && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) && !(liveTk.get(i) && now - liveTk.get(i).t < eta) && !(tkKo.get(i) && now - tkKo.get(i) < Math.max(eta, 90e3))) voglio.add(i);
+      const lk = liveTk.get(i), soloPre = /^dIn/.test(String((c.getAttribute && c.getAttribute('data-column-id')) || '')) && !!lk && lk.pre > 0 && new Date(lk.t).toDateString() === new Date(now).toDateString();
+      if (i && !soloPre && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) && !(lk && now - lk.t < eta) && !(tkKo.get(i) && now - tkKo.get(i) < Math.max(eta, 90e3))) voglio.add(i);
     });
     const lista = [...voglio].slice(0, 80);
     if (!lista.length) return 0;
@@ -1705,7 +1849,8 @@
         }
         const px = tk && tk.last ? parseFloat(tk.last.price) : NaN;
         const tt = tk && tk.last ? Number(tk.last.time) : NaN;
-        if (px > 0) { liveTk.set(i, { px, t: Date.now(), tt: tt > 1e12 && tt <= Date.now() + 6e4 ? tt : null }); tkKo.delete(i); presi++; } else tkKo.set(i, Date.now());
+        if (px > 0) { const pre = tk && tk.pre ? parseFloat(tk.pre.price) : NaN;
+          liveTk.set(i, { px, t: Date.now(), tt: tt > 1e12 && tt <= Date.now() + 6e4 ? tt : null, pre: pre > 0 ? pre : null }); tkKo.delete(i); presi++; } else tkKo.set(i, Date.now());
       }
     };
     try { await Promise.all([uno(), uno(), uno(), uno()]); } finally { tkBusy = false; }
@@ -2696,14 +2841,46 @@
   // punti giornalieri, quelle di 3 e 5 anni settimanali: per le lunghe si prende il maggiore, cosi non risultano piu
   // piccole di quella di 1 anno. undefined = in caricamento; null = storia piu corta della finestra o netto non calcolabile
   const anniTxt = (n) => (n === 1 ? '1 anno' : n + ' anni');
-  function ribassoOss(r, anni) {
-    const e = r ? trC[String(r.isin || r.id || '')] : null;
+  function ribassoProprio(isin, anni) {
+    const e = trC[isin];
     if (!e || e.span === undefined) return undefined;
     const L = anni === 1 ? [e.y] : anni === 3 ? [e.y, e.y3] : [e.y, e.y3, e.y5];
     const capo = L[L.length - 1];
     if (capo === undefined) return e.span > 0 ? undefined : null;
     if (!capo || capo.dd === undefined || (anni === 1 && !(e.span >= 330))) return null;
     return Math.max(...L.filter((c) => c && c.dd !== undefined).map((c) => Math.abs(c.dd)));
+  }
+  // Storia piu corta della finestra (fondo quotato da poco): 1) mediana del ribasso degli ETF gemelli (stesso indice, stessa
+  // copertura valutaria, senza leva) che hanno la storia intera; 2) altrimenti il ribasso dalla quotazione, se c'e almeno
+  // 1 anno di prezzi (dichiarato nel riquadro: il periodo e piu corto, il calo puo essere sottostimato).
+  const ribInfo = new Map();
+  function ribassoOss(r, anni) {
+    if (!r) return undefined;
+    const isin = String(r.isin || r.id || ''), v = ribassoProprio(isin, anni);
+    if (v !== null) { if (v !== undefined) ribInfo.delete(isin + '|' + anni); return v; }
+    const e = trC[isin];
+    if (isEtfRow(r) && !isLev(r)) {
+      const tag = rngTag(r), G = gemelli(), ok = [];
+      if (tag !== null) for (const j of G.all.get(idxNorm(r)) || []) {
+        const g = G.byI.get(j);
+        if (j === isin || !g || isLev(g) || rngTag(g) !== tag) continue;
+        const w = ribassoProprio(j, anni);
+        if (typeof w === 'number') ok.push([w, j]);
+      }
+      if (ok.length) {
+        const m = r2(medi(ok.map((x) => x[0])));
+        ribInfo.set(isin + '|' + anni, { da: 'gemelli', n: ok.length, es: ok[0][1] });
+        return m;
+      }
+    }
+    if (anni > 1 && e && e.span >= 330) {
+      const L = [e.y, e.y3, e.y5].filter((c) => c && c.dd !== undefined);
+      if (L.length) {
+        ribInfo.set(isin + '|' + anni, { da: 'quotazione', anni: r2(e.span / 365) });
+        return Math.max(...L.map((c) => Math.abs(c.dd)));
+      }
+    }
+    return null;
   }
   function menoRibasso(r, h, w) {
     if (!r) return undefined;
@@ -2743,11 +2920,12 @@
   }
   const raAnniVal = (r, n) => { const z = raAnni(r, n); return z === undefined ? undefined : z.v; };
   const PERF_COLS = [
+    ...[15, 30, 60].map((n) => ({ id: 'dIn' + n, calc: (r) => intraVal(r, n), min: n, fmt: 'intra', size: 130, label: 'Rialzo ultimi ' + n + ' min (punti %)' })),
     { id: 'raTgt', calc: (r) => tpVal(r, 1), fmt: 'tp', size: 200, label: 'Target price (€ · da qui al target %)' },
     { id: 'raTgtD', calc: (r) => tpVal(r, -1), fmt: 'tp', diff: true, size: 200, label: 'Prezzo live − Target price (€ · %)' },
     { id: 'raTgtM', calc: (r) => tpVal(r, 1), fmt: 'marg', size: 170, label: 'Margine verso il prezzo obiettivo (%)' },
     { id: 'raTgtR', calc: (r) => gp52Val(r), fmt: 'gp', size: 190, label: 'Rapporto guadagno/perdita 52 settimane' },
-    ...[1, 3, 5].map((n) => ({ id: 'raSf' + n, calc: (r) => sfUtVal(r, n), hs: n, fmt: 'sf', size: 210, label: 'Netto moderato − volatilità ' + (n === 1 ? '1 anno' : n + ' anni') + ' (%)' })),
+    ...[1, 3, 5].map((n) => ({ id: 'raSf' + n, calc: (r) => sfUtVal(r, n), hs: n, fmt: 'sf', size: 210, label: 'Netto atteso − volatilità ' + (n === 1 ? '1 anno' : n + ' anni') + ' (%)' })),
     { id: 'ra1w', calc: (r) => raVal(r, 1 / 52), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 settimana (%)' },
     { id: 'ra1m', calc: (r) => raVal(r, 1 / 12), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 mese (%)' },
     { id: 'ra3m', calc: (r) => raVal(r, 0.25), fmt: 'ra', size: 176, label: 'Rialzo atteso 3 mesi (%)' },
@@ -3742,7 +3920,7 @@
 
   let paintErr = ''; // ultimo errore di disegno: lo riporta la verifica automatica
   function paintPerf() {
-    document.querySelectorAll('[role="gridcell"][data-column-id^="perf"], [role="gridcell"][data-column-id^="exp"], [role="gridcell"][data-column-id="pxNav"], [role="gridcell"][data-column-id^="trend"], [role="gridcell"][data-column-id^="m2"], [role="gridcell"][data-column-id^="ra"], [role="gridcell"][data-column-id^="tsRec"], [role="gridcell"][data-column-id^="tsInt"], [role="gridcell"][data-column-id^="tsLun"], [role="gridcell"][data-column-id="tsTR"], [role="gridcell"][data-column-id="tsTL"]').forEach((c) => {
+    document.querySelectorAll('[role="gridcell"][data-column-id^="perf"], [role="gridcell"][data-column-id^="exp"], [role="gridcell"][data-column-id="pxNav"], [role="gridcell"][data-column-id^="trend"], [role="gridcell"][data-column-id^="m2"], [role="gridcell"][data-column-id^="ra"], [role="gridcell"][data-column-id^="dIn"], [role="gridcell"][data-column-id^="tsRec"], [role="gridcell"][data-column-id^="tsInt"], [role="gridcell"][data-column-id^="tsLun"], [role="gridcell"][data-column-id="tsTR"], [role="gridcell"][data-column-id="tsTL"]').forEach((c) => {
       const pc = PERF_BY_ID[c.getAttribute('data-column-id')];
       if (!pc) return;
       const r = c.closest('[data-row-id]');
@@ -3762,6 +3940,7 @@
     const sc = pc.fmt === 'score', nv = pc.fmt === 'nav', cv = pc.fmt === 'conv';
     if (pc.fmt === 'm2' || pc.fmt === 'm2s') { paintM2(c, pc, row); return; }
     if (pc.fmt === 'tp') { paintTp(c, pc, row); return; }
+    if (pc.fmt === 'intra') { paintIntra(c, pc, row); return; }
     if (pc.fmt === 'marg' || pc.fmt === 'gp' || pc.fmt === 'sf') { paintInd(c, pc, row); return; }
     if (pc.fmt === 'raN') {
       const z = raAnni(row, pc.anni);
@@ -3850,6 +4029,8 @@
       const t9 = v === undefined ? '…' : !num9 ? 'n.d.' : uno(v) + '% · ' + uno(net) + ' − ' + dd.toFixed(1).replace('.', ',');
       const tip9 = num9 ? 'Netto atteso a ' + anniTxt(pc.hn) + ': ' + fmtN(net) + '% = ' + euroTxt(net) +
         '\nMassimo ribasso osservato in ' + anniTxt(pc.hr) + ': ' + dd.toFixed(2).replace('.', ',') + '% (dal massimo al minimo successivo, prezzi Trade Republic)' +
+        ((ri9) => !ri9 ? '' : ri9.da === 'gemelli' ? '\nStoria di questo ETF più corta di ' + anniTxt(pc.hr) + ': ribasso mediano di ' + ri9.n + ' ETF sullo stesso indice (es. ' + ri9.es + ').'
+          : '\nStoria di questo ETF più corta di ' + anniTxt(pc.hr) + ': ribasso dalla quotazione (' + String(ri9.anni).replace('.', ',') + ' anni), può essere sottostimato.')(ribInfo.get(String(row.isin || row.id) + '|' + pc.hr)) +
         '\nDifferenza: ' + fmtN(v) + '%' +
         '\nNella cella: differenza · netto − ribasso. Più è alta, meglio è.' +
         '\nSotto zero: il calo già visto è più grande del guadagno stimato.' +
@@ -5012,7 +5193,7 @@
      Non si tocca cio che non si sa valutare (leva, derivati, titoli fuori elenco, dati mancanti o vecchi).
      Prima di qualsiasi modifica l'elenco di partenza viene salvato. Chi viene tolto a mano non viene rimesso. */
   const WL_API = 'https://api.traderepublic.com/api-gateway/watchlists/api/v2/watchlists';
-  const PREF = { scrive: true, toglie: false, ogni: 30 * 60e3, ra: 12, n3: 20, raTiene: 10, n3Tiene: 15, cr: 10, crTiene: 6, calo: -3, vecchia: 6 * 3600e3, max: 1000, stime: 300 };
+  const PREF = { scrive: true, toglie: false, ogni: 30 * 60e3, ra: 12, n3: 20, raTiene: 10, n3Tiene: 15, cr: 10, crTiene: 6, calo: -3, vecchia: 6 * 3600e3, max: 1000, stime: 300, giorno: 2, giornoEta: 45 * 60e3 };
   async function wlReq(path, method, body) {
     const hd = new Headers(wlHdr || ultimiHdr || {});
     if (body) hd.set('content-type', 'application/json'); else hd.delete('content-type');
@@ -5041,6 +5222,24 @@
       items: it.items.filter((x) => x && x.isin).map((x) => [String(x.isin), String(x['core.shortName'] || x.name || x.isin).slice(0, 40)]),
       completa: !(Number(it.total) > it.items.length) };
   }
+  const GIORNO_NOME = 'Rialzo giorno > 2%', GIORNO_RE = /^\s*rialzo giorno/i;
+  async function prefLista2(principale) {
+    const trova = (j) => {
+      const tutte = Array.isArray(j) ? j : (j && (j.data || j.items)) || [];
+      return tutte.find((x) => x && x.id && x.type === 'MANUAL' && !(x.rank < 0) && String(x.id) !== principale && GIORNO_RE.test(String(x.name || '')));
+    };
+    let l = trova(await wlReq(''));
+    if (!l) {
+      const ko = +localStorage.getItem('trsort.pref.giorno.ko') || 0;
+      if (Date.now() - ko < 6 * 3600e3) throw new Error('elenco «' + GIORNO_NOME + '» assente: crealo in Trade Republic con questo nome');
+      try { await wlReq('', 'POST', { name: GIORNO_NOME }); } catch (e) { /* sotto */ }
+      l = trova(await wlReq(''));
+      if (!l) { try { localStorage.setItem('trsort.pref.giorno.ko', String(Date.now())); } catch (e) { /* spazio pieno */ } throw new Error('elenco «' + GIORNO_NOME + '» non creato da Trade Republic: crealo a mano con questo nome'); }
+    }
+    const it = await wlReq('/' + l.id + '/items?pageSize=1000');
+    if (!it || !Array.isArray(it.items)) throw new Error('elenco «' + GIORNO_NOME + '» non leggibile');
+    return { id: String(l.id), nome: String(l.name || ''), items: it.items.filter((x) => x && x.isin).map((x) => String(x.isin)), completa: !(Number(it.total) > it.items.length) };
+  }
   let prefCr = { t: 0, l: [] };
   async function prefCripto() {
     if (prefCr.l.length && Date.now() - prefCr.t < 6 * 3600e3) return prefCr.l;
@@ -5064,9 +5263,9 @@
     // mai titoli quasi senza scambi, anche se il filtro di TR non e arrivato
     return l.filter((r) => { const v = SN(r, 'technical.trAvgDailyValueTraded5d'); return v === null || v >= 1e4; });
   }
-  async function prefPerf(isins) {
-    const now = Date.now();
-    const want = isins.filter((i) => { const e = perf[i]; return !e || e.f || now - e.t > PREF.vecchia; });
+  async function prefPerf(isins, eta) {
+    const now = Date.now(), max = eta || PREF.vecchia;
+    const want = isins.filter((i) => { const e = perf[i]; return !e || e.f || now - e.t > max; });
     let k = 0, done = 0;
     const lavora = async () => {
       while (k < want.length && ws && ws.readyState === 1) {
@@ -5152,6 +5351,9 @@
       ['Cripto', cr.map(([i, nome]) => [i, { isin: i, name: nome }]), true, 10]
     ];
     await prefPerf(classi.flatMap((c) => c[1].map((z) => z[0])));
+    // RIALZO DEL GIORNO: la variazione giornaliera cambia di continuo, quindi chi e sopra l'1% si rilegge se ha piu di 30 minuti
+    const borsa = marketOpen(t0);
+    if (borsa) await prefPerf(classi.slice(0, 2).flatMap((c) => c[1].map((z) => z[0])).filter((i) => { const p = perf[i]; return p && !p.f && typeof p.d === 'number' && p.d > PREF.giorno - 1; }), 30 * 60e3);
     if (!ws || ws.readyState !== 1) throw new Error('collegamento prezzi caduto: nessuna modifica');
     const lista = await prefLista(), presenti = new Set(lista.items.map((x) => x[0]));
     // prima le azioni gia in elenco, poi quelle vicine alle soglie, dalla piu alta
@@ -5192,18 +5394,44 @@
       // prima gli esclusi: se non si salvano, la memoria resta com'era
       memoria = prefScrivi('trsort.pref.esclusi', [...esclusi]) && prefScrivi(chiaveVisti, [...visti]);
     }
-    const rifiutati = prefLeggi('trsort.pref.rifiutati', {});
+    const rifiutati = prefLeggi('trsort.pref.rifiutati2', {});
     const fortiPrima = new Set(prefLeggi('trsort.pref.forti', []));
     const attuali = lista.items.map(([i, nome]) => { const z = voti.get(i); return [i, z && nome === i ? z.nome : nome, z ? z.classe : '-', z && z.completa ? z.v.s : 'ignoto', z ? z.v.ra : null, z ? z.v.n : null]; });
     const togli = attuali.filter((a) => a[3] === 'debole' || (a[3] === 'tiene' && !fortiPrima.has(a[0])));
     const candidati = [...voti].filter(([i, z]) => z.completa && z.v.s === 'forte' && !presenti.has(i) && !esclusi.has(i) && !recenti.has(i) && !(t0 - rifiutati[i] < 86400e3))
       .sort((a, b) => b[1].v.ra - a[1].v.ra).map(([i, z]) => [i, z.nome, z.classe, z.v.ra, z.v.n]);
+    // RIALZO DEL GIORNO (utente 8/12/2026): ETF e azioni con variazione giornaliera Trade Republic oltre il 2,0%.
+    // Solo a borsa aperta e con un prezzo di meno di 45 minuti; variazioni oltre il 60% sono dati rotti.
+    const giaC = new Set(candidati.map((c) => c[0])), giorno = [];
+    if (borsa) for (const [nome, l] of classi.slice(0, 2)) for (const [i, r] of l) {
+      const p = perf[i];
+      if (giaC.has(i) || presenti.has(i) || esclusi.has(i) || recenti.has(i) || t0 - rifiutati[i] < 86400e3) continue;
+      if (!p || p.f || typeof p.d !== 'number' || !(p.d > PREF.giorno) || p.d > 60 || !(p.px > 0) || Date.now() - p.t > PREF.giornoEta) continue;
+      giaC.add(i);
+      giorno.push([i, String(r.name || r['core.shortName'] || i).slice(0, 40), nome, typeof raVal(r, 1) === 'number' ? raVal(r, 1) : null, typeof m2Val(r, 3) === 'number' ? m2Val(r, 3) : null, p.d]);
+    }
+    giorno.sort((x, y) => y[5] - x[5]);
+    let l2 = null, giornoAgg = [];
+    if (giorno.length) {
+      try {
+        l2 = await prefLista2(lista.id);
+        const in2 = new Set(l2.items), ch2 = 'trsort.pref.visti2.' + l2.id, visti2 = new Set(prefLeggi(ch2, [])), escl2 = new Set(prefLeggi('trsort.pref.esclusi2', []));
+        if (l2.completa) {
+          // tolto a mano dall'elenco del giorno: non rientra
+          for (const i of visti2) if (!in2.has(i)) { escl2.add(i); visti2.delete(i); }
+          for (const i of in2) { visti2.add(i); escl2.delete(i); }
+          if (!prefScrivi('trsort.pref.esclusi2', [...escl2]) || !prefScrivi(ch2, [...visti2])) throw new Error('spazio pieno');
+          giornoAgg = giorno.filter((g) => !in2.has(g[0]) && !escl2.has(g[0])).slice(0, Math.max(0, 500 - l2.items.length));
+        }
+      } catch (e) { l2 = { errore: String((e && e.message) || e).slice(0, 140) }; }
+    }
     // l'elenco ha un limite: entrano i migliori che ci stanno
-    const aggiungi = candidati.slice(0, Math.max(0, PREF.max - lista.items.length));
+    const pieno = prefLeggi('trsort.pref.pieno', null), maxL = pieno && pieno.id === lista.id && pieno.n > 0 ? Math.min(PREF.max, pieno.n) : PREF.max;
+    const aggiungi = candidati.slice(0, Math.max(0, maxL - lista.items.length));
     const dopo = lista.items.length + aggiungi.length - (PREF.toglie ? togli.length : 0);
     const motivo = !lista.completa ? 'elenco letto solo in parte' : cambiata ? 'l\'elenco Preferiti non e piu quello di prima'
-      : vuota ? 'elenco risultato vuoto' : !memoria ? 'spazio pieno' : !conti.some((c) => c[3]) ? 'dati incompleti' : null;
-    return { ok: !motivo, motivo, primi, lista, attuali, togli, aggiungi, senzaPosto: candidati.length - aggiungi.length, conti, dopo, voti, esclusi, senzaStime: senzaStime.size };
+      : vuota ? 'elenco risultato vuoto' : !memoria ? 'spazio pieno' : !conti.some((c) => c[3]) && !giornoAgg.length ? 'dati incompleti' : null;
+    return { ok: !motivo, motivo, primi, lista, attuali, togli, aggiungi, giorno: giorno.length, l2, giornoAgg, senzaPosto: candidati.length - aggiungi.length, limite: maxL, conti, dopo, voti, esclusi, senzaStime: senzaStime.size };
   }
   function prefScrivi(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
   async function prefApplica(pl) {
@@ -5217,7 +5445,7 @@
     for (const [i, z] of pl.voti) if (z.completa && z.v.s === 'forte') forti.add(i); else if (z.completa && z.v.s === 'debole') forti.delete(i);
     const memoria = prefScrivi('trsort.pref.forti', [...forti]);
     const chiaveVisti = 'trsort.pref.visti.' + pl.lista.id, visti = new Set(prefLeggi(chiaveVisti, []));
-    const rifiutati = prefLeggi('trsort.pref.rifiutati', {});
+    const rifiutati = prefLeggi('trsort.pref.rifiutati2', {});
     for (const i of Object.keys(rifiutati)) if (!(Date.now() - rifiutati[i] < 86400e3)) delete rifiutati[i];
     const fatti = { aggiunti: [], tolti: [], rifiutati: 0, errore: memoria ? null : 'spazio pieno: nessuna aggiunta' };
     let guasti = 0;
@@ -5231,7 +5459,11 @@
       } catch (e) {
         fatti.errore = String((e && e.message) || e).slice(0, 100);
         // rifiuto del singolo strumento: si salta e si riprova domani
-        if (method === 'POST' && [400, 404, 409, 422].includes(e.stato) && fatti.rifiutati < 20) { fatti.rifiutati++; rifiutati[voce[0]] = Date.now(); fatti.perche = e.corpo || null; }
+        // elenco pieno: TR non accetta altri strumenti; ci si ferma e si ricorda il limite (lo strumento non e rifiutato)
+        if (method === 'POST' && e.stato === 422 && /too-many-watchlist-items/i.test(e.corpo || '')) {
+          guasti = 3; fatti.pieno = true;
+          prefScrivi('trsort.pref.pieno', { id: pl.lista.id, n: pl.lista.items.length + fatti.aggiunti.length, t: Date.now() });
+        } else if (method === 'POST' && [400, 404, 409, 422].includes(e.stato) && fatti.rifiutati < 20) { fatti.rifiutati++; rifiutati[voce[0]] = Date.now(); fatti.perche = e.corpo || null; }
         // 401 e 405 = accesso o controllo di TR da rinnovare: ci si ferma, si riprova al giro dopo
         else guasti = e.stato === 401 || e.stato === 405 ? 3 : guasti + 1;
       }
@@ -5240,12 +5472,34 @@
     // prima le aggiunte: se si interrompe, l'elenco non resta ridotto
     if (memoria) for (const a of pl.aggiungi) await passo(a, '/' + pl.lista.id + '/items', 'POST', { instrument_id: a[0], item_rank: -1 }, fatti.aggiunti);
     if (PREF.toglie) for (const a of pl.togli) await passo(a, '/' + pl.lista.id + '/items/' + a[0], 'DELETE', null, fatti.tolti);
-    prefScrivi('trsort.pref.rifiutati', rifiutati);
+    fatti.giorno = [];
+    if (memoria && pl.l2 && pl.l2.id && pl.giornoAgg.length) {
+      const ch2 = 'trsort.pref.visti2.' + pl.l2.id, visti2 = new Set(prefLeggi(ch2, []));
+      let g2 = 0;
+      for (const v of pl.giornoAgg) {
+        if (g2 >= 3) break;
+        try {
+          await wlReq('/' + pl.l2.id + '/items', 'POST', { instrument_id: v[0], item_rank: -1 });
+          fatti.giorno.push(v); visti2.add(v[0]); g2 = 0;
+          if (!prefScrivi(ch2, [...visti2])) break;
+        } catch (e) {
+          fatti.erroreGiorno = String((e && e.message) || e).slice(0, 100) + (e && e.corpo ? ' ' + String(e.corpo).slice(0, 80) : '');
+          if (e.stato === 401 || e.stato === 405 || (e.stato === 422 && /too-many/i.test(e.corpo || ''))) break;
+          if (![400, 404, 409, 422].includes(e.stato)) g2++;
+        }
+        await sleep(300);
+      }
+    }
+    prefScrivi('trsort.pref.rifiutati2', rifiutati);
     if (fatti.tolti.length) prefScrivi('trsort.pref.tolti', prefLeggi('trsort.pref.tolti', []).concat(fatti.tolti.map((a) => [Date.now(), a[0], a[1]])).slice(-600));
-    if (fatti.aggiunti.length || fatti.tolti.length) {
+    if (fatti.giorno.length) {
+      const nomi2 = (l) => l.slice(0, 8).map((a) => a[1] + ' +' + String(r2(a[5])).replace('.', ',') + '%').join(', ') + (l.length > 8 ? ' e altri ' + (l.length - 8) : '');
+      pfPush('📈 ' + GIORNO_NOME + ': ' + fatti.giorno.length + ' aggiunti', nomi2(fatti.giorno) + '\nVariazione del giorno Trade Republic. Dato del passato, non un consiglio.', 'tr-giorno');
+    }
+    if (fatti.aggiunti.length || fatti.tolti.length || fatti.giorno.length) {
       try { const qc = qClient(); if (qc) qc.invalidateQueries({ predicate: (x) => /watchlist/i.test(JSON.stringify(x.queryKey || '')) }); } catch (e) { /* si aggiorna alla prossima apertura */ }
       const nomi = (l) => l.slice(0, 8).map((a) => a[1]).join(', ') + (l.length > 8 ? ' e altri ' + (l.length - 8) : '');
-      pfPush('⭐ Preferiti aggiornati: ' + fatti.aggiunti.length + ' aggiunti, ' + fatti.tolti.length + ' tolti',
+      if (fatti.aggiunti.length || fatti.tolti.length) pfPush('⭐ Preferiti aggiornati: ' + fatti.aggiunti.length + ' aggiunti, ' + fatti.tolti.length + ' tolti',
         (fatti.aggiunti.length ? 'Aggiunti: ' + nomi(fatti.aggiunti) + '\n' : '') + (fatti.tolti.length ? 'Tolti: ' + nomi(fatti.tolti) + '\n' : '') + 'Stime del modello, non consigli.', 'tr-preferiti');
     }
     return fatti;
@@ -5253,16 +5507,16 @@
   let prefBusy = false, prefUlt = Date.now() - PREF.ogni + 90e3, prefRap = null;
   async function prefUnGiro() {
     // un solo giro alla volta anche con piu finestre aperte
-    const chiaveUlt = 'trsort.pref.ult3.' + PREF.ra + '-' + PREF.n3, ult = +localStorage.getItem(chiaveUlt) || 0;
+    const chiaveUlt = 'trsort.pref.ult3.' + PREF.ra + '-' + PREF.n3 + '-g' + PREF.giorno + '-l2', ult = +localStorage.getItem(chiaveUlt) || 0;
     if (Date.now() - ult < PREF.ogni - 60e3) return false;
     try { localStorage.setItem(chiaveUlt, String(Date.now())); } catch (e) { /* spazio pieno */ }
     try {
       const pl = await prefPiano();
       const fatti = PREF.scrive && pl.ok ? await prefApplica(pl) : null;
       prefRap = { t: Date.now(), primi: pl.primi, scrive: PREF.scrive, toglie: PREF.toglie, ok: pl.ok, motivo: pl.motivo, lista: pl.lista.nome, elenchi: pl.lista.elenchi, completaLista: pl.lista.completa, conti: pl.conti, dopo: pl.dopo,
-        senzaStime: pl.senzaStime, senzaPosto: pl.senzaPosto, esclusi: pl.esclusi.size, attuali: pl.attuali, togli: pl.togli.map((a) => a[0]), nAggiungi: pl.aggiungi.length, aggiungi: pl.aggiungi.slice(0, 300),
-        fatti: fatti && { aggiunti: fatti.aggiunti.length, tolti: fatti.tolti.length, rifiutati: fatti.rifiutati, errore: fatti.errore, perche: fatti.perche || null },
-        inAttesa: Object.keys(prefLeggi('trsort.pref.rifiutati', {})).length };
+        senzaStime: pl.senzaStime, senzaPosto: pl.senzaPosto, esclusi: pl.esclusi.size, attuali: pl.attuali, togli: pl.togli.map((a) => a[0]), nAggiungi: pl.aggiungi.length, nGiorno: pl.giorno, elencoGiorno: pl.l2 ? (pl.l2.errore || pl.l2.nome + ' (' + pl.l2.items.length + ')') : null, nGiornoAgg: pl.giornoAgg.length, aggiungi: pl.aggiungi.slice(0, 300),
+        limite: pl.limite, fatti: fatti && { giorno: fatti.giorno.length, erroreGiorno: fatti.erroreGiorno || null, pieno: !!fatti.pieno, aggiunti: fatti.aggiunti.length, tolti: fatti.tolti.length, rifiutati: fatti.rifiutati, errore: fatti.errore, perche: fatti.perche || null },
+        inAttesa: Object.keys(prefLeggi('trsort.pref.rifiutati2', {})).length };
     } catch (e) {
       prefRap = { t: Date.now(), errore: String((e && e.message) || e).slice(0, 150) };
       try { localStorage.setItem(chiaveUlt, String(Date.now() - PREF.ogni + 3 * 60e3)); } catch (_) { /* spazio pieno */ }

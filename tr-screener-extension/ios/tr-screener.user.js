@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612081714
+// @version      5.1.202612081754
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -1298,7 +1298,11 @@
     [w, fra(m, w), fra(m3, m), fra(y, m3)].forEach((v, i) => { if (v !== null) { s += CR.pesi[i] * crSat(v * CR.molt[i]); wt += CR.pesi[i]; } });
     if (wt < 0.45) return null;
     const G1 = CR.k1 * s / wt;
-    const lunghi = [[p.y, 1], [p.y3, 3], [p.y5, 5]].filter(([v]) => n(v) !== null).map(([v, a]) => crSat((Math.pow(1 + Math.max(v, -99) / 100, 1 / a) - 1) * 100));
+    // A chi non ha tanta storia Trade Republic mette in «3 anni» e «5 anni» il rendimento dalla prima quotazione (a volte
+    // assurdo, +3000%): non sono 3 o 5 anni veri. Uguali fra loro = storia sotto i 3 anni; poi decide la durata dello storico.
+    const st = trC[isin], span = st && st.span > 0 ? st.span : null, giovane = p.y3 === p.y5;
+    const y3 = giovane || (span !== null && span < 1050) ? null : p.y3, y5 = giovane || (span !== null && span < 1750) ? null : p.y5;
+    const lunghi = [[p.y, 1], [y3, 3], [y5, 5]].filter(([v]) => n(v) !== null).map(([v, a]) => crSat((Math.pow(1 + Math.max(v, -99) / 100, 1 / a) - 1) * 100));
     let G2 = lunghi.length ? CR.k2 * lunghi.reduce((a, b) => a + b, 0) / lunghi.length : 0;
     if (G1 < 0 && G2 > 0) G2 *= clamp(1 + G1 / 8, 0, 1);
     if (m3 < 0 && G2 > 0) G2 *= clamp(1 + m3 / 20, 0, 1);
@@ -1411,6 +1415,194 @@
     const e = raStima(r);
     return e === undefined ? undefined : e.P === null ? null : r2((Math.pow(1 + e.P / 100, h) - 1) * 100);
   }
+  // TARGET PRICE (utente 8/12/2026). Azioni: media degli obiettivi degli analisti, data da Trade Republic. ETF: Trade
+  // Republic non la da - prezzo TR x (1 + rialzo di PREZZO atteso a 12 mesi del modello). Il target resta fermo, il prezzo
+  // live si muove: margine e differenza seguono il prezzo. undefined = in caricamento, { t: null, why } = non calcolabile.
+  const TP_SEC = 20e3;
+  const liveTk = new Map(); // isin -> { px, t }: ultimo prezzo TR chiesto per le righe a schermo con queste colonne
+  function tpDati(r) {
+    if (!r) return undefined;
+    const etf = isEtfRow(r), isin = String(r.isin || r.id || ''), X = convPx(r, etf), k = liveTk.get(isin), p = perf[isin];
+    const base = SN0(r, etf ? 'price' : 'technical.quoteLastPriceToday');
+    // prezzo live = prezzo Trade Republic in euro (anche se quello della riga dello screener e vecchio o diverso)
+    const tr = p && !p.f && p.px > 0 && p.t > LIVE_T0 ? p : null;
+    const fresco = k && (!tr || k.t >= tr.t) ? k : null;
+    const px = fresco ? fresco.px : tr ? tr.px : X.P, ora = fresco ? fresco.t : tr ? tr.t : X.t;
+    const no = (why) => ({ t: null, why, etf, px, ora });
+    let t = null, e = null, n = null;
+    if (etf) {
+      e = raStima(r);
+      if (!e || (!perf[isin] && e.P === null)) return undefined;
+      if (e.P === null) return no(e.why);
+      // il target parte dal prezzo con cui e fatta la stima, non da ogni singolo tick: resta fermo, il prezzo si muove
+      const rif = tr ? tr.px : X.P > 0 ? X.P : px;
+      if (!(rif > 0)) return perf[isin] ? no('prezzo Trade Republic non disponibile') : undefined;
+      t = rif * (1 + e.P / 100);
+    } else {
+      const tg = SN(r, 'fundamental.targetPrice');
+      if (!(tg > 0)) return 'fundamental.targetPrice' in r ? no('Trade Republic non ha un prezzo obiettivo degli analisti per questa azione') : undefined;
+      if (!(px > 0)) return no('prezzo Trade Republic non disponibile');
+      // prezzo della riga molto diverso da quello TR (ne oggi ne alla chiusura di ieri): altra valuta, obiettivo in proporzione
+      const ieri = tr && typeof tr.d === 'number' && tr.d > -90 ? tr.px / (1 + tr.d / 100) : null;
+      const altra = base > 0 && Math.abs(px / base - 1) > 0.15 && !(ieri && Math.abs(ieri / base - 1) <= 0.05);
+      t = altra ? px * tg / base : tg;
+      const f = fwdC[isin];
+      n = f && f.n > 0 ? f.n : null;
+    }
+    if (!(px > 0)) return no('prezzo Trade Republic non disponibile');
+    const marg = (t / px - 1) * 100;
+    if (!etf && (marg > 200 || marg < -90)) return no('obiettivo non coerente col prezzo (dato rotto o in altra valuta)');
+    return { t, px, ora, etf, e, n, marg: r2(marg), diff: px - t };
+  }
+  const tpFmt2 = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const tpFmt4 = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR', minimumFractionDigits: 4, maximumFractionDigits: 4 });
+  const tpEur = (v) => (Math.abs(v) < 1 ? tpFmt4 : tpFmt2).format(v);
+  const tpVal = (r, segno) => { const z = tpDati(r); return z === undefined ? undefined : z.t === null ? null : r2(segno * z.marg); };
+  function paintTp(c, pc, row) {
+    const z = tpDati(row);
+    let s = c.querySelector('.trsort-pv');
+    if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
+    let txt = '…', col = '', tip = '';
+    if (z && z.t === null) { txt = 'n.d.'; tip = 'Target price non disponibile: ' + z.why; }
+    else if (z) {
+      const quando = z.ora ? ' (alle ' + oraTxt(z.ora) + ')' : '';
+      col = z.marg > 0 ? '#138a43' : z.marg < 0 ? '#d32f2f' : '';
+      if (pc.diff) {
+        txt = (z.diff > 0 ? '+' : '') + tpEur(z.diff) + ' · ' + fmtN(-z.marg) + '%';
+        tip = 'Prezzo live ' + tpEur(z.px) + quando + ' − target price ' + tpEur(z.t) + ' = ' + (z.diff > 0 ? '+' : '') + tpEur(z.diff) +
+          '\nIn percentuale sul prezzo live: ' + fmtN(-z.marg) + '%' +
+          '\nNegativo (verde): il prezzo è sotto il target. Positivo (rosso): lo ha già superato.' +
+          (z.etf ? '\nPer gli ETF il target è una stima del modello, non un dato di mercato.' : '') +
+          '\nOrdinando e filtrando si usa la percentuale.';
+      } else {
+        txt = tpEur(z.t) + ' · ' + fmtN(z.marg) + '%' + (z.etf ? ' stima' : '');
+        const an = z.e && z.e.an;
+        tip = (z.etf
+          ? 'Target price a 12 mesi: ' + tpEur(z.t) + ' = STIMA DEL MODELLO (Trade Republic non dà un target price per gli ETF)' +
+            '\nCalcolo: prezzo TR × (1 + rialzo di prezzo atteso ' + fmtN(z.e.P) + '%). Dividendi esclusi.' +
+            '\nFonte della stima: ' + z.e.src +
+            (an && an.up !== null && an.up !== undefined && an.cov ? '\nPer confronto, obiettivi degli analisti sui titoli contenuti: ' + fmtN(an.up) + '% (coprono il ' + Math.round(an.cov * 100) + '% del fondo)' : '')
+          : 'Target price degli analisti (media, dato Trade Republic): ' + tpEur(z.t) + (z.n ? ' · ' + z.n + ' giudizi' : '')) +
+          '\nPrezzo live: ' + tpEur(z.px) + quando +
+          '\nDa qui al target: ' + fmtN(z.marg) + '%' +
+          '\nOrdinando e filtrando si usa questa percentuale.' +
+          '\nNon è una garanzia e non è un consiglio.';
+      }
+    }
+    if (s.textContent !== txt) s.textContent = txt;
+    if (s.style.color !== col) s.style.color = col;
+    tip = entro(tip);
+    if (c.title !== tip) c.title = tip;
+  }
+  // INDICATORI DELL'UTENTE (8/12/2026). Rapporto guadagno/perdita a 52 settimane = (massimo - prezzo) / (prezzo - minimo).
+  // Al minimo la divisione non esiste (spazio verso l'alto, niente sotto): vale 999 e si scrive «al minimo».
+  function gp52(r) {
+    if (!r) return undefined;
+    const etf = isEtfRow(r), isin = String(r.isin || r.id || ''), X = convPx(r, etf), k = liveTk.get(isin);
+    const no = (why) => ({ v: null, why });
+    if (!(X.P > 0 && X.H > 0 && X.L > 0)) return perf[isin] ? no('prezzo, massimo o minimo a 52 settimane non disponibili') : undefined;
+    let P = X.P, H = X.H, L = X.L;
+    if (k && X.t && k.t > X.t && Math.abs(k.px / P - 1) <= 0.15) { P = k.px; H = Math.max(H, P); L = Math.min(L, P); }
+    if (!(H > L)) return no('massimo e minimo a 52 settimane uguali');
+    // dato rotto di Trade Republic: oggi risulterebbe sotto il massimo molto piu di quanto sia mai sceso in un anno
+    const e = trC[isin], dd = e && e.y && e.y.dd !== undefined ? Math.abs(e.y.dd) : null;
+    if (H / L > 30 || (dd !== null && (1 - P / H) * 100 > dd + 25)) return no('massimo o minimo a 52 settimane di Trade Republic non coerenti con lo storico');
+    const su = Math.max(0, H - P), giu = Math.max(0, P - L), alMin = giu <= P * 0.001;
+    return { v: r2(alMin ? 999 : Math.min(999, su / giu)), P, H, L, su, giu, alMin, src: X.src };
+  }
+  const gp52Val = (r) => { const z = gp52(r); return z === undefined ? undefined : z.v; };
+  // Scenario sfavorevole dell'utente = netto atteso - volatilita. Volatilita = quella degli scenari dell'app; il netto a
+  // 3 e 5 anni e di tutto il periodo, quindi anche la volatilita e del periodo (annua x radice degli anni).
+  function sfUt(r, h) {
+    if (!r) return undefined;
+    const net = m2Val(r, h);
+    if (net === undefined) return undefined;
+    const z = net === null ? null : scenari(r, h);
+    if (!z) return { v: null, net };
+    const vol = z.sig * Math.sqrt(h) * 100;
+    return { v: r2(net - vol), net, vol, z };
+  }
+  const sfUtVal = (r, h) => { const x = sfUt(r, h); return x === undefined ? undefined : x.v; };
+  function paintInd(c, pc, row) {
+    let s = c.querySelector('.trsort-pv');
+    if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
+    let txt = '…', col = '', tip = '';
+    const due = (n) => n.toFixed(2).replace('.', ',');
+    if (pc.fmt === 'marg') {
+      const z = tpDati(row);
+      if (z && z.t === null) { txt = 'n.d.'; tip = 'Margine non calcolabile: ' + z.why; }
+      else if (z) {
+        txt = fmtN(z.marg) + '%';
+        col = z.marg > 0 ? '#138a43' : z.marg < 0 ? '#d32f2f' : '';
+        tip = 'Margine verso il prezzo obiettivo = (obiettivo − prezzo) ÷ prezzo × 100' +
+          '\n(' + tpEur(z.t) + ' − ' + tpEur(z.px) + ') ÷ ' + tpEur(z.px) + ' × 100 = ' + fmtN(z.marg) + '%' +
+          (z.etf ? '\nPer gli ETF il prezzo obiettivo è la STIMA DEL MODELLO: Trade Republic non lo dà.' : '\nPrezzo obiettivo = media degli analisti (Trade Republic).') +
+          '\nPiù alto = meglio.';
+      }
+    } else if (pc.fmt === 'gp') {
+      const z = gp52(row);
+      if (z && z.v === null) { txt = 'n.d.'; tip = 'Rapporto non calcolabile: ' + z.why; }
+      else if (z) {
+        txt = z.alMin ? 'al minimo' : z.v > 99 ? '> 99' : due(z.v);
+        col = z.v >= 1 ? '#138a43' : '#d32f2f';
+        tip = 'Rapporto guadagno/perdita a 52 settimane = (massimo − prezzo) ÷ (prezzo − minimo)' +
+          '\nMassimo ' + tpEur(z.H) + ' · prezzo ' + tpEur(z.P) + ' · minimo ' + tpEur(z.L) +
+          '\n' + tpEur(z.su) + ' ÷ ' + tpEur(z.giu) + (z.alMin ? ' (prezzo al minimo: in testa alla colonna)' : ' = ' + due(z.v)) +
+          '\nPiù alto = più vicino al minimo dell\'anno. Sopra 1: fino al massimo c\'è più strada che fino al minimo.' +
+          '\nAttenzione: in cima finiscono gli strumenti che sono scesi. Non è una previsione di risalita.' +
+          '\nFonte: ' + z.src + '.';
+      }
+    } else {
+      const x = sfUt(row, pc.hs);
+      if (x && x.v === null) { txt = 'n.d.'; tip = 'Netto atteso non calcolabile per questo strumento'; }
+      else if (x) {
+        const uno = (n) => (n > 0 ? '+' : '') + n.toFixed(1).replace('.', ',');
+        txt = uno(x.v) + '% · ' + uno(x.net) + ' − ' + x.vol.toFixed(1).replace('.', ',');
+        col = x.v >= 0 ? '#138a43' : '#d32f2f';
+        tip = 'Scenario sfavorevole (formula tua) = netto atteso − volatilità, ' + anniTxt(pc.hs) +
+          '\nNetto atteso ' + fmtN(x.net) + '% − volatilità ' + due(x.vol) + '% = ' + fmtN(x.v) + '% (' + euroTxt(x.v) + ' su 10.000 €)' +
+          (pc.hs > 1 ? '\nVolatilità del periodo = annua ' + Math.round(x.z.sig * 100) + '% × radice di ' + pc.hs + ' (il netto è di tutti i ' + pc.hs + ' anni).' : '\nVolatilità annua usata dall\'app: ' + Math.round(x.z.sig * 100) + '%.') +
+          '\nPiù alto = meglio.' +
+          '\nNon è lo «sfavorevole» delle colonne Sfavorevole / moderato (1 caso su 10): lì ' + fmtN(x.z.sfav) + '%.' +
+          '\nStima, non garanzia: si può perdere di più.';
+      }
+    }
+    if (s.textContent !== txt) s.textContent = txt;
+    if (s.style.color !== col) s.style.color = col;
+    tip = entro(tip);
+    if (c.title !== tip) c.title = tip;
+  }
+  // prezzo live: per le righe a schermo con le colonne Target price si richiede il ticker TR (a mercato chiuso ogni 10 minuti)
+  const tkEx = new Map();
+  let tkBusy = false;
+  async function tpTicker() {
+    if (tkBusy || !ws || ws.readyState !== 1 || document.hidden) return 0;
+    const now = Date.now(), eta = marketOpen(now) ? TP_SEC : 600e3, voglio = new Set();
+    document.querySelectorAll('[role="gridcell"][data-column-id^="raTgt"]').forEach((c) => {
+      const r = c.closest('[data-row-id]'), i = r && r.getAttribute('data-row-id');
+      if (i && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) && !(liveTk.get(i) && now - liveTk.get(i).t < eta)) voglio.add(i);
+    });
+    const lista = [...voglio].slice(0, 80);
+    if (!lista.length) return 0;
+    tkBusy = true;
+    let k = 0, presi = 0;
+    const uno = async () => {
+      while (k < lista.length) {
+        const i = lista[k++];
+        let tk = await q({ type: 'ticker', id: i + '.' + (tkEx.get(i) || 'TIB') }, 4000);
+        if (!tk && !tkEx.has(i)) {
+          const he = await q({ type: 'homeInstrumentExchange', id: i }, 4000), ex = he && he.exchangeId;
+          if (ex) { tkEx.set(i, ex); if (ex !== 'TIB') tk = await q({ type: 'ticker', id: i + '.' + ex }, 4000); }
+        }
+        const px = tk && tk.last ? parseFloat(tk.last.price) : NaN;
+        if (px > 0) { liveTk.set(i, { px, t: Date.now() }); presi++; }
+      }
+    };
+    try { await Promise.all([uno(), uno(), uno(), uno()]); } finally { tkBusy = false; }
+    if (presi) paintPerf();
+    return presi;
+  }
+  setInterval(() => { tpTicker().catch(() => { tkBusy = false; }); }, 5000);
   const raRiga = (a) => ['1S', '1M', '3M', '1A'].map((n, i) => n + ' ' + fmtN(a[i]) + '%').join(' · ');
   function raTip(r) {
     const e = raStima(r);
@@ -2441,6 +2633,11 @@
   }
   const raAnniVal = (r, n) => { const z = raAnni(r, n); return z === undefined ? undefined : z.v; };
   const PERF_COLS = [
+    { id: 'raTgt', calc: (r) => tpVal(r, 1), fmt: 'tp', size: 200, label: 'Target price (€ · da qui al target %)' },
+    { id: 'raTgtD', calc: (r) => tpVal(r, -1), fmt: 'tp', diff: true, size: 200, label: 'Prezzo live − Target price (€ · %)' },
+    { id: 'raTgtM', calc: (r) => tpVal(r, 1), fmt: 'marg', size: 170, label: 'Margine verso il prezzo obiettivo (%)' },
+    { id: 'raTgtR', calc: (r) => gp52Val(r), fmt: 'gp', size: 190, label: 'Rapporto guadagno/perdita 52 settimane' },
+    ...[1, 3, 5].map((n) => ({ id: 'raSf' + n, calc: (r) => sfUtVal(r, n), hs: n, fmt: 'sf', size: 210, label: 'Scenario sfavorevole ' + (n === 1 ? '1 anno' : n + ' anni') + ': netto − volatilità (%)' })),
     { id: 'ra1w', calc: (r) => raVal(r, 1 / 52), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 settimana (%)' },
     { id: 'ra1m', calc: (r) => raVal(r, 1 / 12), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 mese (%)' },
     { id: 'ra3m', calc: (r) => raVal(r, 0.25), fmt: 'ra', size: 176, label: 'Rialzo atteso 3 mesi (%)' },
@@ -3454,6 +3651,8 @@
     const v = pc.calc ? pc.calc(row) : (e ? e[pc.key] : null);
     const sc = pc.fmt === 'score', nv = pc.fmt === 'nav', cv = pc.fmt === 'conv';
     if (pc.fmt === 'm2' || pc.fmt === 'm2s') { paintM2(c, pc, row); return; }
+    if (pc.fmt === 'tp') { paintTp(c, pc, row); return; }
+    if (pc.fmt === 'marg' || pc.fmt === 'gp' || pc.fmt === 'sf') { paintInd(c, pc, row); return; }
     if (pc.fmt === 'raN') {
       const z = raAnni(row, pc.anni);
       let s6 = c.querySelector('.trsort-pv');

@@ -95,11 +95,11 @@ const NEG = [
   ['obiettivo tagliato', /\b(cuts?|lowers?|slash(es)?|reduces?)\b[^.]{0,40}\b(price )?target|target[^.]{0,20}\b(cut|lowered)|taglia[^.]{0,30}(target|prezzo obiettivo)|abbassa[^.]{0,30}(target|obiettivo)/i],
   ['previsioni tagliate', /\b(cuts?|lowers?|slash(es)?|withdraws?|pulls?)\b[^.]{0,30}\b(guidance|outlook|forecast)|profit warning|guidance (cut|miss)|rivede al ribasso|taglia[^.]{0,30}(stime|guidance|previsioni)/i],
   ['conti sotto le attese', /\bmiss(es|ed)?\b[^.]{0,30}\b(estimates|expectations|forecasts?)|below (estimates|expectations)|disappoint|sotto (le )?(attese|stime)|delude/i],
-  ['indagine o causa', /\b(investigation|probe|subpoena|lawsuit|class action|sued|charges|fraud|indictment|antitrust)\b|indagin|inchiest|sequestr|class action|frode|denunci/i],
-  ['diluizione', /\b(stock|share|equity) offering|public offering|secondary offering|\bdilut|convertible notes?|at-the-market|aumento di capitale|collocamento/i],
+  ['indagine o causa', /\b(investigation|probe|subpoena|lawsuit|sued|charges|fraud|indictment)\b|\bantitrust\b[^.]{0,30}\b(probe|investigat|lawsuit|fine|charges|sues)|\bindagin|inchiest|sequestr|\bfrode\b|denunci/i],
+  ['diluizione', /\b(stock|share|equity|common) offering|public offering of (common )?(stock|shares)|secondary offering|\bdilut|at-the-market|accelerated bookbuild|aumento di capitale|collocamento[^.]{0,30}azion/i],
   ['dirigenti in uscita', /\b(ceo|cfo|chief executive|chief financial)\b[^.]{0,40}\b(resigns?|steps? down|departs?|ousted|fired|exit)|dimission|lascia l'incarico/i],
   ['crollo', /\b(plunge|plummet|tumble|sink|slump|crash|nosedive|tank)(s|ed|ing)?\b|\bshares? (fall|drop)\w* \d|crolla|affonda|tonfo|scivola/i],
-  ['problemi operativi', /\brecall\b|\bhalt(s|ed)?\b|\bfda\b[^.]{0,30}\b(rejects?|complete response)|warning letter|bankrupt|chapter 11|going concern|default|delist|short (seller|report)|restat|richiamo|fallimento|insolvenz/i],
+  ['problemi operativi', /\brecall\b|\bhalt(s|ed)?\b|\bfda\b[^.]{0,30}\b(rejects?|complete response)|warning letter|bankrupt|chapter 11|going concern|\bdefaults? on\b|delisting (notice|warning)|faces delisting|nasdaq (deficiency|notice)|non-?compliance notice|short (seller|report)|restat|richiamo|fallimento|insolvenz/i],
   ['vendite dei dirigenti', /insider[^.]{0,30}\b(sell|sold|sale)|\b(ceo|cfo|director|executive)\b[^.]{0,30}\b(sells?|sold)\b[^.]{0,20}shares/i]
 ];
 const POS = [
@@ -111,9 +111,14 @@ const POS = [
   ['offerta di acquisto', /\b(to be acquired|takeover bid|tender offer|agrees? to (be )?acquire)|\bopa\b|offerta pubblica di acquisto/i],
   ['approvazione o contratto', /\bfda approv|\bapproval\b|\bwins?\b[^.]{0,30}\bcontract|awarded|commessa|approvazione/i]
 ];
+// pubblicita degli studi legali americani («investors who lost money ... class action deadline»): non sono fatti nuovi
+const SPAM = /\b(investors? (who|that) (lost|suffered)|shareholders? (who|that) (lost|suffered)|reminds? (investors|shareholders)|lead plaintiff|class action (lawsuit )?(filed|deadline|reminder)|securities fraud lawsuit|rosen law|pomerantz|levi ?& ?korsinsky|bragar|faruqi|glancy|kessler topaz|bronstein|schall law|gross law|portnoy|hagens berman|robbins geller|bernstein liebhard|kirby mcinerney|block & leviton|investigation (on behalf|announced by)|encourages? (investors|shareholders))/i;
 const RUM = /\brumou?r|reportedly|people familiar|sources (say|said)|in talks|said to (be|consider)|explor(es|ing)[^.]{0,20}\b(sale|options)|indiscrezion|secondo (fonti|indiscrezioni)|voci di/i;
 function classifica(title) {
-  const neg = NEG.filter(([, re]) => re.test(title)).map(([c]) => c), pos = POS.filter(([, re]) => re.test(title)).map(([c]) => c);
+  if (SPAM.test(title)) return { neg: [], pos: [], rum: false, spam: true };
+  // cause chiuse, archiviate o vinte e via libera delle autorita: non sono notizie negative
+  const chiusa = /\bsettle(s|d|ment)?\b|\bdismiss(ed|es|al)\b|\bwins? (lawsuit|case|appeal)|\bdrops? (the |its )?(lawsuit|suit|case|charges)|\bcleared\b|\bclears\b|\bapprov|via libera|\bok d|archiviat|assolt/i.test(title);
+  const neg = NEG.filter(([c, re]) => re.test(title) && !(chiusa && c === 'indagine o causa')).map(([c]) => c), pos = POS.filter(([, re]) => re.test(title)).map(([c]) => c);
   return { neg, pos, rum: RUM.test(title) };
 }
 const normTit = (s) => String(s || '').toLowerCase().replace(/\s+-\s+[^-]{2,60}$/, '').replace(/[^a-z0-9àèéìòù ]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
@@ -149,19 +154,37 @@ async function secFilings(ticker) {
   return out;
 }
 // fatti confermati: stessa categoria da almeno 2 testate diverse negli ultimi 10 giorni, o documento ufficiale SEC
-function fatti(news, sec) {
+const STOPN = new Set(['inc', 'corp', 'corporation', 'company', 'co', 'plc', 'ltd', 'limited', 'holding', 'holdings', 'group', 'the', 'and', 'sa', 'ag', 'se', 'nv', 'spa', 'class', 'international', 'technologies', 'technology', 'aktiengesellschaft', 'de', 'la', 'il']);
+function chiavi(nome, s) {
+  const w = String(nome || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9& ]/g, ' ').split(/\s+/).filter((x) => x.length >= 3 && !STOPN.has(x));
+  const k = w.slice(0, 2); const t = String(s || '').split('.')[0];
+  return { k, t: t && t.length >= 2 ? t.toUpperCase() : null };
+}
+function parla(title, ch) {
+  if (!ch) return true;
+  if (ch.t && new RegExp('(^|[^A-Za-z0-9])\\$?' + ch.t.replace(/[^A-Z0-9]/g, '\\$&') + '([^A-Za-z0-9]|$)').test(title)) return true;
+  const t = title.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return ch.k.length ? ch.k.some((w) => t.includes(w)) : true;
+}
+function fatti(news, sec, ch) {
   const da = Date.now() - 10 * 864e5, cat = new Map();
   const add = (tipo, c, src, t, title) => { const k = tipo + '|' + c; const z = cat.get(k) || { tipo, cat: c, fonti: new Set(), t: 0, titoli: [] }; z.fonti.add(src); z.t = Math.max(z.t, t); if (z.titoli.length < 3) z.titoli.push(title); cat.set(k, z); };
-  for (const n of news) { if (!(n.t >= da)) continue; for (const c of n.cls.neg) add('neg', c, normSrc(n.src) || n.via, n.t, n.title); for (const c of n.cls.pos) add('pos', c, normSrc(n.src) || n.via, n.t, n.title); }
-  const uff = [];
+  for (const n of news) { if (!(n.t >= da) || !parla(n.title, ch)) continue; for (const c of n.cls.neg) add('neg', c, normSrc(n.src) || n.via, n.t, n.title); for (const c of n.cls.pos) add('pos', c, normSrc(n.src) || n.via, n.t, n.title); }
+  // documenti SEC (9/12): 424B3 e S-3 sono programmi di titoli o registrazioni generiche, l'8-K 5.02 copre anche nomine e
+  // compensi -> non contano da soli. 424B5 conta come emissione solo per chi ne deposita al massimo 2 al mese (le banche
+  // ne depositano decine per le obbligazioni strutturate). Un fatto per tipo, non uno per documento.
+  const uff = [], s30 = (sec || []).filter(([t]) => t >= Date.now() - 30 * 864e5), n424 = s30.filter(([, f]) => f === '424B5').length;
+  const una = (o) => { if (!uff.some((u) => u.cat === o.cat)) uff.push(o); };
   for (const [t, form, items] of sec || []) {
     if (!(t >= da)) continue;
-    if (/^(424B5|424B3|S-3|S-1)$/.test(form)) uff.push({ tipo: 'neg', cat: 'diluizione', fonti: ['SEC ' + form], t, titoli: ['Documento SEC ' + form + ' (emissione di azioni o titoli)'] });
-    if (/^NT 10-[QK]$/.test(form)) uff.push({ tipo: 'neg', cat: 'problemi operativi', fonti: ['SEC ' + form], t, titoli: ['Documento SEC ' + form + ' (bilancio in ritardo)'] });
-    if (form === '8-K' && /\b(4\.02|5\.02)\b/.test(items)) uff.push({ tipo: 'neg', cat: /4\.02/.test(items) ? 'problemi operativi' : 'dirigenti in uscita', fonti: ['SEC 8-K ' + items], t, titoli: ['Documento SEC 8-K, voci ' + items] });
+    if ((form === '424B5' && n424 <= 2) || form === 'S-1') una({ tipo: 'neg', cat: 'diluizione', fonti: ['SEC ' + form], t, titoli: ['Documento SEC ' + form + ' (emissione di azioni)'] });
+    if (/^NT 10-[QK]$/.test(form)) una({ tipo: 'neg', cat: 'problemi operativi', fonti: ['SEC ' + form], t, titoli: ['Documento SEC ' + form + ' (bilancio in ritardo)'] });
+    if (form === '8-K' && /\b4\.02\b/.test(items)) una({ tipo: 'neg', cat: 'problemi operativi', fonti: ['SEC 8-K ' + items], t, titoli: ['Documento SEC 8-K, voce 4.02 (bilanci passati non affidabili)'] });
   }
+  // la stessa categoria da notizie e da SEC: una voce sola
+  for (const u of uff) if (cat.has('neg|' + u.cat)) { const z = cat.get('neg|' + u.cat); z.fonti.add(u.fonti[0]); }
   const conf = [...cat.values()].filter((z) => z.fonti.size >= 2).map((z) => ({ tipo: z.tipo, cat: z.cat, fonti: [...z.fonti].slice(0, 5), n: z.fonti.size, t: z.t, titoli: z.titoli }));
-  return conf.concat(uff).sort((a, b) => b.t - a.t);
+  return conf.concat(uff.filter((u) => !conf.some((c) => c.tipo === u.tipo && c.cat === u.cat))).sort((a, b) => b.t - a.t);
 }
 
 // ---------- un ISIN ----------
@@ -202,7 +225,7 @@ async function uno(isin, nomeTR, vecchio, mappa) {
     }
   }
   // notizie: piu spesso dei dati degli analisti
-  const notVecchie = vecchio && vecchio.s === s && vecchio.tn && Date.now() - vecchio.tn < ETA.notizie;
+  const notVecchie = vecchio && vecchio.s === s && vecchio.tn && Date.now() - vecchio.tn < ETA.notizie && vecchio.regole === 2;
   if (notVecchie) Object.assign(out, { news: vecchio.news, fatti: vecchio.fatti, sec: vecchio.sec, tn: vecchio.tn });
   else {
     let news = [];
@@ -216,8 +239,10 @@ async function uno(isin, nomeTR, vecchio, mappa) {
     const visti = new Set();
     news = news.filter((n) => { const k = normTit(n.title); if (!k || visti.has(k)) return false; visti.add(k); return true; })
       .map((n) => ({ ...n, cls: classifica(n.title) })).sort((a, b) => b.t - a.t);
-    out.fatti = fatti(news, sec);
-    out.news = news.slice(0, 12).map((n) => [n.t, n.src || n.via, n.title.slice(0, 200), n.cls.neg.concat(n.cls.pos.map((c) => '+' + c)).concat(n.cls.rum ? ['indiscrezione'] : []).join(','), n.url, n.via]);
+    const ch = chiavi(out.nome || nomeTR, s);
+    out.fatti = fatti(news, sec, ch);
+    out.news = news.slice(0, 20).map((n) => [n.t, n.src || n.via, n.title.slice(0, 200), n.cls.neg.concat(n.cls.pos.map((c) => '+' + c)).concat(n.cls.rum ? ['indiscrezione'] : []).concat(n.cls.spam ? ['pubblicita legale'] : []).concat(parla(n.title, ch) ? [] : ['altra societa']).join(','), n.url, n.via]);
+    out.regole = 2;
     out.sec = sec;
     out.tn = Date.now();
   }
@@ -231,7 +256,7 @@ const ric = readJ('esterni-richieste.json', { isin: {} });
 const lista = arg.length ? arg.map((i) => [i, '', 0]) : Object.entries(ric.isin || {}).map(([i, z]) => [i, z.nome || '', z.pr || 0]);
 lista.sort((a, b) => b[2] - a[2]); // prima portafoglio e preferiti, poi i primi della classifica, poi il resto
 const db = readJ('esterni.json', { t: 0, dati: {} }), mappa = readJ('esterni-mappa.json', {});
-const daFare = lista.filter(([i]) => { const o = db.dati[i]; return !o || !o.td || Date.now() - o.td > ETA.dati || !o.tn || Date.now() - o.tn > ETA.notizie || o.err; });
+const daFare = lista.filter(([i]) => { const o = db.dati[i]; return !o || !o.td || Date.now() - o.td > ETA.dati || !o.tn || Date.now() - o.tn > ETA.notizie || o.regole !== 2 || o.err; });
 log('giro: ' + daFare.length + ' da aggiornare su ' + lista.length);
 let fatti0 = 0, errori = 0, ultimoSalvo = Date.now();
 const salva = () => { db.t = Date.now(); writeJ('esterni.json', db); writeJ('esterni-mappa.json', mappa); try { fs.utimesSync(LOCK, new Date(), new Date()); } catch (e) { /* lock */ } };

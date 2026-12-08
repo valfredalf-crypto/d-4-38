@@ -3904,10 +3904,15 @@
   }
 
   // sel: 0 scheda normale, 1 selezionati (colonne vademecum), 2 selezione 2 (solo colonne v2, niente netto atteso vecchio)
-  const colsFor = (sel) => PERF_COLS.filter((p) => !p.hide && (p.sel ? p.sel === sel : !(sel === 2 && p.no2)));
-  const notFor = (x, sel) => { const p = PERF_BY_ID[x]; return !!p && (!!p.hide || (p.sel ? p.sel !== sel : sel === 2 && !!p.no2)); };
+  // GESTISCI COLONNE (utente 8/12/2026 sera): { id: true/false } scelto dall'utente; senza scelta vale il predefinito
+  let colVis = {};
+  try { const v = JSON.parse(localStorage.getItem('trsort.colVis') || '{}'); if (v && typeof v === 'object' && !Array.isArray(v)) colVis = v; } catch (e) { colVis = {}; }
+  const visCol = (p) => (typeof colVis[p.id] === 'boolean' ? colVis[p.id] : !p.hide);
+  const perSel = (p, sel) => (p.sel ? p.sel === sel : !(sel === 2 && p.no2));
+  const colsFor = (sel) => PERF_COLS.filter((p) => visCol(p) && perSel(p, sel));
+  const notFor = (x, sel) => { const p = PERF_BY_ID[x]; return !!p && (!visCol(p) || !perSel(p, sel)); };
   // mai ordinati da una colonna nascosta; chi ordinava per il vecchio Rialzo passa al rialzo atteso a 1 anno
-  const chiaveOk = (k) => (k === 'rialzo' ? 'ra1y' : k && !(PERF_BY_ID[k] && PERF_BY_ID[k].hide) ? k : null);
+  const chiaveOk = (k) => (k === 'rialzo' ? 'ra1y' : k && !(PERF_BY_ID[k] && !visCol(PERF_BY_ID[k])) ? k : null);
   // colonne di Trade Republic con la variazione del giorno: accanto ci vanno gli euro su 10.000 €
   const GIORNO_IDS = ['change', 'technical.deltaClosingPricePct1d', 'technical.deltaClosingPricePctToday'];
   const GIORNO_SEL = GIORNO_IDS.map((id) => '[role="gridcell"][data-column-id="' + id + '"]').join(', ');
@@ -4183,6 +4188,11 @@
         font: 12px sans-serif; padding: 6px 10px; border-radius: 6px; display: none; }
       #trsort-btn { position: fixed; left: 16px; bottom: 16px; z-index: 99999; background: #2196F3; color: #fff;
         border: 0; border-radius: 6px; padding: 7px 12px; font: 600 12px sans-serif; cursor: pointer; display: none; }
+      #trsort-cbtn { position: fixed; left: 200px; bottom: 16px; z-index: 99999; background: #2196F3; color: #fff;
+        border: 0; border-radius: 6px; padding: 7px 12px; font: 600 12px sans-serif; cursor: pointer; display: none; }
+      #trsort-panel .trf-enum.trc-lista { max-height: none; overflow: visible; margin-top: 10px; }
+      #trsort-panel .trf-enum.trc-lista label { white-space: normal; padding: 3px 0; border-bottom: 1px solid #f0f0f0; }
+      #trsort-panel .trc-lista small { color: #666; }
       #trsort-panel { position: fixed; top: 70px; right: 16px; width: 390px; max-height: calc(100vh - 110px); overflow: auto;
         background: #fff; color: #1a1a1a; border: 1px solid #d0d0d0; border-radius: 8px; z-index: 99999;
         font: 12px sans-serif; padding: 0 12px 12px; box-shadow: 0 8px 30px rgba(0,0,0,.18); display: none; }
@@ -4642,6 +4652,7 @@
     }
     panel.replaceChildren();
     panel.style.display = 'block';
+    panel.dataset.modo = 'filtri';
 
     const head = el('div', { className: 'trf-head' });
     if (asts.length > 1) {
@@ -4669,8 +4680,8 @@
     const srv = isServer(ast);
     const list = ast.props.columns.map((c) => c.id).filter((id) => id !== 'sparkline' && id !== 'local.sparkline1d');
     // il filtro della percentuale sta sotto quello del punteggio; le colonne nascoste restano filtrabili
-    const iw = list.indexOf('tsLun');
-    if (iw >= 0) list.splice(iw + 1, 0, ...PERF_COLS.filter((p) => p.hide && !list.includes(p.id)).map((p) => p.id));
+    const iw = list.indexOf('tsLun'), selF = selKind(ast);
+    list.splice(iw >= 0 ? iw + 1 : list.length, 0, ...PERF_COLS.filter((p) => !visCol(p) && perSel(p, selF) && !list.includes(p.id)).map((p) => p.id));
     const ic = list.indexOf('expConv');
     if (ic >= 0) list.splice(ic + 1, 0, 'convLive');
     const extra = st.extra || (st.extra = new Set());
@@ -4745,13 +4756,73 @@
     refreshCount();
   }
 
+  function colVisSet(nuovo) {
+    colVis = nuovo && typeof nuovo === 'object' ? nuovo : {};
+    try { if (Object.keys(colVis).length) localStorage.setItem('trsort.colVis', JSON.stringify(colVis)); else localStorage.removeItem('trsort.colVis'); } catch (e) { /* spazio pieno */ }
+    for (const a of astCache) {
+      try {
+        if (a.isUnmounted) continue;
+        refreshProp(a, 'columns');
+        const dt = findDT(a);
+        if (dt) { refreshProp(dt, 'columnVisibility'); refreshProp(dt, 'columnOrder'); }
+      } catch (e) { /* smontato */ }
+    }
+    try { paintPerf(); } catch (e) { /* al prossimo giro */ }
+  }
+  function buildCols() {
+    if (!panel) {
+      panel = el('div', { id: 'trsort-panel' });
+      ['keydown', 'keyup', 'keypress', 'wheel', 'mousedown', 'click'].forEach((ev) => panel.addEventListener(ev, (e) => e.stopPropagation()));
+      document.body.appendChild(panel);
+    }
+    panel.replaceChildren();
+    panel.style.display = 'block';
+    panel.dataset.modo = 'colonne';
+    const head = el('div', { className: 'trf-head' });
+    head.appendChild(el('div', { className: 'trf-title', textContent: 'Gestisci colonne' }));
+    const n = PERF_COLS.filter(visCol).length;
+    head.appendChild(el('span', { className: 'trf-count', textContent: n + ' accese su ' + PERF_COLS.length }));
+    const tutte = el('button', { type: 'button', textContent: 'Tutte' });
+    tutte.addEventListener('click', () => { const v = {}; PERF_COLS.forEach((p) => { v[p.id] = true; }); colVisSet(v); buildCols(); });
+    const nessuna = el('button', { type: 'button', textContent: 'Nessuna' });
+    nessuna.addEventListener('click', () => { const v = {}; PERF_COLS.forEach((p) => { v[p.id] = false; }); colVisSet(v); buildCols(); });
+    const pred = el('button', { type: 'button', textContent: 'Predefinite' });
+    pred.addEventListener('click', () => { colVisSet({}); buildCols(); });
+    const close = el('button', { type: 'button', textContent: 'Chiudi' });
+    close.addEventListener('click', () => { panel.style.display = 'none'; });
+    [tutte, nessuna, pred, close].forEach((b) => head.appendChild(b));
+    panel.appendChild(head);
+    panel.appendChild(el('div', { className: 'trf-note', textContent: 'Togli la spunta per nascondere una colonna. La scelta resta salvata; le colonne nascoste restano filtrabili da «Filtri colonne». Punteggio, Convenienza e classifiche non cambiano.' }));
+    const dove = (p) => (p.sel === 1 ? ' · solo schede «selezionati»' : p.sel === 2 ? ' · solo schede «selezione 2»' : p.no2 ? ' · non nelle schede «selezione 2»' : '');
+    const box = el('div', { className: 'trf-enum trc-lista' });
+    for (const p of PERF_COLS) {
+      const cb = el('input', { type: 'checkbox', checked: visCol(p) });
+      cb.addEventListener('change', () => { const v = Object.assign({}, colVis); v[p.id] = cb.checked; colVisSet(v); const c = panel.querySelector('.trf-count'); if (c) c.textContent = PERF_COLS.filter(visCol).length + ' accese su ' + PERF_COLS.length; });
+      const lab = el('label', null, [cb, document.createTextNode(' ' + p.label)]);
+      const d = dove(p);
+      if (d) lab.appendChild(el('small', { textContent: d }));
+      if (p.hide) lab.appendChild(el('small', { textContent: ' · spenta in origine' }));
+      box.appendChild(lab);
+    }
+    panel.appendChild(box);
+  }
+  let cbtn = null;
   function updateButton() {
     if (!document.body) return;
+    if (!cbtn || !cbtn.isConnected) {
+      cbtn = el('button', { id: 'trsort-cbtn', type: 'button', textContent: 'Gestisci colonne' });
+      cbtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (panel && panel.style.display !== 'none' && panel.dataset.modo === 'colonne') panel.style.display = 'none';
+        else buildCols();
+      });
+      document.body.appendChild(cbtn);
+    }
     if (!btn || !btn.isConnected) {
       btn = el('button', { id: 'trsort-btn', type: 'button' });
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (panel && panel.style.display !== 'none') panel.style.display = 'none';
+        if (panel && panel.style.display !== 'none' && panel.dataset.modo !== 'colonne') panel.style.display = 'none';
         else buildPanel();
       });
       document.body.appendChild(btn);
@@ -4759,6 +4830,7 @@
     let n = 0;
     for (const a of astCache) { const st = state.get(a); if (st) n += activeFilters(st).length; }
     btn.style.display = astCache.length ? 'block' : 'none';
+    cbtn.style.display = astCache.length ? 'block' : 'none';
     btn.textContent = 'Filtri colonne' + (n ? ' (' + n + ' attivi)' : '');
   }
 

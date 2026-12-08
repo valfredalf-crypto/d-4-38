@@ -620,9 +620,9 @@
     return 'Vademecum · orizzonte ' + SEL_H[hi].label +
       '\nAzioni: valore scambiato 5G > 300 k EUR; range 52S e SMA 200 ' + m('trend') + ', EPS, free cash flow, debito/EBITDA ' + m('fond') + ', netto atteso F6 ' + m('prezzo') + '; classe A >= ' + VAD_C.s.a[hi] + ', B >= ' + VAD_C.s.b[hi] +
       '\nETF: dimensione > 50 Mln; range 52S e SMA 200 ' + m('trend') + ', tipo e TER ' + m('strut') + ', netto atteso F7 ' + m('prezzo') + '; classe A >= ' + VAD_C.e.a[hi] + ', B >= ' + VAD_C.e.b[hi] +
-      '\nIn lista classi A e B (C escluse). Classifica: prima gli strumenti in forte rialzo, poi quelli in rialzo, poi gli altri; dentro ogni gruppo il netto atteso piu alto dell\'orizzonte, ricalcolato sui dati live.' +
+      '\nIn lista classi A e B (C escluse). Classifica: netto atteso dell\'orizzonte dal piu alto, ricalcolato sui dati live (per vedere solo i forti: filtro Rialzo).' +
       '\nOrdinando per Punteggio comanda il punteggio: rendimento annuo atteso 45%, convenienza prezzo 30%, rialzo 15%, criteri 10%.' +
-      '\n\nSelezione 2 · ' + SEL_H[hi].label + ': ETF con ' + m2CritTxt(hi) + ' (leva/short esclusi); azioni con netto atteso calcolabile (P/E > 0, dati non fuori scala) e scambi medi su TR >= 10.000 EUR/giorno. Classifica: forte rialzo, poi rialzo, poi gli altri; dentro ogni gruppo netto atteso dell\'orizzonte. Stima, non garanzia.';
+      '\n\nSelezione 2 · ' + SEL_H[hi].label + ': ETF con ' + m2CritTxt(hi) + ' (leva/short esclusi); azioni con netto atteso calcolabile (P/E > 0, dati non fuori scala) e scambi medi su TR >= 10.000 EUR/giorno. Classifica: netto atteso dell\'orizzonte dal piu alto (per vedere solo i forti: filtro Rialzo). Stima, non garanzia.';
   }
   function selBar() {
     const sels = astCache.filter((a) => isSelEtf(a) || isSelStockAst(a));
@@ -1229,7 +1229,7 @@
     V *= 1 - costo / 100;
     const gain = V - B;
     const net = r2((V - (gain > 0 ? gain * tGain : 0) - 1) * 100);
-    return { net, b: r2(b), mom: r2(mom), sig, div: r2(div), P, band: r2(sig * Math.sqrt(h) * 100 * (1 - tGain)), tDiv, tGain };
+    return { net, b: r2(b), mom: r2(mom), sig, div: r2(div), P, band: r2(sig * Math.sqrt(h) * 100 * (1 - tGain)), tDiv, tGain, V, B };
   }
   // spinta dell'andamento in punti annui: 15% di 1 mese (entro +/-12), 20% di 3 mesi (entro +/-25), 10% di 1 anno
   // (entro -40/+60); totale entro -10/+12. Dati mancanti = 0.
@@ -1317,10 +1317,78 @@
       return { score: Math.round((1 + 9 * (0.45 * A + 0.3 * C + 0.15 * R + 0.1 * base)) * 10) / 10, v, cs, an };
     });
   }
-  const puntTip = (x, criteri) => 'Punteggio ' + String(x.score).replace('.', ',') + '/10 = rendimento annuo atteso 45% + convenienza prezzo 30% + rialzo 15% + criteri 10%\n' +
+  /* SCHEDA nel riquadro del Punteggio (utente 8/12/2026). Moderato = netto atteso del modello (meta dei casi meglio,
+     meta peggio). Sfavorevole = solo 1 caso su 10 va peggio (10° percentile: valore x exp(-1,2816 x volatilita x radice
+     degli anni), tasse solo sul guadagno). Trend 1-7 = media dei punteggi di trend breve, medio e lungo. */
+  const Z10 = 1.2816;
+  function scenari(r, h) {
+    const n = m2Net(r, h);
+    if (!n || n.net === null) return null;
+    const v = n.V * Math.exp(-Z10 * n.sig * Math.sqrt(h));
+    return { mod: n.net, sfav: r2((v - (v > n.B ? (v - n.B) * n.tGain : 0) - 1) * 100) };
+  }
+  // undefined = in caricamento; null = storia troppo corta
+  function trendTot(r) {
+    const L = [['breve', trendScore(r, 'rec')], ['medio', trendScore(r, 'int')], ['lungo', trendScore(r, 'lun')]];
+    if (L.some((z) => z[1] === undefined)) return undefined;
+    const ok = L.filter((z) => z[1]);
+    if (!ok.length) return null;
+    const media = ok.reduce((a, z) => a + z[1].score, 0) / ok.length;
+    return { score: Math.round((1 + (media - 1) * 2 / 3) * 10) / 10, L };
+  }
+  const virg = (v) => String(v).replace('.', ',');
+  function ribassoTxt(r, x) {
+    const e = trC[String(r.isin || r.id || '')];
+    const viste = e ? [e.y5, e.y3, e.y].filter((c) => c && c.dd !== undefined).map((c) => Math.abs(c.dd)) : [];
+    if (e && typeof e.dda === 'number') viste.push(Math.abs(e.dda));
+    const oss = viste.length ? Math.round(Math.max(...viste)) : null;
+    const durata = e && e.span >= 330 ? virg(Math.round(Math.min(e.span, 1826) / 365.25 * 10) / 10) + ' anni' : 'meno di 1 anno';
+    if (x.etf) {
+      const m = mddOf(r, x.sig, x.bond);
+      return '-' + Math.round(m.v) + '%' + (m.stima ? ' (stimato; visto finora ' + (oss === null ? 'n.d.' : '-' + oss + '% in ' + durata) + ')' : ' (visto in ' + durata + ')');
+    }
+    return oss === null ? (e && e.span !== undefined ? 'n.d.' : 'in caricamento') : '-' + oss + '% (visto in ' + durata + ')';
+  }
+  // utile per azione = prezzo / P/E (Trade Republic non lo fornisce direttamente); per un ETF: utili dell'indice per quota
+  function epsTxt(r, x) {
+    if (x.bond) return 'non esiste per un fondo obbligazionario';
+    const p = x.etf ? (perf[String(r.isin || r.id || '')] || {}).px : PX(r);
+    let cresc = '';
+    if (!x.etf) {
+      const g = S100(r, 'fundamental.annualEpsGrowthLatest'), gm = epsMean(r);
+      cresc = ' · crescita ultimo anno ' + (g === null ? 'n.d.' : fmtN(g) + '%') + ', media 4 anni ' + (gm === null ? 'n.d.' : fmtN(gm) + '%');
+    }
+    if (x.peRaw !== null && x.peRaw < 0) return 'negativo (società in perdita)' + cresc;
+    if (!(x.peRaw > 0) || !(p > 0)) return 'n.d.' + cresc;
+    return virg(r2(p / x.peRaw)) + ' € per ' + (x.etf ? 'quota (utili dell\'indice' : 'azione (prezzo / P/E') + (x.etf ? ', P/E ' : ' ') + virg(r2(x.peRaw)) + ')' + cresc;
+  }
+  // netto a 1 e 3 anni nei due scenari, in % e in euro su 10.000 (riquadro del Punteggio e del netto atteso)
+  function scenariRighe(r) {
+    const righe = [], val = (v) => fmtN(v) + '% = ' + euroTxt(v);
+    for (const [h, nome] of [[1, '1 anno'], [3, '3 anni']]) {
+      const s = scenari(r, h);
+      righe.push('Netto ' + nome + ', scenario sfavorevole: ' + (s ? val(s.sfav) : 'n.d.'), 'Netto ' + nome + ', scenario moderato: ' + (s ? val(s.mod) : 'n.d.'));
+    }
+    return righe;
+  }
+  function schedaTip(r) {
+    const x = m2In(r), t = trendTot(r);
+    const righe = [
+      'Volatilità annua: ' + Math.round(x.sig * 100) + '% (' + x.sigSrc + ')',
+      'Massimo ribasso: ' + ribassoTxt(r, x)
+    ];
+    righe.push(...scenariRighe(r));
+    righe.push('Trend totale: ' + (t === undefined ? 'in caricamento' : t === null ? 'n.d. (storia troppo corta)' : virg(t.score) + '/7 (' +
+      t.L.map((z) => z[0] + ' ' + (z[1] ? virg(z[1].score) + '/10' : 'n.d.')).join(' · ') + ')'));
+    righe.push('EPS: ' + epsTxt(r, x));
+    righe.push('Importi su 10.000 €. Sfavorevole = solo 1 caso su 10 va peggio. Stime, non garanzie.');
+    return righe.join('\n');
+  }
+  const puntTip = (x, criteri, r) => 'Punteggio ' + String(x.score).replace('.', ',') + '/10 = rendimento annuo atteso 45% + convenienza prezzo 30% + rialzo 15% + criteri 10%\n' +
+    (r ? '\n' + schedaTip(r) + '\n\nCome si forma il punteggio:\n' : '') +
     '1) Rendimento netto annuo atteso (3 anni; corretto per il rischio, tolti tasse e spread): ' + (x.an === null ? 'n.d.' : fmtN(x.an) + '% = ' + euroTxt(x.an) + ' l\'anno su 10.000 €') + '\n' +
     '2) Convenienza prezzo: ' + (x.cs ? convTxt(x.cs) : 'n.d.') + '\n' +
-    '3) Rialzo: ' + (x.v === 2 ? 'FORTE' : x.v === 1 ? 'sì' : x.v === 0 ? 'no' : 'storia troppo corta') + '\n4) ' + criteri;
+    '3) Rialzo: ' + (x.v === 2 ? 'FORTE' : x.v === 1 ? 'sì' : x.v === 0 ? (r ? riseCat(r) : 'no') : 'storia troppo corta') + '\n4) ' + criteri;
   // base della selezione 2 (0..1): ETF criteri della tabella, azioni percentile dei parametri; null = non valutabile
   function baseM2(r) {
     if (isEtfR(r)) return m2Crit(r, PUNT_H).L.filter((q2) => q2[3] === 'ok' || q2[3] === 'n.a.').length / 4; // criteri di lungo termine
@@ -1359,7 +1427,8 @@
       else if (n) {
         txt = fmtN(n.net) + '% · ' + euroTxt(n.net);
         col = n.net >= 0 ? '#138a43' : '#d32f2f';
-        tip = n.P.map(([k, v]) => k + ': ' + fmtN(v) + '%').join('\n') + '\nTasse: plusvalenza ' + Math.round(n.tGain * 1000) / 10 + '%' + (n.tDiv ? ', dividendi ' + Math.round(n.tDiv * 1000) / 10 + '%' : '') +
+        tip = scenariRighe(row).join('\n') + '\nImporti su 10.000 €. Sfavorevole = solo 1 caso su 10 va peggio.\n\nCome si calcola il netto ' + pc.lbl + ':\n' +
+          n.P.map(([k, v]) => k + ': ' + fmtN(v) + '%').join('\n') + '\nTasse: plusvalenza ' + Math.round(n.tGain * 1000) / 10 + '%' + (n.tDiv ? ', dividendi ' + Math.round(n.tDiv * 1000) / 10 + '%' : '') +
           '\nNetto ' + pc.lbl + ': ' + fmtN(n.net) + '% = ' + euroTxt(n.net) + ' su 10.000 € (scarto tipico +/- ' + String(n.band).replace('.', ',') + '%: stima statistica, non una previsione)';
       }
     } else if (row && pc.fmt === 'm2s') {
@@ -1378,7 +1447,7 @@
           criteri = 'Criteri: percentile ' + Math.round(e.s) + '% nell\'universo azioni TR\n' +
             e.ps.map(([k, v, p]) => '  ' + k + ': ' + (v === null ? 'n.d.' : String(r2(v)).replace('.', ',')) + ' -> ' + (p === null ? '-' : Math.round(p))).join('\n');
         }
-        tip = puntTip(x, criteri);
+        tip = puntTip(x, criteri, row);
       }
     }
     if (s.textContent !== txt) { s.textContent = txt; s.style.color = col; }
@@ -1547,6 +1616,15 @@
     if (!e || !(k in e)) return undefined;
     return e[k] ? e[k].v : null;
   }
+  // ANDAMENTO TOTALE (utente 8/12/2026): media degli andamenti a 1 mese, 3 mesi e 1 anno. Serve almeno 11 mesi di storia,
+  // altrimenti "1 anno" sarebbe un periodo piu corto. undefined = in caricamento; null = non calcolabile
+  function andTot(r) {
+    const v = ['m1', 'm3', 'y'].map((k) => trendVal(r, k));
+    if (v.some((z) => z === undefined)) return undefined;
+    const e = trC[String(r.isin || r.id || '')];
+    if (v.some((z) => z === null) || !(e.span >= 330)) return null;
+    return Math.round((v[0] + v[1] + v[2]) / 3 * 100) / 100;
+  }
   let trCl = 0, trClAt = 0;
   // ultimo momento di mercato aperto (passi di 15 minuti), ricalcolato al massimo ogni 10 minuti
   function trCloseT(now) {
@@ -1596,14 +1674,16 @@
   window.__trsortTrendCalc = trendOf;
   window.__trsortTrendSet = (isin, o) => { trC[isin] = o; perfDirty = true; };
   const PERF_COLS = [
-    { id: 'rialzo', calc: (r) => { if (!r) return undefined; const v = rise(r); return v < 0 ? null : v; }, fmt: 'rise', size: 100, label: 'Forte rialzo' },
+    { id: 'rialzo', calc: (r) => { if (!r) return undefined; const c = riseCat(r); return c === null ? null : 3 - RISE_CAT.indexOf(c); }, fmt: 'rise', size: 100, label: 'Rialzo' },
     { id: 'tsRec', calc: (r) => tsVal(r, 'rec'), g: 'rec', fmt: 'ts', size: 96, label: 'Trend recente 1g-3m (1-10)' },
     { id: 'tsInt', calc: (r) => tsVal(r, 'int'), g: 'int', fmt: 'ts', size: 96, label: 'Trend medio 3m-1a (1-10)' },
     { id: 'tsLun', calc: (r) => tsVal(r, 'lun'), g: 'lun', fmt: 'ts', size: 96, label: 'Trend lungo 1-5a (1-10)' },
     { id: 'trend1d', calc: (r) => trendVal(r, 'd'), label: 'Andamento 1 giorno (%)' },
     { id: 'trend1w', calc: (r) => trendVal(r, 'w'), label: 'Andamento 1 settimana (%)' },
+    { id: 'trend1m', calc: (r) => trendVal(r, 'm1'), label: 'Andamento 1 mese (%)' },
     { id: 'trend3m', calc: (r) => trendVal(r, 'm3'), label: 'Andamento 3 mesi (%)' },
     { id: 'trend1y', calc: (r) => trendVal(r, 'y'), label: 'Andamento 1 anno (%)' },
+    { id: 'trendTot', calc: (r) => andTot(r), size: 110, label: 'Andamento totale 1M·3M·1A (%)' },
     { id: 'trend3y', calc: (r) => trendVal(r, 'y3'), label: 'Andamento 3 anni (%)' },
     { id: 'exp3m', size: 140, calc: (r) => expected(r, 0.25), label: 'Netto atteso 3 mesi (% e € su 10.000)', no2: true },
     { id: 'exp6m', size: 140, calc: (r) => expected(r, 0.5), label: 'Netto atteso 6 mesi (% e € su 10.000)', no2: true },
@@ -2236,7 +2316,7 @@
       if (sid(ast) !== m[1]) continue;
       const st = state.get(ast);
       if (!st) continue;
-      st.key = o.key || null; st.dir = o.dir || -1; st.filters = o.filters || {}; st.box = null;
+      st.key = o.key || null; st.dir = o.dir || -1; st.filters = filtriVecchi(o.filters || {}); st.box = null;
       applyView(ast, true);
       try { syncServer(ast); } catch (e) { /* al prossimo giro */ }
       try { updateButton(); } catch (e) { /* idem */ }
@@ -2466,10 +2546,11 @@
         const rw = rowByIsin.get(rid), v5 = rw ? rise(rw) : -1;
         let s5 = c.querySelector('.trsort-pv');
         if (!s5) { s5 = document.createElement('span'); s5.className = 'trsort-pv'; c.appendChild(s5); }
-        const t5 = v5 === 2 ? '▲▲ FORTE' : v5 === 1 ? '▲ sì' : v5 === 0 ? 'no' : e && !e.f ? '-' : '…';
-        if (s5.textContent !== t5) { s5.textContent = t5; s5.style.color = v5 >= 1 ? '#138a43' : v5 === 0 ? '#d32f2f' : ''; s5.style.fontWeight = v5 === 2 ? '700' : ''; }
+        const c5 = v5 === 0 ? riseCat(rw) : null;
+        const t5 = v5 === 2 ? '▲▲ FORTE' : v5 === 1 ? '▲ sì' : c5 === 'basso' ? '△ basso' : c5 === 'calo' ? '▼ calo' : e && !e.f ? '-' : '…';
+        if (s5.textContent !== t5) { s5.textContent = t5; s5.style.color = v5 >= 1 ? '#138a43' : c5 === 'basso' ? '#b86e00' : c5 === 'calo' ? '#d32f2f' : ''; s5.style.fontWeight = v5 === 2 ? '700' : ''; }
         const tip5 = (e ? '1 settimana ' + fmtN(e.w) + '% · 1 mese ' + fmtN(e.m) + '% · 3 mesi ' + fmtN(e.m3) + '% · 1 anno ' + fmtN(e.y) + '%\n' : '') +
-          'FORTE = 1 settimana e 1 mese positivi, 3 mesi almeno +5%, 1 anno almeno +10%\nsì = 1 mese, 3 mesi e 1 anno positivi';
+          'FORTE = 1 settimana e 1 mese positivi, 3 mesi almeno +5%, 1 anno almeno +10%\nsì = 1 mese, 3 mesi e 1 anno positivi\nbasso = uno solo fra 1 mese, 3 mesi e 1 anno non positivo\ncalo = almeno due non positivi';
         if (c.title !== tip5) c.title = tip5;
         return;
       }
@@ -2495,7 +2576,7 @@
         if (s3.textContent !== t3) {
           s3.textContent = t3;
           s3.style.color = !x3 ? '' : x3.score >= 7 ? '#138a43' : x3.score >= 5 ? '#b86e00' : '#d32f2f';
-          s3.title = vv && !vv.excl ? (x3 ? puntTip(x3, 'Criteri del vademecum: ' + String(vv.pct).replace('.', ',') + '% (la lettera e la classe del vademecum)') + '\n\n' : '') + vv.L.map((x) => x.n + ': ' + (x.v === null ? (x.n === 'Tipo di ETF' ? ['tematico/leva/short', 'regionale/settoriale', 'globale/indice ampio'][x.p] : 'n.d.') : String(x.v).replace('.', ',')) + ' -> ' + x.p + ' x' + x.m + ' = ' + x.p * x.m).join('\n') + '\nTotale ' + vv.pts + '/' + vv.max + ' = ' + vv.pct + '% -> classe ' + vv.cls : vv && vv.excl ? 'Escluso dal passo 1 (requisito obbligatorio)' : '';
+          s3.title = vv && !vv.excl ? (x3 ? puntTip(x3, 'Criteri del vademecum: ' + String(vv.pct).replace('.', ',') + '% (la lettera e la classe del vademecum)', rw3) + '\n\n' : '') + vv.L.map((x) => x.n + ': ' + (x.v === null ? (x.n === 'Tipo di ETF' ? ['tematico/leva/short', 'regionale/settoriale', 'globale/indice ampio'][x.p] : 'n.d.') : String(x.v).replace('.', ',')) + ' -> ' + x.p + ' x' + x.m + ' = ' + x.p * x.m).join('\n') + '\nTotale ' + vv.pts + '/' + vv.max + ' = ' + vv.pct + '% -> classe ' + vv.cls : vv && vv.excl ? 'Escluso dal passo 1 (requisito obbligatorio)' : '';
         }
         return;
       }
@@ -2520,7 +2601,14 @@
       const txt = v === null || v === undefined ? (sc || nv ? (v === null ? (nv ? 'n.d.' : '-') : '…') : (e && !e.f && v !== undefined ? '-' : '…')) : sc ? v + '%' : nv ? v.toFixed(2).replace('.', ',') + '%' : (v > 0 ? '+' : '') + v.toFixed(2).replace('.', ',') + '%';
       let s = c.querySelector('.trsort-pv');
       if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
-      const tk = { trend1d: 'd', trend1w: 'w', trend3m: 'm3', trend1y: 'y', trend3y: 'y3' }[pc.id];
+      if (pc.id === 'trendTot') {
+        const rw6 = rowByIsin.get(rid);
+        const p6 = (k) => { const z = rw6 ? trendVal(rw6, k) : null; return typeof z === 'number' ? fmtN(z) + '%' : 'n.d.'; };
+        const tt6 = 'Media degli andamenti: 1 mese ' + p6('m1') + ' · 3 mesi ' + p6('m3') + ' · 1 anno ' + p6('y') +
+          '\nAndamento = salita della retta di tendenza meno le flessioni (negativo = curva debole)\n- = meno di 11 mesi di storia';
+        if (c.title !== tt6) c.title = tt6;
+      }
+      const tk = { trend1d: 'd', trend1w: 'w', trend1m: 'm1', trend3m: 'm3', trend1y: 'y', trend3y: 'y3' }[pc.id];
       if (tk) { const te = trC[rid] && trC[rid][tk]; const tt = te ? 'Retta di tendenza ' + te.g + '% · flessione media ' + te.ui + '% · flessione massima ' + te.dd + '%' : ''; if (c.title !== tt) c.title = tt; }
       if (s.textContent !== txt) {
         s.textContent = txt;
@@ -2708,7 +2796,7 @@
 
   function passes(ast, row, fl) {
     for (const [colId, f] of fl) {
-      const v = val(row, colId, accessor(ast, colId));
+      const v = colId === 'rialzo' && f.vals && f.vals.length ? riseCat(row) : colId === 'expConv' ? convFiltro(row) : val(row, colId, accessor(ast, colId));
       if (f.vals && f.vals.length && (v === null || !f.vals.includes(String(v)))) return false;
       if (f.text && f.text.trim()) {
         if (v === null) return false;
@@ -2734,6 +2822,37 @@
     if (!e || e.m == null || e.m3 == null || e.y == null) return -1;
     if (e.w > 0 && e.m > 0 && e.m3 >= 5 && e.y >= 10) return 2;
     return e.m > 0 && e.m3 > 0 && e.y > 0 ? 1 : 0;
+  }
+  // quattro categorie (utente 8/12/2026): forte, si; chi non e in rialzo e "basso" se solo uno fra 1 mese, 3 mesi e 1 anno
+  // e negativo o fermo, "calo" se lo sono almeno due. null = dati mancanti
+  const RISE_CAT = ['forte', 'sì', 'basso', 'calo'];
+  function riseCat(r) {
+    const v = rise(r);
+    if (v < 0) return null;
+    if (v > 0) return v === 2 ? 'forte' : 'sì';
+    const e = perf[String(r.isin || r.id)];
+    return [e.m, e.m3, e.y].filter((z) => !(z > 0)).length >= 2 ? 'calo' : 'basso';
+  }
+  // valore usato dal filtro Convenienza: il punteggio mostrato (ETF su 6, azioni su 8)
+  function convFiltro(r) {
+    const cs = convScore(r);
+    return cs ? cs.sc : null;
+  }
+  // filtri salvati col vecchio formato: Rialzo era min/max (forte 2, sì 1, no 0) e diventa la lista di categorie;
+  // le soglie di Convenienza oltre 8 erano percentuali, non punteggi, e si tolgono
+  function filtriVecchi(fl) {
+    const r = fl.rialzo;
+    if (r && !(r.vals && r.vals.length) && (num(r.min) !== null || num(r.max) !== null)) {
+      const mn = num(r.min), mx = num(r.max);
+      const vals = RISE_CAT.filter((c, i) => { const v = [2, 1, 0, 0][i]; return (mn === null || v >= mn) && (mx === null || v <= mx); });
+      if (vals.length && vals.length < RISE_CAT.length) fl.rialzo = { vals }; else delete fl.rialzo;
+    }
+    const c = fl.expConv;
+    if (c) {
+      for (const k of ['min', 'max']) if (num(c[k]) > 8) delete c[k];
+      if (num(c.min) === null && num(c.max) === null) delete fl.expConv;
+    }
+    return fl;
   }
   function applyView(ast, force) {
     const st = state.get(ast);
@@ -2763,13 +2882,12 @@
         const n = annuo3(r), c = convScore(r);
         return [n === null ? -1e9 : n, c ? c.key : -1e9];
       };
-      // CLASSIFICHE (utente 7/12/2026: "fondamentale"): ai primi posti gli strumenti in forte rialzo, poi quelli in
-      // rialzo, poi gli altri; dentro ogni gruppo vale la colonna scelta. Vale per i punteggi di trend in tutte le
-      // schede e per netto atteso e punteggi nelle schede selezionate. Non si applica se si ordina per un dato dello
-      // screener, una performance o un andamento (li comanda la colonna) ne se l'ordine e crescente.
+      // ORDINE (utente 8/12/2026): netto atteso, convenienza e ogni altra colonna ordinano solo per il proprio valore (per
+      // vedere solo i forti c'e il filtro Rialzo). Fanno eccezione i punteggi di trend e la colonna Rialzo, dove restano
+      // in testa gli strumenti in forte rialzo, poi quelli in rialzo (regola del 7/12/2026)
       const pc = PERF_BY_ID[vc];
       const punt = !!pc && (pc.fmt === 'ts' || pc.fmt === 'rise');
-      const up = st.dir === -1 && !!(pc && pc.calc) && !sc && !/^trend/.test(vc) && (punt || isSelEtf(ast) || isSelStockAst(ast));
+      const up = st.dir === -1 && punt;
       // a parita di punteggio di trend: netto atteso dell'orizzonte piu alto
       const pari = (r) => { const n = m2Val(r, SEL_Y[selH]); return [typeof n === 'number' && isFinite(n) ? n : -1e9, 0]; };
       const dec = arr.map((r, i) => [val(r, vc, key), i, r, sc ? tie(r) : punt ? pari(r) : null, up ? rise(r) : 0]);
@@ -2817,7 +2935,7 @@
     let st = state.get(ast);
     if (st) return st;
     const saved = restore(ast) || {};
-    st = { key: saved.key || null, dir: saved.dir || -1, filters: saved.filters || {}, orig: null, view: null, box: null, liveDone: false };
+    st = { key: saved.key || null, dir: saved.dir || -1, filters: filtriVecchi(saved.filters || {}), orig: null, view: null, box: null, liveDone: false };
     state.set(ast, st);
     registerLive(ast, st);
     if (st.key || activeFilters(st).length) applyView(ast, true);
@@ -2893,6 +3011,11 @@
       if (sf.f.type === 'select') return { colId, kind: 'enum', scale: 1, isLive: false, label, options: ((sf.f.setup && sf.f.setup.options) || []).map((o) => [o.label, null]), server: true };
       return { colId, kind: 'num', scale, isLive: false, label, options: null, server: true };
     }
+    if (colId === 'rialzo') {
+      const cats = baseRows(ast).map(riseCat);
+      return { colId, kind: 'enum', scale: 1, isLive: false, label: 'Rialzo (forte, sì, basso, calo)', options: RISE_CAT.map((c) => [c, cats.filter((x) => x === c).length]) };
+    }
+    if (colId === 'expConv') return { colId, kind: 'num', scale: 1, isLive: false, label: 'Convenienza prezzo: punteggio (ETF 1-6, azioni 1-8)', options: null };
     const key = accessor(ast, colId);
     const isLive = liveIds.has(colId);
     let kind = 'num', scale = 1, unit = '', options = null;
@@ -3275,8 +3398,8 @@
         add('Ordine classifica ' + nome, fuori > 3 ? 'err' : fuori ? 'warn' : 'ok', fuori + ' righe fuori ordine per punteggio tra le prime ' + v9.length);
       } else if (suNetto || suTs) {
         const valore = (r) => (!suTs ? m2Val(r, h) : pk.fmt === 'rise' ? rise(r) : tsVal(r, pk.g));
-        // l'ordine deve essere: rialzo decrescente, poi netto decrescente (tolleranza 0,5 punti: i dati live arrivano tra un riordino e l'altro)
-        const top = st.view.slice(0, 50).map((r) => [rise(r), valore(r)]);
+        // netto: solo decrescente; trend e rialzo: prima il gruppo di rialzo (tolleranza 0,5: i dati live arrivano tra un riordino e l'altro)
+        const top = st.view.slice(0, 50).map((r) => [suTs ? rise(r) : 0, valore(r)]);
         let fuori = 0;
         for (let i = 1; i < top.length; i++) if (top[i][0] > top[i - 1][0] || (top[i][0] === top[i - 1][0] && typeof top[i][1] === 'number' && typeof top[i - 1][1] === 'number' && top[i][1] > top[i - 1][1] + 0.5)) fuori++;
         add('Ordine classifica ' + nome, fuori > 3 ? 'err' : fuori ? 'warn' : 'ok', fuori + ' righe fuori ordine tra le prime ' + top.length);

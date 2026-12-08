@@ -7,7 +7,7 @@
 // Registrato in HKCU e HKLM\Software\Google\Chrome\NativeMessagingHosts\it.trsort.push.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -54,6 +54,44 @@ function onTest(t) {
   return { ok: true, esito: rep.ok ? 'ok' : 'errori', err: rep.err, warn: rep.warn };
 }
 
+// DATI ESTERNI (utente 8/12/2026 sera): l'estensione manda l'elenco delle azioni (chiedi) e legge i dati gia scaricati
+// (leggi). Se i dati sono vecchi o mancano, parte tr-esterni.mjs staccato (un solo giro alla volta, con il suo lock).
+const ISIN_RE = /^[A-Z]{2}[A-Z0-9]{9}\d$/;
+function onEsterni(q) {
+  const rf = path.join(dir, 'esterni-richieste.json'), df = path.join(dir, 'esterni.json'), lk = path.join(dir, 'esterni.lock');
+  let ric = { isin: {} }; try { ric = JSON.parse(fs.readFileSync(rf, 'utf8')); } catch (e) { ric = { isin: {} }; }
+  const ora = Date.now();
+  if (Array.isArray(q.chiedi) && q.chiedi.length) {
+    for (const z of q.chiedi.slice(0, 5000)) {
+      if (!Array.isArray(z) || !ISIN_RE.test(String(z[0]))) continue;
+      const o = ric.isin[z[0]] || {};
+      ric.isin[z[0]] = { nome: String(z[1] || o.nome || '').slice(0, 60), pr: Math.max(Number(z[2]) || 0, o.pr && ora - (o.t || 0) < 86400e3 ? o.pr : 0), t: ora };
+    }
+    for (const [k, o] of Object.entries(ric.isin)) if (ora - (o.t || 0) > 7 * 86400e3) delete ric.isin[k];
+    ric.t = ora;
+    const tmp = rf + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(ric)); fs.renameSync(tmp, rf);
+  }
+  let db = { t: 0, dati: {} }; try { db = JSON.parse(fs.readFileSync(df, 'utf8')); } catch (e) { db = { t: 0, dati: {} }; }
+  let inCorso = false; try { inCorso = ora - fs.statSync(lk).mtimeMs < 3 * 3600e3; } catch (e) { inCorso = false; }
+  const mancano = Object.keys(ric.isin).filter((i) => { const o = db.dati[i]; return !o || !o.td || ora - o.td > 20 * 3600e3 || !o.tn || ora - o.tn > 3 * 3600e3; }).length;
+  if (!inCorso && mancano) {
+    try { spawn(process.execPath, [path.join(dir, 'tr-esterni.mjs')], { cwd: dir, detached: true, stdio: 'ignore', windowsHide: true }).unref(); inCorso = true; } catch (e) { log('esterni: avvio fallito ' + e.message); }
+  }
+  const dati = {};
+  let size = 0;
+  for (const i of Array.isArray(q.leggi) ? q.leggi.slice(0, 600) : []) {
+    const o = db.dati[i]; if (!o || !ISIN_RE.test(i)) continue;
+    // risposta compatta (Chrome accetta al massimo 1 MB dall'host): senza indirizzi, 6 notizie, 10 giudizi
+    const c = { s: o.s, nome: o.nome, cur: o.cur, px: o.px, tg: o.tg, rec: o.rec, eps: o.eps, ern: o.ern, td: o.td, tn: o.tn, fonti: o.fonti, err: o.err,
+      gr: (o.gr || []).slice(0, 10), fatti: (o.fatti || []).slice(0, 6).map((f) => ({ tipo: f.tipo, cat: f.cat, fonti: f.fonti, n: f.n, t: f.t, titoli: (f.titoli || []).slice(0, 2) })),
+      news: (o.news || []).slice(0, 6).map((n) => [n[0], n[1], n[2], n[3]]) };
+    const sz = JSON.stringify(c).length;
+    if (size + sz > 900000) break;
+    size += sz; dati[i] = c;
+  }
+  return { ok: true, dati, stato: { t: db.t, n: Object.keys(db.dati).length, richiesti: Object.keys(ric.isin).length, mancano, inCorso } };
+}
+
 let buf = Buffer.alloc(0);
 process.stdin.on('data', (d) => {
   buf = Buffer.concat([buf, d]);
@@ -72,12 +110,19 @@ process.stdin.on('data', (d) => {
     try { fs.writeFileSync(path.join(dir, 'dati-etf.json'), JSON.stringify(m.dati)); return reply({ ok: true, righe: m.dati.righe.length }); }
     catch (e) { log('dati ETF: ' + e.message); return reply({ ok: false, err: e.message }); }
   }
+  if (m && m.esterni && typeof m.esterni === 'object') { // dati esterni validati (tr-esterni.mjs): richieste e lettura
+    let r; try { r = onEsterni(m.esterni); } catch (e) { log('esterni: ' + e.message); r = { ok: false, err: e.message }; }
+    return reply(r);
+  }
   if (m && m.test && typeof m.test === 'object') {
     let r; try { r = onTest(m.test); } catch (e) { log('verifica: ' + e.message); r = { ok: false, err: e.message }; }
     return reply(r);
   }
   if (!m || typeof m.title !== 'string' || typeof m.body !== 'string') { log('messaggio non valido'); return reply({ ok: false, err: 'non valido' }); }
   const tag = String(m.tag || 'tr-portafoglio').replace(/[^\w-]/g, '').slice(0, 60);
+  // utente 8/12/2026 sera: gli avvisi d'acquisto «Sotto il PMA» hanno portato ad acquisti subito in perdita: sospesi
+  // finche l'algoritmo non e rivisto (restano nel log, non arrivano al telefono)
+  if (tag.startsWith('tr-best')) { log('[' + tag + '] SOSPESO (non inviato): ' + m.title + (m.body ? '\n    ' + m.body.split('\n').join('\n    ') : '')); return reply({ ok: true, out: 'sospeso' }); }
   reply(push(m.title, m.body, tag));
 });
 process.stdin.on('end', () => { if (buf.length < 4) process.exit(0); });

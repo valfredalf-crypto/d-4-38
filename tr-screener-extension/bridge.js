@@ -85,6 +85,16 @@
     try { chrome.runtime.sendMessage({ dati: d }, () => { void chrome.runtime.lastError; }); } catch (e) { /* estensione ricaricata */ }
   });
 
+  // Dati esterni validati (content.js) -> bg.js -> host locale -> risposta alla pagina (utente 8/12/2026 sera)
+  addEventListener('message', (ev) => {
+    if (ev.source !== window || ev.origin !== location.origin) return;
+    const q = ev.data && ev.data.__trsortEsterni;
+    if (!q || typeof q !== 'object') return;
+    const msg = { esterni: { chiedi: Array.isArray(q.chiedi) ? q.chiedi.slice(0, 5000) : [], leggi: Array.isArray(q.leggi) ? q.leggi.slice(0, 600) : [] } };
+    const fine = (r) => { try { window.postMessage({ __trsortEsterniR: { id: q.id, r } }, location.origin); } catch (e) { /* pagina chiusa */ } };
+    try { chrome.runtime.sendMessage(msg, (r) => { const e = chrome.runtime.lastError; fine(e ? { ok: false, err: e.message } : r || null); }); } catch (e) { fine({ ok: false, err: 'estensione ricaricata' }); }
+  });
+
   // App desktop (finestra PWA): all'apertura torna all'ultima pagina usata (bacheca e scheda), anche dopo l'accesso.
   // Vale solo per la prima pagina raggiunta in una nuova finestra: F5 e navigazione normale non vengono toccati.
   const isApp = matchMedia('(display-mode: standalone), (display-mode: window-controls-overlay), (display-mode: minimal-ui)').matches;

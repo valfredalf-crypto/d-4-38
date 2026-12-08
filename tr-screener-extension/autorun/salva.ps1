@@ -39,7 +39,7 @@ $prove = @(Get-ChildItem -LiteralPath (Join-Path $ar 'prove') -Filter '*.cjs' -E
 # niente di nuovo: tutte le copie sono identiche agli originali
 $coppie = @(
   foreach ($f in 'content.js', 'manifest.json', 'bridge.js', 'bg.js') { , @((Join-Path $ext $f), (Join-Path $repo $f)); , @((Join-Path $ext $f), (Join-Path $D "extension\$f")) }
-  foreach ($f in 'tr-push.mjs', 'tr-watchdog.ps1', 'tr-push-host.mjs', 'installa-avvisi.ps1', 'registra-portafoglio.mjs', 'salva.ps1') { , @((Join-Path $ar $f), (Join-Path $repo "autorun\$f")); , @((Join-Path $ar $f), (Join-Path $D "autorun\$f")) }
+  foreach ($f in 'tr-push.mjs', 'tr-watchdog.ps1', 'tr-push-host.mjs', 'tr-esterni.mjs', 'installa-avvisi.ps1', 'registra-portafoglio.mjs', 'salva.ps1') { , @((Join-Path $ar $f), (Join-Path $repo "autorun\$f")); , @((Join-Path $ar $f), (Join-Path $D "autorun\$f")) }
   foreach ($f in 'installa.ps1', 'Installa TR Screener.bat', 'LEGGIMI.txt', 'Apri su iPhone.html', 'Apri Trade Republic.html') { , @((Join-Path $D $f), (Join-Path $repo "installer\$f")) }
   foreach ($f in $prove) { , @($f.FullName, (Join-Path $D "prove\$($f.Name)")) }
 )
@@ -53,7 +53,7 @@ foreach ($dir in @($repo, (Join-Path $D 'extension'))) {
 }
 foreach ($dir in @((Join-Path $repo 'autorun'), (Join-Path $D 'autorun'))) {
   New-Item -ItemType Directory -Force $dir | Out-Null
-  foreach ($f in 'tr-push.mjs', 'tr-watchdog.ps1', 'tr-push-host.mjs', 'installa-avvisi.ps1', 'registra-portafoglio.mjs', 'salva.ps1') { Copy-Item (Join-Path $ar $f) (Join-Path $dir $f) -Force }
+  foreach ($f in 'tr-push.mjs', 'tr-watchdog.ps1', 'tr-push-host.mjs', 'tr-esterni.mjs', 'installa-avvisi.ps1', 'registra-portafoglio.mjs', 'salva.ps1') { Copy-Item (Join-Path $ar $f) (Join-Path $dir $f) -Force }
 }
 New-Item -ItemType Directory -Force (Join-Path $D 'prove') | Out-Null
 foreach ($f in $prove) { Copy-Item -LiteralPath $f.FullName (Join-Path $D "prove\$($f.Name)") -Force }

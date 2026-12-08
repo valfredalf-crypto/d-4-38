@@ -10,6 +10,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     chrome.runtime.sendNativeMessage('it.trsort.push', { test: msg.test }, (r) => { const e = chrome.runtime.lastError; reply(e ? { ok: false, err: e.message } : r || { ok: false }); });
     return true;
   }
+  // dati esterni validati (obiettivi, revisioni, notizie) scaricati dal PC: richieste e lettura (utente 8/12/2026 sera)
+  if (msg && msg.esterni && sender && String(sender.url || '').startsWith('https://app.traderepublic.com/')) {
+    chrome.runtime.sendNativeMessage('it.trsort.push', { esterni: msg.esterni }, (r) => { const e = chrome.runtime.lastError; reply(e ? { ok: false, err: e.message } : r || { ok: false }); });
+    return true;
+  }
   if (msg && msg.dati && sender && String(sender.url || '').startsWith('https://app.traderepublic.com/')) {
     chrome.runtime.sendNativeMessage('it.trsort.push', { dati: msg.dati }, (r) => { const e = chrome.runtime.lastError; reply(e ? { ok: false, err: e.message } : r || { ok: false }); });
     return true;

@@ -1,0 +1,257 @@
+// DATI ESTERNI PER IL RIALZO ATTESO (utente 8/12/2026: «i rialzi attesi li devi prendere anche esternamente a Trade
+// Republic ... prendi le notizie da più fonti riproducibili e validate»).
+// Per ogni azione (ISIN) scarica, da fonti pubbliche e gratuite:
+//  - Yahoo Finance: simbolo, obiettivo degli analisti (media/mediana/max/min, quanti), giudizi (andamento 0/-1/-2/-3 mesi),
+//    stime di utile e loro REVISIONI (ora / 7 / 30 / 60 / 90 giorni fa, revisioni su e giu a 7 e 30 giorni), utile atteso
+//    e passato (per scoprire utili una tantum), data della prossima trimestrale, cambi di giudizio degli ultimi 90 giorni
+//  - Nasdaq (solo USA): secondo obiettivo e giudizi, per validare quello di Yahoo
+//  - notizie: Yahoo Finance (solo quelle collegate al titolo) + Google News (per nome) + SEC EDGAR (USA, documenti ufficiali)
+// Le notizie si classificano con regole fisse (nessun modello che cambia): un fatto negativo o positivo e CONFERMATO solo se
+// lo riportano almeno 2 testate diverse, oppure se e un documento ufficiale SEC. Le indiscrezioni restano tali.
+// Uscita: esterni.json (ultimo dato per ISIN) e esterni-storico\AAAA-MM-GG.json (fotografia del giorno: stessi dati =
+// stesso calcolo, riproducibile). Solo su questo PC: niente repo, niente Drive.
+// Avvio: dall'host locale (tr-push-host.mjs) quando l'estensione chiede dati e quelli presenti sono vecchi.
+//   node tr-esterni.mjs [ISIN,ISIN,...]   (senza argomenti: legge esterni-richieste.json)
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const dir = path.dirname(fileURLToPath(import.meta.url));
+const F = (n) => path.join(dir, n);
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+const SEC_UA = 'TRScreener/1.0 contact@example.com'; // la SEC chiede un contatto: generico, nessun dato personale
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const v = (x) => (x && typeof x === 'object' ? (typeof x.raw === 'number' ? x.raw : null) : typeof x === 'number' ? x : null);
+const log = (t) => { try { fs.appendFileSync(F('esterni.log'), new Date().toISOString() + ' ' + t + '\n'); } catch (e) { /* disco */ } };
+const readJ = (f, d) => { try { return JSON.parse(fs.readFileSync(F(f), 'utf8')); } catch (e) { return d; } };
+const writeJ = (f, o) => { const t = F(f + '.tmp'); fs.writeFileSync(t, JSON.stringify(o)); fs.renameSync(t, F(f)); };
+const ETA = { dati: 20 * 3600e3, notizie: 3 * 3600e3, mappa: 30 * 86400e3 };
+
+// un solo giro alla volta
+const LOCK = F('esterni.lock');
+try { const l = fs.statSync(LOCK); if (Date.now() - l.mtimeMs < 3 * 3600e3) { console.log('gia in corso'); process.exit(0); } } catch (e) { /* nessun giro */ }
+fs.writeFileSync(LOCK, String(process.pid));
+const fine = () => { try { fs.unlinkSync(LOCK); } catch (e) { /* gia tolto */ } };
+process.on('exit', fine);
+
+// ---------- Yahoo: cookie + crumb ----------
+let Y = null;
+async function ySession() {
+  const r = await fetch('https://fc.yahoo.com/', { headers: { 'User-Agent': UA }, redirect: 'manual' });
+  const cookie = r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+  const crumb = await (await fetch('https://query2.finance.yahoo.com/v1/test/getcrumb', { headers: { 'User-Agent': UA, cookie } })).text();
+  if (!crumb || crumb.includes('<') || crumb.length > 40) throw new Error('crumb Yahoo non ottenuto');
+  return (Y = { cookie, crumb, t: Date.now() });
+}
+async function getJ(url, opt = {}, prova = 2) {
+  for (let i = 0; ; i++) {
+    let r;
+    try { r = await fetch(url, { ...opt, signal: AbortSignal.timeout(20000) }); } catch (e) { if (i < prova) { await sleep(2000 * (i + 1)); continue; } throw e; }
+    if (r.status === 429 && i < prova) { await sleep(30000); continue; }
+    if (r.status >= 500 && i < prova) { await sleep(3000); continue; }
+    return r;
+  }
+}
+async function yget(url) {
+  if (!Y || Date.now() - Y.t > 4 * 3600e3) await ySession();
+  let r = await getJ(url + (url.includes('?') ? '&' : '?') + 'crumb=' + encodeURIComponent(Y.crumb), { headers: { 'User-Agent': UA, cookie: Y.cookie } });
+  if (r.status === 401 || r.status === 403) { await ySession(); r = await getJ(url + (url.includes('?') ? '&' : '?') + 'crumb=' + encodeURIComponent(Y.crumb), { headers: { 'User-Agent': UA, cookie: Y.cookie } }); }
+  if (!r.ok) throw new Error('Yahoo HTTP ' + r.status);
+  return r.json();
+}
+
+// ---------- ISIN -> simbolo (Yahoo; se manca OpenFIGI) ----------
+const SUFF = { FP: '.PA', IM: '.MI', GR: '.DE', GY: '.DE', JT: '.T', HK: '.HK', LN: '.L', NA: '.AS', SM: '.MC', SW: '.SW', SE: '.SW', BB: '.BR', AV: '.VI', DC: '.CO', FH: '.HE', NO: '.OL', SS: '.ST', PL: '.LS', ID: '.IR', CN: '.TO', AT: '.AX', US: '', UN: '', UW: '', UQ: '' };
+async function cercaYahoo(q) {
+  const r = await getJ(`https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=6&newsCount=12&enableFuzzyQuery=false`, { headers: { 'User-Agent': UA } });
+  if (!r.ok) throw new Error('ricerca Yahoo HTTP ' + r.status);
+  return r.json();
+}
+async function simbolo(isin, mappa) {
+  const m = mappa[isin];
+  if (m && Date.now() - m.t < ETA.mappa) return m;
+  let out = null;
+  try {
+    const j = await cercaYahoo(isin);
+    const q = (j.quotes || []).find((x) => x.quoteType === 'EQUITY') || null;
+    if (q && q.symbol) out = { s: q.symbol, nome: q.longname || q.shortname || '', ex: q.exchange || '', fonte: 'Yahoo', t: Date.now() };
+  } catch (e) { /* prova OpenFIGI */ }
+  if (!out) {
+    try {
+      const r = await getJ('https://api.openfigi.com/v3/mapping', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify([{ idType: 'ID_ISIN', idValue: isin }]) });
+      const d = ((await r.json())[0] || {}).data || [];
+      const c = d.find((x) => x.securityType === 'Common Stock' && SUFF[x.exchCode] !== undefined) || d.find((x) => SUFF[x.exchCode] !== undefined);
+      if (c) out = { s: c.ticker.replace(/\//g, '-') + SUFF[c.exchCode], nome: c.name || '', ex: c.exchCode, fonte: 'OpenFIGI', t: Date.now() };
+    } catch (e) { /* nessuna mappa */ }
+  }
+  if (!out) out = { s: null, t: Date.now(), fonte: 'non trovato' };
+  mappa[isin] = out;
+  return out;
+}
+
+// ---------- notizie: classificazione con regole fisse ----------
+const NEG = [
+  ['declassato', /\bdowngrad|\bcut to (sell|underperform|neutral|hold)|declassat|bocciat/i],
+  ['obiettivo tagliato', /\b(cuts?|lowers?|slash(es)?|reduces?)\b[^.]{0,40}\b(price )?target|target[^.]{0,20}\b(cut|lowered)|taglia[^.]{0,30}(target|prezzo obiettivo)|abbassa[^.]{0,30}(target|obiettivo)/i],
+  ['previsioni tagliate', /\b(cuts?|lowers?|slash(es)?|withdraws?|pulls?)\b[^.]{0,30}\b(guidance|outlook|forecast)|profit warning|guidance (cut|miss)|rivede al ribasso|taglia[^.]{0,30}(stime|guidance|previsioni)/i],
+  ['conti sotto le attese', /\bmiss(es|ed)?\b[^.]{0,30}\b(estimates|expectations|forecasts?)|below (estimates|expectations)|disappoint|sotto (le )?(attese|stime)|delude/i],
+  ['indagine o causa', /\b(investigation|probe|subpoena|lawsuit|class action|sued|charges|fraud|indictment|antitrust)\b|indagin|inchiest|sequestr|class action|frode|denunci/i],
+  ['diluizione', /\b(stock|share|equity) offering|public offering|secondary offering|\bdilut|convertible notes?|at-the-market|aumento di capitale|collocamento/i],
+  ['dirigenti in uscita', /\b(ceo|cfo|chief executive|chief financial)\b[^.]{0,40}\b(resigns?|steps? down|departs?|ousted|fired|exit)|dimission|lascia l'incarico/i],
+  ['crollo', /\b(plunge|plummet|tumble|sink|slump|crash|nosedive|tank)(s|ed|ing)?\b|\bshares? (fall|drop)\w* \d|crolla|affonda|tonfo|scivola/i],
+  ['problemi operativi', /\brecall\b|\bhalt(s|ed)?\b|\bfda\b[^.]{0,30}\b(rejects?|complete response)|warning letter|bankrupt|chapter 11|going concern|default|delist|short (seller|report)|restat|richiamo|fallimento|insolvenz/i],
+  ['vendite dei dirigenti', /insider[^.]{0,30}\b(sell|sold|sale)|\b(ceo|cfo|director|executive)\b[^.]{0,30}\b(sells?|sold)\b[^.]{0,20}shares/i]
+];
+const POS = [
+  ['promosso', /\bupgrad|\braised to (buy|outperform|overweight)|promoss/i],
+  ['obiettivo alzato', /\b(raises?|lifts?|boosts?|hikes?|ups)\b[^.]{0,40}\b(price )?target|alza[^.]{0,30}(target|prezzo obiettivo)/i],
+  ['previsioni alzate', /\b(raises?|lifts?|boosts?)\b[^.]{0,30}\b(guidance|outlook|forecast)|alza[^.]{0,30}(stime|guidance|previsioni)/i],
+  ['conti sopra le attese', /\b(beats?|tops?|surpass(es)?|exceeds?)\b[^.]{0,30}\b(estimates|expectations|forecasts?)|above (estimates|expectations)|sopra (le )?(attese|stime)|batte le (attese|stime)/i],
+  ['riacquisto di azioni', /\bbuyback|repurchase|riacquisto di azioni/i],
+  ['offerta di acquisto', /\b(to be acquired|takeover bid|tender offer|agrees? to (be )?acquire)|\bopa\b|offerta pubblica di acquisto/i],
+  ['approvazione o contratto', /\bfda approv|\bapproval\b|\bwins?\b[^.]{0,30}\bcontract|awarded|commessa|approvazione/i]
+];
+const RUM = /\brumou?r|reportedly|people familiar|sources (say|said)|in talks|said to (be|consider)|explor(es|ing)[^.]{0,20}\b(sale|options)|indiscrezion|secondo (fonti|indiscrezioni)|voci di/i;
+function classifica(title) {
+  const neg = NEG.filter(([, re]) => re.test(title)).map(([c]) => c), pos = POS.filter(([, re]) => re.test(title)).map(([c]) => c);
+  return { neg, pos, rum: RUM.test(title) };
+}
+const normTit = (s) => String(s || '').toLowerCase().replace(/\s+-\s+[^-]{2,60}$/, '').replace(/[^a-z0-9àèéìòù ]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
+const normSrc = (s) => String(s || '').toLowerCase().replace(/\b(the|inc|llc|ltd|news|finance|\.com)\b/g, '').replace(/[^a-z0-9]/g, '').slice(0, 30);
+
+async function googleNews(nome, s) {
+  const lang = /\.MI$/.test(s) ? ['it', 'IT'] : /\.PA$/.test(s) ? ['fr', 'FR'] : /\.(DE|F)$/.test(s) ? ['de', 'DE'] : /\.MC$/.test(s) ? ['es', 'ES'] : ['en-US', 'US'];
+  const q = '"' + String(nome).replace(/,?\s+(Inc\.?|Incorporated|Corporation|Corp\.?|Company|Co\.?|S\.?p\.?A\.?|SpA|S\.?A\.?|SE|AG|N\.?V\.?|plc|PLC|Ltd\.?|Limited|Holdings?|Group)\.?$/i, '').trim() + '" when:14d';
+  const r = await getJ(`https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=${lang[0]}&gl=${lang[1]}&ceid=${lang[1]}:${lang[0].split('-')[0]}`, { headers: { 'User-Agent': UA } });
+  if (!r.ok) throw new Error('Google News HTTP ' + r.status);
+  const x = await r.text();
+  const dec = (t) => t.replace(/<!\[CDATA\[|\]\]>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+  return [...x.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 20).map((m) => {
+    const src = dec((m[1].match(/<source[^>]*>([^<]*)/) || [])[1] || '');
+    let title = dec((m[1].match(/<title>([\s\S]*?)<\/title>/) || [])[1] || '');
+    if (src && title.endsWith(' - ' + src)) title = title.slice(0, -(src.length + 3));
+    return { t: Date.parse((m[1].match(/<pubDate>([^<]*)/) || [])[1]) || null, src, title, url: (m[1].match(/<link>([^<]*)/) || [])[1] || '', via: 'Google News' };
+  }).filter((n) => n.t && n.title);
+}
+let secMap = null;
+async function secFilings(ticker) {
+  if (!secMap) { const r = await getJ('https://www.sec.gov/files/company_tickers.json', { headers: { 'User-Agent': SEC_UA } }); secMap = r.ok ? Object.values(await r.json()) : []; }
+  const c = secMap.find((x) => x.ticker === ticker); if (!c) return null;
+  await sleep(150);
+  const r = await getJ(`https://data.sec.gov/submissions/CIK${String(c.cik_str).padStart(10, '0')}.json`, { headers: { 'User-Agent': SEC_UA } });
+  if (!r.ok) return null;
+  const f = (await r.json()).filings.recent, out = [], da = Date.now() - 30 * 864e5;
+  for (let i = 0; i < f.form.length && out.length < 25; i++) {
+    const t = Date.parse(f.filingDate[i]); if (!(t >= da)) break;
+    if (['8-K', '4', '424B5', '424B3', 'S-3', 'S-1', 'SC 13D', '10-Q', '10-K', 'NT 10-Q', 'NT 10-K'].includes(f.form[i]))
+      out.push([t, f.form[i], f.items[i] || '', `https://www.sec.gov/Archives/edgar/data/${c.cik_str}/${f.accessionNumber[i].replace(/-/g, '')}/${f.primaryDocument[i]}`]);
+  }
+  return out;
+}
+// fatti confermati: stessa categoria da almeno 2 testate diverse negli ultimi 10 giorni, o documento ufficiale SEC
+function fatti(news, sec) {
+  const da = Date.now() - 10 * 864e5, cat = new Map();
+  const add = (tipo, c, src, t, title) => { const k = tipo + '|' + c; const z = cat.get(k) || { tipo, cat: c, fonti: new Set(), t: 0, titoli: [] }; z.fonti.add(src); z.t = Math.max(z.t, t); if (z.titoli.length < 3) z.titoli.push(title); cat.set(k, z); };
+  for (const n of news) { if (!(n.t >= da)) continue; for (const c of n.cls.neg) add('neg', c, normSrc(n.src) || n.via, n.t, n.title); for (const c of n.cls.pos) add('pos', c, normSrc(n.src) || n.via, n.t, n.title); }
+  const uff = [];
+  for (const [t, form, items] of sec || []) {
+    if (!(t >= da)) continue;
+    if (/^(424B5|424B3|S-3|S-1)$/.test(form)) uff.push({ tipo: 'neg', cat: 'diluizione', fonti: ['SEC ' + form], t, titoli: ['Documento SEC ' + form + ' (emissione di azioni o titoli)'] });
+    if (/^NT 10-[QK]$/.test(form)) uff.push({ tipo: 'neg', cat: 'problemi operativi', fonti: ['SEC ' + form], t, titoli: ['Documento SEC ' + form + ' (bilancio in ritardo)'] });
+    if (form === '8-K' && /\b(4\.02|5\.02)\b/.test(items)) uff.push({ tipo: 'neg', cat: /4\.02/.test(items) ? 'problemi operativi' : 'dirigenti in uscita', fonti: ['SEC 8-K ' + items], t, titoli: ['Documento SEC 8-K, voci ' + items] });
+  }
+  const conf = [...cat.values()].filter((z) => z.fonti.size >= 2).map((z) => ({ tipo: z.tipo, cat: z.cat, fonti: [...z.fonti].slice(0, 5), n: z.fonti.size, t: z.t, titoli: z.titoli }));
+  return conf.concat(uff).sort((a, b) => b.t - a.t);
+}
+
+// ---------- un ISIN ----------
+const MODS = 'price,financialData,defaultKeyStatistics,recommendationTrend,earningsTrend,calendarEvents,upgradeDowngradeHistory';
+async function uno(isin, nomeTR, vecchio, mappa) {
+  const m = await simbolo(isin, mappa);
+  if (!m.s) return { isin, err: 'simbolo non trovato', t: Date.now() };
+  const s = m.s, out = { isin, s, nome: m.nome || nomeTR || '', mappa: m.fonte, t: Date.now(), fonti: [] };
+  const datiVecchi = vecchio && vecchio.s === s && vecchio.td && Date.now() - vecchio.td < ETA.dati;
+  if (datiVecchi) Object.assign(out, { cur: vecchio.cur, px: vecchio.px, tg: vecchio.tg, rec: vecchio.rec, eps: vecchio.eps, ern: vecchio.ern, gr: vecchio.gr, td: vecchio.td, fonti: (vecchio.fonti || []).filter((f) => !/notizie|SEC/.test(f)) });
+  else {
+    const qs = ((await yget(`https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(s)}?modules=${MODS}`)).quoteSummary || {}).result;
+    const q = (qs && qs[0]) || {};
+    const f = q.financialData || {}, k = q.defaultKeyStatistics || {}, pr = q.price || {};
+    out.cur = pr.currency || f.financialCurrency || null;
+    out.px = v(f.currentPrice) || v(pr.regularMarketPrice);
+    out.tg = { y: { mean: v(f.targetMeanPrice), med: v(f.targetMedianPrice), hi: v(f.targetHighPrice), lo: v(f.targetLowPrice), n: v(f.numberOfAnalystOpinions) } };
+    out.rec = { mean: v(f.recommendationMean), key: f.recommendationKey || null,
+      tr: (q.recommendationTrend?.trend || []).slice(0, 4).map((t) => [t.period, t.strongBuy || 0, t.buy || 0, t.hold || 0, t.sell || 0, t.strongSell || 0]) };
+    const per = (p) => { const t = (q.earningsTrend?.trend || []).find((z) => z.period === p); if (!t) return null;
+      const e = t.epsTrend || {}, rv = t.epsRevisions || {};
+      return { now: v(e.current), d7: v(e['7daysAgo']), d30: v(e['30daysAgo']), d60: v(e['60daysAgo']), d90: v(e['90daysAgo']), n: v(t.earningsEstimate?.numberOfAnalysts),
+        up7: v(rv.upLast7days), up30: v(rv.upLast30days), dn7: v(rv.downLast7Days), dn30: v(rv.downLast30days), cr: v(t.growth) }; };
+    out.eps = { y0: per('0y'), y1: per('+1y'), fwd: v(k.forwardEps), trail: v(k.trailingEps), fpe: v(k.forwardPE) };
+    const ed = (q.calendarEvents?.earnings?.earningsDate || []).map((d) => v(d)).filter(Boolean);
+    out.ern = ed.length ? ed[0] * 1000 : null;
+    const da = Date.now() - 90 * 864e5;
+    out.gr = (q.upgradeDowngradeHistory?.history || []).filter((h) => h.epochGradeDate * 1000 > da).slice(0, 30)
+      .map((h) => [h.epochGradeDate * 1000, h.firm, h.fromGrade || '', h.toGrade || '', h.action || '', h.priceTargetAction || '', h.currentPriceTarget || null, h.priorPriceTarget || null]);
+    out.td = Date.now();
+    out.fonti.push('Yahoo Finance');
+    if (!s.includes('.')) {
+      try {
+        const r = await getJ(`https://api.nasdaq.com/api/analyst/${encodeURIComponent(s)}/targetprice`, { headers: { 'User-Agent': UA, Accept: 'application/json' } });
+        const c = r.ok ? ((await r.json()).data || {}).consensusOverview : null;
+        if (c && c.priceTarget > 0) { out.tg.nq = { mean: c.priceTarget, hi: c.highPriceTarget, lo: c.lowPriceTarget, buy: c.buy, hold: c.hold, sell: c.sell }; out.fonti.push('Nasdaq'); }
+      } catch (e) { /* facoltativo */ }
+    }
+  }
+  // notizie: piu spesso dei dati degli analisti
+  const notVecchie = vecchio && vecchio.s === s && vecchio.tn && Date.now() - vecchio.tn < ETA.notizie;
+  if (notVecchie) Object.assign(out, { news: vecchio.news, fatti: vecchio.fatti, sec: vecchio.sec, tn: vecchio.tn });
+  else {
+    let news = [];
+    try {
+      const j = await cercaYahoo(isin);
+      news = (j.news || []).filter((n) => (n.relatedTickers || []).includes(s)).map((n) => ({ t: n.providerPublishTime * 1000, src: n.publisher || '', title: n.title || '', url: n.link || '', via: 'Yahoo Finance' }));
+    } catch (e) { /* facoltativo */ }
+    try { news = news.concat(await googleNews(out.nome || nomeTR || s, s)); } catch (e) { /* facoltativo */ }
+    let sec = null;
+    if (!s.includes('.')) { try { sec = await secFilings(s); } catch (e) { /* facoltativo */ } }
+    const visti = new Set();
+    news = news.filter((n) => { const k = normTit(n.title); if (!k || visti.has(k)) return false; visti.add(k); return true; })
+      .map((n) => ({ ...n, cls: classifica(n.title) })).sort((a, b) => b.t - a.t);
+    out.fatti = fatti(news, sec);
+    out.news = news.slice(0, 12).map((n) => [n.t, n.src || n.via, n.title.slice(0, 200), n.cls.neg.concat(n.cls.pos.map((c) => '+' + c)).concat(n.cls.rum ? ['indiscrezione'] : []).join(','), n.url, n.via]);
+    out.sec = sec;
+    out.tn = Date.now();
+  }
+  out.fonti = [...new Set(out.fonti.concat(out.news && out.news.length ? ['notizie: ' + [...new Set(out.news.map((n) => n[5]))].join(' + ')] : [], out.sec ? ['SEC EDGAR'] : []))];
+  return out;
+}
+
+// ---------- giro ----------
+const arg = (process.argv[2] || '').split(',').filter((x) => /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(x));
+const ric = readJ('esterni-richieste.json', { isin: {} });
+const lista = arg.length ? arg.map((i) => [i, '', 0]) : Object.entries(ric.isin || {}).map(([i, z]) => [i, z.nome || '', z.pr || 0]);
+lista.sort((a, b) => b[2] - a[2]); // prima portafoglio e preferiti, poi i primi della classifica, poi il resto
+const db = readJ('esterni.json', { t: 0, dati: {} }), mappa = readJ('esterni-mappa.json', {});
+const daFare = lista.filter(([i]) => { const o = db.dati[i]; return !o || !o.td || Date.now() - o.td > ETA.dati || !o.tn || Date.now() - o.tn > ETA.notizie || o.err; });
+log('giro: ' + daFare.length + ' da aggiornare su ' + lista.length);
+let fatti0 = 0, errori = 0, ultimoSalvo = Date.now();
+const salva = () => { db.t = Date.now(); writeJ('esterni.json', db); writeJ('esterni-mappa.json', mappa); try { fs.utimesSync(LOCK, new Date(), new Date()); } catch (e) { /* lock */ } };
+let idx = 0;
+async function lavoratore() {
+  while (idx < daFare.length) {
+    const [i, nome] = daFare[idx++];
+    try { db.dati[i] = await uno(i, nome, db.dati[i], mappa); fatti0++; }
+    catch (e) { errori++; db.dati[i] = Object.assign({}, db.dati[i] || { isin: i }, { err: String(e.message || e).slice(0, 120), te: Date.now() }); }
+    await sleep(350);
+    if (Date.now() - ultimoSalvo > 60000) { ultimoSalvo = Date.now(); salva(); }
+  }
+}
+try {
+  await Promise.all([lavoratore(), lavoratore(), lavoratore()]);
+  salva();
+  // fotografia del giorno (riproducibilita): l'ultima del giorno vince
+  const sd = F('esterni-storico'); fs.mkdirSync(sd, { recursive: true });
+  const giorno = new Date().toISOString().slice(0, 10);
+  fs.writeFileSync(path.join(sd, giorno + '.json'), JSON.stringify(db));
+  log('fine: ' + fatti0 + ' aggiornati, ' + errori + ' errori');
+  console.log('aggiornati', fatti0, 'errori', errori, 'totale', Object.keys(db.dati).length);
+} catch (e) { log('errore: ' + (e.stack || e)); console.error(e); process.exitCode = 1; }

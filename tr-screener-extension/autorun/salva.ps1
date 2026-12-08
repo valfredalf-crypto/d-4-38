@@ -1,7 +1,15 @@
 # Salva tutto il TR Screener: copia in repo e Drive, userscript iPhone, installer .exe e zip.
 # Uso: powershell -NoProfile -ExecutionPolicy Bypass -File salva.ps1   (poi git commit/push in d-4-38)
+# Gira ogni 30 minuti: se le copie sono gia identiche non fa nulla (-Forza rifa tutto).
 # Non copia mai chiavi push, iscrizioni, registri o dati del portafoglio.
+param([switch]$Forza)
 $ErrorActionPreference = 'Stop'
+$registro = Join-Path $PSScriptRoot 'salva.log'
+function Annota($testo) {
+  $righe = @(); if (Test-Path -LiteralPath $registro) { $righe = @(Get-Content -LiteralPath $registro -Tail 200) }
+  Set-Content -LiteralPath $registro -Value ($righe + ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  ' + $testo))
+}
+trap { Annota "ERRORE: $_"; break }
 $docs = [Environment]::GetFolderPath('MyDocuments')
 $ext  = Join-Path $docs 'TR-Sort-Extension'
 $ar   = $PSScriptRoot
@@ -17,6 +25,28 @@ if (Test-Path $node) {
 }
 if (-not (Test-Path -LiteralPath $D)) { throw "Google Drive non disponibile: $D" }
 
+# un file svuotato o troncato non deve mai cancellare la copia buona
+foreach ($f in 'content.js', 'bridge.js', 'bg.js', 'manifest.json') {
+  $copia = Join-Path $D "extension\$f"
+  if ((Test-Path -LiteralPath $copia) -and (Get-Item -LiteralPath (Join-Path $ext $f)).Length -lt 0.6 * (Get-Item -LiteralPath $copia).Length) {
+    throw "$f molto piu piccolo della copia salvata: salvataggio annullato (se e voluto, cancella la copia in $D\extension)"
+  }
+}
+
+# prove automatiche (solo su Drive; i file *run.cjs sono generati al momento)
+$prove = @(Get-ChildItem -LiteralPath (Join-Path $ar 'prove') -Filter '*.cjs' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '*run.cjs' })
+
+# niente di nuovo: tutte le copie sono identiche agli originali
+$coppie = @(
+  foreach ($f in 'content.js', 'manifest.json', 'bridge.js', 'bg.js') { , @((Join-Path $ext $f), (Join-Path $repo $f)); , @((Join-Path $ext $f), (Join-Path $D "extension\$f")) }
+  foreach ($f in 'tr-push.mjs', 'tr-watchdog.ps1', 'tr-push-host.mjs', 'installa-avvisi.ps1', 'registra-portafoglio.mjs', 'salva.ps1') { , @((Join-Path $ar $f), (Join-Path $repo "autorun\$f")); , @((Join-Path $ar $f), (Join-Path $D "autorun\$f")) }
+  foreach ($f in 'installa.ps1', 'Installa TR Screener.bat', 'LEGGIMI.txt', 'Apri su iPhone.html') { , @((Join-Path $D $f), (Join-Path $repo "installer\$f")) }
+  foreach ($f in $prove) { , @($f.FullName, (Join-Path $D "prove\$($f.Name)")) }
+)
+$diversi = @($coppie | Where-Object { -not (Test-Path -LiteralPath $_[1]) -or (Get-FileHash -LiteralPath $_[0]).Hash -ne (Get-FileHash -LiteralPath $_[1]).Hash })
+$mancanti = @((Join-Path $repo 'ios\tr-screener.user.js'), (Join-Path $D 'tr-screener.user.js'), (Join-Path $D 'Installa TR Screener.exe'), 'G:\Il mio Drive\TR Screener App v5.1.zip' | Where-Object { -not (Test-Path -LiteralPath $_) })
+if (-not $Forza -and $diversi.Count -eq 0 -and $mancanti.Count -eq 0) { Annota 'nessuna modifica'; 'nessuna modifica dall''ultimo salvataggio'; exit 0 }
+
 foreach ($dir in @($repo, (Join-Path $D 'extension'))) {
   New-Item -ItemType Directory -Force $dir | Out-Null
   foreach ($f in 'content.js', 'manifest.json', 'bridge.js', 'bg.js') { Copy-Item (Join-Path $ext $f) (Join-Path $dir $f) -Force }
@@ -25,6 +55,8 @@ foreach ($dir in @((Join-Path $repo 'autorun'), (Join-Path $D 'autorun'))) {
   New-Item -ItemType Directory -Force $dir | Out-Null
   foreach ($f in 'tr-push.mjs', 'tr-watchdog.ps1', 'tr-push-host.mjs', 'installa-avvisi.ps1', 'registra-portafoglio.mjs', 'salva.ps1') { Copy-Item (Join-Path $ar $f) (Join-Path $dir $f) -Force }
 }
+New-Item -ItemType Directory -Force (Join-Path $D 'prove') | Out-Null
+foreach ($f in $prove) { Copy-Item -LiteralPath $f.FullName (Join-Path $D "prove\$($f.Name)") -Force }
 $inst = Join-Path $repo 'installer'
 New-Item -ItemType Directory -Force $inst | Out-Null
 foreach ($f in 'installa.ps1', 'Installa TR Screener.bat', 'LEGGIMI.txt', 'Apri su iPhone.html') { Copy-Item -LiteralPath (Join-Path $D $f) (Join-Path $inst $f) -Force }
@@ -111,4 +143,5 @@ if (Test-Path $tz) { Remove-Item $tz -Recurse -Force }
 New-Item -ItemType Directory -Force $tz | Out-Null
 Get-ChildItem -LiteralPath $D | Where-Object { $_.Extension -notin '.zip', '.exe' -and $_.Name -ne 'verifiche' } | ForEach-Object { Copy-Item -LiteralPath $_.FullName $tz -Recurse -Force }
 Compress-Archive -Path (Join-Path $tz '*') -DestinationPath 'G:\Il mio Drive\TR Screener App v5.1.zip' -Force
+Annota "salvato ($($diversi.Count) file cambiati)"
 'salvato: repo, Drive, userscript, installer .exe e zip'

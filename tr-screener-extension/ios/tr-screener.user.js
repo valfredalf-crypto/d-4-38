@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612080147
+// @version      5.1.202612080259
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -545,7 +545,16 @@
   const ETFH_TTL = 12 * 3600e3;
   for (const k of Object.keys(etfH)) if (!etfH[k] || Date.now() - etfH[k].t > 2 * ETFH_TTL) delete etfH[k];
   let etfHBusy = false, etfHDirty = false, etfHSaved = 0;
-  function saveEtfH() { etfHSaved = Date.now(); try { localStorage.setItem('trsort.etfh', JSON.stringify(etfH)); } catch (e) { /* spazio pieno */ } }
+  // unione con quanto salvato dalle altre finestre: vince il piu recente, un segnaposto non sostituisce mai un dato buono
+  function mergeEtfH() {
+    let n = false;
+    try {
+      const disk = JSON.parse(localStorage.getItem('trsort.etfh') || '{}') || {};
+      for (const k in disk) { const d = disk[k], m = etfH[k]; if (d && d.t && Date.now() - d.t <= 2 * ETFH_TTL && (!m || (m.f && !d.f) || (d.t > m.t && !(d.f && !m.f)))) { etfH[k] = d; n = true; } }
+    } catch (e) { /* niente */ }
+    return n;
+  }
+  function saveEtfH() { etfHSaved = Date.now(); try { mergeEtfH(); localStorage.setItem('trsort.etfh', JSON.stringify(etfH)); } catch (e) { /* spazio pieno */ } }
   async function fetchHist(isin) {
     const one = (ex) => q({ type: 'aggregateHistoryLight', range: '1y', id: isin + '.' + ex }, 10000);
     let a = await one('TIB');
@@ -555,7 +564,13 @@
       if (ex && ex !== 'TIB') a = await one(ex);
     }
     const ag = ((a && a.aggregates) || []).map((x) => ({ h: parseFloat(x.high), l: parseFloat(x.low), c: parseFloat(x.close) })).filter((x) => x.c > 0);
-    if (ag.length < 30) { etfH[isin] = { t: Date.now() - ETFH_TTL + 3600e3, f: 1 }; return; }
+    if (ag.length < 30) {
+      const old = etfH[isin];
+      // nessuna risposta (rete, riconnessione): lo storico buono resta e si riprova (2 min, dal terzo fallimento 1 ora)
+      if (old && !old.f) { old.fail = (old.fail || 0) + 1; old.retry = Date.now() + (old.fail < 3 ? 120e3 : 3600e3); return; }
+      if (!ws || ws.readyState !== 1) return; // canale caduto: non e un dato
+      etfH[isin] = { t: Date.now() - ETFH_TTL + 3600e3, f: 1 }; return;
+    }
     const cl = ag.map((x) => x.c), last = cl[cl.length - 1];
     const n200 = Math.min(200, cl.length);
     const sma = cl.slice(-n200).reduce((s, x) => s + x, 0) / n200;
@@ -573,36 +588,39 @@
     };
   }
   async function etfHistRun() {
-    if (etfHBusy || !isLeader || !ws || ws.readyState !== 1) return;
-    const now = Date.now(), want = [], seen = new Set();
+    if (etfHBusy || !ws || ws.readyState !== 1 || (!isLeader && (document.visibilityState !== 'visible' || performance.now() < 90e3))) return;
+    const now = Date.now(), want = [], seen = new Set(), margine = isLeader ? 0 : 120e3;
     for (const ast of astCache) {
-      const st = state.get(ast);
-      const conv = !isServer(ast) && !!st && ast.props.columns.some((c) => c.id === 'ter') && (st.key === 'expConv' || activeFilters(st).some(([id]) => id === 'expConv'));
-      if (!isSelEtf(ast) && !conv) continue;
+      const st = state.get(ast), sel = isSelEtf(ast);
+      if (!sel && (isServer(ast) || !ast.props.columns.some((c) => c.id === 'ter'))) continue;
+      // schede ETF normali: storico per le righe a schermo; per tutta la tabella se ordinata o filtrata su una colonna che lo usa
+      const usa = (id) => /^exp/.test(String(id || '')) || id === 'convLive';
+      const tutte = sel || (!!st && (usa(st.key) || activeFilters(st).some(([id]) => usa(id))));
       const hi = selH;
-      const rows = !isSelEtf(ast) || selVar(ast) === 2 ? baseRows(ast).filter(etfStatic) : baseRows(ast).filter((r) => evalEtf(r, hi).hard);
+      const rows = sel && selVar(ast) !== 2 ? baseRows(ast).filter((r) => evalEtf(r, hi).hard) : baseRows(ast).filter((r) => etfStatic(r) && (tutte || hot.has(String(r.isin || r.id))));
       for (const r of rows) {
         const i = String(r.isin || r.id || '');
         if (!i || seen.has(i)) continue;
         seen.add(i);
         const h = etfH[i];
-        if (!h || now - h.t > ETFH_TTL || (!h.f && h.sma === undefined)) want.push(i);
+        if (h && h.retry > now) continue;
+        if (!h || now - h.t > ETFH_TTL + margine || (!h.f && h.sma === undefined)) want.push(i);
       }
     }
     if (!want.length) return;
     etfHBusy = true;
     let k = 0, done = 0;
     const worker = async () => {
-      while (k < want.length) {
+      while (k < want.length && ws && ws.readyState === 1) {
         const i = want[k++];
         try { await fetchHist(i); } catch (e) { /* salta l'ETF */ }
         done++;
         etfHDirty = true;
-        if (done % 20 === 0) badge('ETF selezionati: storico ' + done + '/' + want.length + '…', 'hist');
+        if (done % 20 === 0) badge('ETF: storico prezzi ' + done + '/' + want.length + '…', 'hist');
         if (Date.now() - etfHSaved > 15000) saveEtfH();
       }
     };
-    badge('ETF selezionati: storico 0/' + want.length + '…', 'hist');
+    badge('ETF: storico prezzi 0/' + want.length + '…', 'hist');
     await Promise.all(Array.from({ length: 4 }, worker));
     badge('', 'hist');
     saveEtfH();
@@ -628,6 +646,7 @@
         try { if (qc) qc.resetQueries({ predicate: (x) => x.queryKey && x.queryKey[0] === 'screenerInstrumentsInfinite' && x.queryKey[1] === id }); } catch (e) { /* al prossimo giro */ }
       }
     }
+    perfDirty = true; // anche le schede normali filtrate su Convenienza si riapplicano (entro 8 s)
     selBar();
   }
   function selTip(hi) {
@@ -754,10 +773,12 @@
   // (clic destro sulla cella); P/E normale = mediana del settore TR (o 16); P/E storico dell'indice = 16; TER medio dei
   // simili = media dei 5 ETF piu grandi con lo stesso indice (almeno 3 concorrenti).
   let secPE = {}, peTerS = null; // peTerS: [terzile 1, terzile 2, n] del P/E positivo delle azioni confrontate
-  try { const o = JSON.parse(localStorage.getItem('trsort.secpe') || 'null') || {}; secPE = o.m || {}; peTerS = Array.isArray(o.pt) ? o.pt : null; } catch (e) { secPE = {}; }
+  let secPeN = 0, secPeT = 0; // ampiezza e momento della lista da cui vengono le mediane
+  try { const o = JSON.parse(localStorage.getItem('trsort.secpe') || 'null') || {}; secPE = o.m || {}; peTerS = Array.isArray(o.pt) ? o.pt : null; secPeN = o.n || 0; secPeT = o.t || 0; } catch (e) { secPE = {}; }
   const terz = (v) => { v.sort((a, b) => a - b); const n = v.length; return n >= 9 ? [v[Math.floor(n / 3)], v[Math.floor(2 * n / 3)], n] : null; };
   const SECK = 'descriptive.businessSector';
   function secPeUpdate(items) {
+    if (items.length < secPeN * 0.9 && Date.now() - secPeT < 864e5) return;
     const by = {};
     for (const r of items) { const pe = SN(r, 'fundamental.peRatio'), sc = r[SECK]; if (sc && pe > 0 && pe < 200) (by[sc] = by[sc] || []).push(pe); }
     const m = {};
@@ -767,7 +788,8 @@
       if (JSON.stringify(m) !== JSON.stringify(secPE)) m2Bump++;
       secPE = m;
       if (pt) peTerS = pt;
-      try { localStorage.setItem('trsort.secpe', JSON.stringify({ t: Date.now(), m, pt: peTerS })); } catch (e) { /* spazio pieno */ }
+      secPeN = items.length; secPeT = Date.now();
+      try { localStorage.setItem('trsort.secpe', JSON.stringify({ t: secPeT, n: secPeN, m, pt: peTerS })); } catch (e) { /* spazio pieno */ }
     }
   }
   const BANK_RE = /banc|bank|assicur|insur/i;
@@ -784,6 +806,7 @@
     if (v.length !== 2 || !v.every((x) => isFinite(x))) { alert('Scrivi due numeri, es. 4,2 ; 5,5'); return; }
     convMan = { btp: v[0], infl: v[1], t: Date.now() };
     try { localStorage.setItem('trsort.convman', JSON.stringify(convMan)); } catch (e) { /* spazio pieno */ }
+    m2Bump++; perfDirty = true; // filtri e ordine seguono subito i nuovi dati
   }
   // TER medio degli ETF simili: i 5 ETF piu grandi (dimensione fondo) con lo stesso indice, escluso l'ETF stesso (almeno 3)
   // terzili del P/E degli ETF confrontati: cache ETF TR (tutti gli ETF senza leva), senza obbligazionari, P/E 3-150
@@ -954,25 +977,31 @@
   window.__trsortConv = (r) => ({ s: convScore(r), man: convMan, peTerS, peTerE: terPeers().pe });
   const convNum = (x) => String(r2(x)).replace('.', ',');
   const convTxt = (cs) => (cs.sc === null ? 'n.d.' : convNum(cs.sc) + '/' + cs.full + ' ' + cs.giud) + (cs.wpct === null ? '' : ' · ' + convNum(cs.wpct) + '%') + (cs.evita ? ' · evitare' : '');
-  const convLine = (x) => (x.d === 'su' ? '\u2191 ' : '\u2193 ') + x.n + ': ' + x.f + ' = ' + (x.v === null ? 'n.d.' : (x.v > 0 && !/P\/E|Posizione/.test(x.n) ? '+' : '') + convNum(x.v)) + (x.pt === null ? '' : ' \u2192 ' + x.pt + (x.pt === 1 ? ' punto' : ' punti'));
+  // riquadro in forma breve (Chrome taglia oltre 1024 caratteri): per ogni parametro valore e punti, senza le formule
+  const CONV_BR = { 'Scarto di valutazione': 'scarto P/E', 'Premio per il rischio': 'premio rischio', 'Costo extra': 'costo extra',
+    'Margine verso il prezzo obiettivo (upside)': 'upside obiettivo %', 'Distanza dal minimo 52 settimane': 'sopra il minimo 52S %',
+    'Distanza dal massimo 52 settimane': 'sotto il massimo 52S %', 'Posizione nel range 52 settimane': 'posizione nel range 52S %',
+    'Distanza dalla SMA 200G': 'sopra la media 200G %', 'Crescita EPS annuale attuale': 'crescita EPS %', 'Crescita reale': 'crescita reale %',
+    'Rendimento da cassa extra': 'cassa extra', 'Rendimento da dividendo': 'dividendo %', 'Premio netto': 'premio netto',
+    'Scenario sfavorevole': 'scenario sfavorevole (formula del documento)', 'P/E (terzili)': 'P/E' };
+  const convBreve = (x) => (x.d === 'su' ? '↑' : '↓') + (CONV_BR[x.n] || x.n) + ' ' + (x.v === null ? 'n.d.' : (x.v > 0 && !/P\/E|Posizione/.test(x.n) ? '+' : '') + convNum(x.v)) + (x.pt === null ? '' : ' →' + x.pt);
   function convTitle(cs) {
     const L = cs.L, o = [];
-    o.push('PUNTEGGIO - scala del prezzo piu conveniente (sezione 4, max ' + cs.full + ')');
-    for (const x of L) if (x.s4) o.push('  ' + convLine(x));
-    o.push('  Totale ' + (cs.sc === null ? 'n.d. (dati insufficienti)' : cs.pts + ' su ' + cs.maxA + (cs.maxA !== cs.full ? ' (riportato su ' + cs.full + ': ' + convNum(cs.sc) + ')' : '') + ' -> prezzo ' + cs.giud));
-    o.push('');
-    o.push('MARGINE PESATO - orizzonte ' + ['6 mesi', '1 anno', '3 anni', '5 anni'][selH] + ', pesi della classifica d\'impatto sul guadagno netto');
-    for (const gr of cs.G) {
-      o.push('  ' + CONV_GN[gr.g] + ' ' + gr.w + '%: ' + (gr.m === null ? 'n.d. (escluso)' : 'media ' + convNum(gr.m) + ' punti su 2'));
-      for (const x of L) if (x.g === gr.g) o.push('    ' + convLine(x));
-    }
-    o.push('  = ' + (cs.wpct === null ? 'n.d.' : convNum(cs.wpct) + '%'));
-    const oth = L.filter((x) => !x.g);
-    if (oth.length) { o.push(''); o.push('Senza peso nella tabella d\'impatto' + (cs.etf ? '' : ' (azioni)') + ':'); for (const x of oth) o.push('  ' + convLine(x)); }
-    if (cs.evita) o.push('\nPREMIO NETTO NEGATIVO: rende meno di un titolo di Stato dopo le tasse -> evitalo (sezione 5).');
-    o.push('\nSpread denaro-lettera ' + (L.sp === null ? 'n.d.' : convNum(L.sp) + '%') + ' (sezione 5: commissioni e spread sotto l\'1% della cifra investita, controllo a parte).');
-    o.push('Dati: ' + L.src + '; titoli di Stato 10 anni ' + convNum(convMan.btp) + '%, inflazione ' + convNum(convMan.infl) + '% (clic destro per cambiarli). Soglie di selezione e pesi indicativi, non garanzie di rendimento.');
-    return o.join('\n');
+    o.push('Convenienza prezzo: ' + convTxt(cs));
+    if (cs.evita) o.push('EVITARE: premio netto negativo, rende meno di un titolo di Stato dopo le tasse (sezione 5).');
+    o.push('(↑ meglio alto, ↓ meglio basso, → punti da 0 a 2)');
+    o.push('SCALA DEL PREZZO (sezione 4): ' + (cs.sc === null ? 'n.d. (dati insufficienti)' : cs.pts + ' su ' + cs.maxA + (cs.maxA !== cs.full ? ', cioè ' + convNum(cs.sc) + ' su ' + cs.full : '')));
+    for (const x of L) if (x.s4) o.push(' ' + (x.n === 'P/E (terzili)' ? '↓' + x.f.replace(' ETF confrontati', ' ETF').replace(' azioni confrontate', ' azioni') + (x.pt === null ? '' : ' →' + x.pt) : convBreve(x)));
+    o.push('MARGINE PESATO ' + ['6 mesi', '1 anno', '3 anni', '5 anni'][selH] + ': ' + (cs.wpct === null ? 'n.d.' : convNum(cs.wpct) + '%') + ' (peso nella classifica d\'impatto)');
+    for (const gr of cs.G) o.push(' ' + CONV_GN[gr.g] + ' ' + gr.w + '%: ' + (gr.m === null ? 'n.d. (escluso)' : L.filter((x) => x.g === gr.g).map(convBreve).join(', ')));
+    const oth = L.filter((x) => !x.g && !x.s4);
+    if (oth.length) o.push('Senza peso: ' + oth.map(convBreve).join(', '));
+    o.push('Spread ' + (L.sp === null ? 'n.d.' : convNum(L.sp) + '%') + ' · titoli di Stato ' + convNum(convMan.btp) + '% · inflazione ' + convNum(convMan.infl) + '% (clic destro per cambiarli)');
+    o.push(L.src + ' · soglie indicative, non garanzie');
+    // oltre 1020 si tolgono le parti ripetute, mai la riga con fonte e ora del prezzo
+    let t = o.join('\n');
+    for (const [a, b] of [[' (peso nella classifica d\'impatto)', ''], ['EVITARE: premio netto negativo, ', 'EVITARE: '], ['(↑ meglio alto, ↓ meglio basso, → punti da 0 a 2)\n', '']]) if (t.length > 1020) t = t.replace(a, b);
+    return entro(t);
   }
   // NETTO ATTESO (vademecum utente, 7/12/2026): azioni F5 = dividendo % + crescita EPS media (F3, max 15%) +
   // effetto rivalutazione F4 = ((P/E settore, o 16) / P/E)^(1/N) - 1 con N = anni dell'orizzonte (minimo 1);
@@ -1151,7 +1180,7 @@
       const payout = clamp(dy * pe / 100, 0, 1);
       let roe = null;
       if (x.etf) roe = pb > 0 ? pb / pe : null;
-      else { const q2 = SN(r, 'fundamental.returnOnEquity'); roe = q2 === null ? (pb > 0 ? pb / pe : null) : q2 > 2 ? q2 / 100 : q2; }
+      else { const q2 = SN(r, 'fundamental.returnOnEquity'); roe = q2 === null ? (pb > 0 ? pb / pe : null) : q2; }
       let roeBad = false;
       if (roe !== null && (roe > 0.4 || roe < -0.4)) { roe = null; roeBad = true; } // P/B e P/E incoerenti: crescita al 4%
       // ROE x utili trattenuti sovrastima la crescita degli indici (verifica 7/12: Stoxx 600 dava +12%): a meta
@@ -1176,7 +1205,7 @@
       const ter = x.etf ? (x.ter === null ? 0.35 : x.ter) : 0;
       b = dy + g + v - ter - 0.2;
       div = x.etf ? (/distrib/i.test(String(r.distribution || '')) ? dy : 0) : dy;
-      P.push(['Dividendo' + (x.dy !== null ? '' : x.etf ? ' (stimato, payout 45%)' : ' (nessuno)'), dy], ['Crescita utili (media orizzonte)' + (roeBad ? ' - P/B incoerente, usato 4%' : ''), g], ['P/E ' + r2(pe) + ' verso equo ' + r2(fair), v]);
+      P.push(['Dividendo' + (x.dy !== null ? '' : x.etf ? ' (stimato, payout 45%)' : ' (nessuno)'), dy], ['Crescita utili (media orizzonte)' + (!roeBad ? '' : x.etf ? ' - P/B incoerente, usato 4%' : epsMean(r) === null ? ' - ROE fuori scala, usato 4%' : ' - ROE fuori scala: solo EPS'), g], ['P/E ' + r2(pe) + ' verso equo ' + r2(fair), v]);
       if (x.etf) P.push(['TER' + (x.ter === null ? ' (stimato)' : ''), -ter]);
       P.push(['Bollo', -0.2]);
       if (x.dev !== null) mom += 2 * clamp(x.dev / 10, -1, 1);
@@ -1227,7 +1256,7 @@
     // 1 mese, 3 mesi e 1 anno, in punti di rendimento annuo; conta per intero il primo anno, meta il secondo, un quarto
     // il terzo, poi si esaurisce (il momentum non dura: oltre i 3 anni tende a rientrare)
     const and = r2(m2Trend(r) * 0.4);
-    if (and) P.push(['Andamento 1M/3M/1A (peso ridotto; 1° anno intero, 2° meta, 3° un quarto)', and]);
+    if (and) P.push(['Prezzo 1M/3M/1A (peso ridotto; 1° anno intero, 2° meta, 3° un quarto)', and]);
     let V = 1, B = 1, left = h, year = 0;
     while (left > 1e-9) {
       const dt = Math.min(1, left);
@@ -1345,6 +1374,12 @@
     const v = n.V * Math.exp(-Z10 * n.sig * Math.sqrt(h));
     return { mod: n.net, sfav: r2((v - (v > n.B ? (v - n.B) * n.tGain : 0) - 1) * 100) };
   }
+  // Δ scenari (utente 8/12/2026): netto moderato meno netto sfavorevole, in punti. undefined = in caricamento; null = non c'e
+  const deltaScen = (r, h) => {
+    if (!r || m2Net(r, h) === undefined) return undefined;
+    const z = scenari(r, h);
+    return z ? r2(z.mod - z.sfav) : null;
+  };
   // undefined = in caricamento; null = storia troppo corta
   function trendTot(r) {
     const L = [['breve', trendScore(r, 'rec')], ['medio', trendScore(r, 'int')], ['lungo', trendScore(r, 'lun')]];
@@ -1409,13 +1444,13 @@
   }
   const puntTip = (x, criteri, r) => {
     const t = puntTesto(x, criteri, r);
-    return entro(t.length <= 1020 ? t : puntTesto(x, criteri.split('\n')[0].replace(/:$/, ''), r));
+    return entro(t.length <= 1020 ? t : t.replace('\n' + NOTA_SCEN, '')); // se non ci sta si toglie la nota, mai i criteri
   };
-  const puntTesto = (x, criteri, r) => 'Punteggio ' + String(x.score).replace('.', ',') + '/10 = rendimento annuo atteso 45% + convenienza prezzo 30% + rialzo 15% + criteri 10%\n' +
+  const puntTesto = (x, criteri, r) => 'Punteggio ' + String(x.score).replace('.', ',') + '/10\n' +
     (r ? '\n' + schedaTip(r) + '\n\nCome si forma il punteggio:\n' : '') +
-    '1) Rendimento netto annuo atteso (3 anni; corretto per il rischio, tolti tasse e spread): ' + (x.an === null ? 'n.d.' : fmtN(x.an) + '% = ' + euroTxt(x.an) + ' l\'anno su 10.000 €') + '\n' +
-    '2) Convenienza prezzo: ' + (x.cs ? convTxt(x.cs) : 'n.d.') + '\n' +
-    '3) Rialzo: ' + (x.rz ? virg(x.rz.s) + '/10 · ' + x.rz.cat : 'storia troppo corta') + '\n4) ' + criteri;
+    '1) 45% Netto annuo atteso (3 anni, tolti rischio, tasse, spread): ' + (x.an === null ? 'n.d.' : fmtN(x.an) + '% = ' + euroTxt(x.an) + ' l\'anno su 10.000 €') + '\n' +
+    '2) 30% Convenienza prezzo: ' + (x.cs ? convTxt(x.cs) : 'n.d.') + '\n' +
+    '3) 15% Rialzo: ' + (x.rz ? virg(x.rz.s) + '/10 · ' + x.rz.cat : 'storia troppo corta') + '\n4) 10% ' + criteri;
   // base della selezione 2 (0..1): ETF criteri della tabella, azioni percentile dei parametri; null = non valutabile
   function baseM2(r) {
     if (isEtfR(r)) return m2Crit(r, PUNT_H).L.filter((q2) => q2[3] === 'ok' || q2[3] === 'n.a.').length / 4; // criteri di lungo termine
@@ -1443,6 +1478,8 @@
     const e = Math.round(net * CAPITALE / 100);
     return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €';
   };
+  // i riquadri lunghi costano (scenari, trend, criteri): si rifanno solo se la cella cambia strumento o valore, o dopo 5 s
+  const tipVecchio = (c, k) => { const n = Date.now(); if (c.trK === k && n - c.trT < 5000) return false; c.trK = k; c.trT = n; return true; };
   function paintM2(c, pc, row) {
     let s = c.querySelector('.trsort-pv');
     if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
@@ -1454,11 +1491,15 @@
       else if (n) {
         txt = fmtN(n.net) + '% · ' + euroTxt(n.net);
         col = n.net >= 0 ? '#138a43' : '#d32f2f';
-        const voci = n.P.map(([k, v]) => k.replace(/ \((?:temporaneo: |peso ridotto; )1° anno intero, 2° meta, 3° un quarto\)/, ' *').replace(', in attesa di verifiche', '') + ': ' + fmtN(v) + '%').join('\n');
+        if (!tipVecchio(c, String(row.isin || row.id) + pc.lbl + txt)) tip = c.title;
+        else {
+        const breve = (k) => k.replace(/ \((?:temporaneo: |peso ridotto; )1° anno intero, 2° meta, 3° un quarto\)/, ' *').replace(', in attesa di verifiche', '').replace('Prudenza statistica (lambda', 'Prudenza (lambda').replace(' verso media 6%', ' verso 6%').replace('= rendimento annuo che si ripete ogni anno', '= ogni anno').replace('e commissioni 1 + 1 € (una tantum)', 'e commissioni').replace('(primo anno, una tantum)', '(1° anno)').replace(' (media orizzonte)', '').replace('peso ridotto: scarto molto alto', 'ridotto');
+        const voci = n.P.map(([k, v]) => breve(k) + ': ' + fmtN(v) + '%').join('\n');
         tip = entro(scenariRighe(row).join('\n') + '\n' + NOTA_SCEN +
           '\n\nNetto ' + pc.lbl + ': ' + fmtN(n.net) + '% = ' + euroTxt(n.net) + ' (scarto tipico +/- ' + String(n.band).replace('.', ',') + '%)' +
           '\nTasse: plusvalenza ' + virg(Math.round(n.tGain * 1000) / 10) + '%' + (n.tDiv ? ', dividendi ' + virg(Math.round(n.tDiv * 1000) / 10) + '%' : '') +
-          '\n\nCome si calcola:\n' + voci + (voci.includes(' *:') ? '\n* temporaneo: 1° anno intero, 2° metà, 3° un quarto' : ''));
+          '\n\nCome si calcola' + (voci.includes(' *:') ? ' (* temporaneo: 1° anno intero, 2° metà, 3° un quarto)' : '') + ':\n' + voci);
+        }
       }
     } else if (row && pc.fmt === 'm2s') {
       const base = baseM2(row), x = base === null ? null : punteggio(row, PUNT_H, base);
@@ -1470,13 +1511,13 @@
         if (isEtfR(row)) {
           const z = m2Crit(row, PUNT_H);
           criteri = 'Criteri di lungo termine:\n' +
-            z.L.map(([k, v, t, st]) => '  ' + k + ': ' + (v === null || v === undefined ? '-' : String(r2(v)).replace('.', ',')) + ' (' + t + ') ' + st).join('\n');
+            z.L.map(([, v, t, st], i) => (i % 2 ? ' · ' : i ? '\n' : '') + ['P/E', 'TER', 'SMA200', 'range'][i] + ' ' + (v === null || v === undefined ? '-' : virg(r2(v))) + ' (' + t + ') ' + st).join('');
         } else {
           const e = m2Sc.m.get(String(row.isin || row.id));
           criteri = 'Criteri: percentile ' + Math.round(e.s) + '% nell\'universo azioni TR\n' +
-            e.ps.map(([k, v, p]) => '  ' + k + ': ' + (v === null ? 'n.d.' : String(r2(v)).replace('.', ',')) + ' -> ' + (p === null ? '-' : Math.round(p))).join('\n');
+            e.ps.map(([, v, p], i) => (i % 4 ? ' · ' : i ? '\n' : '') + ['P/E', 'PEG', 'upside', 'range', 'EPS', 'div', 'FCF', 'debito', 'ADR', 'SMA'][i] + ' ' + (v === null ? 'n.d.' : v >= 1e6 ? 'neg.' : virg(r2(v))) + '→' + (p === null ? '-' : Math.round(p))).join('');
         }
-        tip = puntTip(x, criteri, row);
+        tip = tipVecchio(c, String(row.isin || row.id) + pc.id + txt) ? puntTip(x, criteri, row) : c.title;
       }
     }
     if (s.textContent !== txt) { s.textContent = txt; s.style.color = col; }
@@ -1489,6 +1530,7 @@
   try { navC = JSON.parse(localStorage.getItem('trsort.nav') || '{}') || {}; } catch (e) { navC = {}; }
   const NAV_TTL = 6 * 3600e3;
   let navChg = false;
+  const navTry = new Map();
   const isEtfRow = (r) => !!r && (r.ter !== undefined || r.etfType !== undefined || r.distribution !== undefined);
   function pxNav(r) {
     if (!r) return undefined;
@@ -1529,7 +1571,7 @@
   const TR_LONG = 12 * 3600e3;
   const trStale = (e) => { if (e.tl && (e.span === undefined || (e.span < 1750 && e.dda === undefined))) e.tl = Math.min(e.tl, Date.now() - TR_LONG - 1); };
   for (const k of Object.keys(trC)) if (!trC[k] || !/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(k) || Date.now() - (trC[k].tl || 0) > 3 * 86400e3) delete trC[k];
-  for (const k of Object.keys(trC)) { const e = trC[k]; trStale(e); if (e.d === null || e.w === null) delete e.ts; }
+  for (const k of Object.keys(trC)) { const e = trC[k]; trStale(e); if (e.d === null || e.w === null) e.retry = 1; }
   let trChg = false, trBusy = false;
   function trendOf(pts, minN) {
     if (!pts) return null;
@@ -1590,10 +1632,10 @@
     }
     if (ok) { o.ts = Date.now(); delete o.retry; delete o.fail; }
     else if ((o.fail = (o.fail || 0) + 1) >= 3) { // tre tentativi a vuoto: per questo strumento il grafico non c'e
-      if (!d1) o.d = null;
-      if (!d5) o.w = null;
-      if (long) { if (o.span === undefined) o.span = 0; if (o.dda === undefined) o.dda = null; }
-      o.ts = o.tl = Date.now(); delete o.retry; delete o.fail;
+      if (!d1 && o.d === undefined) o.d = null;
+      if (!d5 && o.w === undefined) o.w = null;
+      if (long) { if (o.span === undefined) o.span = 0; if (o.dda === undefined) o.dda = null; o.tl = Date.now() - TR_LONG + 1800e3; } // storico lungo: riprova fra 30 min
+      o.ts = Date.now(); delete o.retry; delete o.fail;
     } else o.retry = Date.now() + 120e3;
     trC[isin] = o;
     trChg = true;
@@ -1639,6 +1681,32 @@
   }
   const tsVal = (r, g) => { const x = trendScore(r, g); return x === undefined ? undefined : x ? x.score : null; };
   window.__trsortScore = (r, g) => trendScore(r, g);
+  /* CRESCITA DEL RENDIMENTO (utente 8/12/2026): "TR tot" = crescita del rendimento da 1 giorno a 1 anno, "TL tot" = da 1 a
+     3 anni. Solo variazioni di prezzo Trade Republic, senza flessioni: per ogni periodo la variazione divisa per una soglia
+     (oltre la soglia vale il massimo), media pesata portata su 1-10: 10 = in forte crescita in tutti i periodi,
+     5,5 = fermo, 1 = in forte calo. Soglie e pesi non indicati dall'utente. [chiave, nome, soglia %, peso] */
+  const CR_DEF = {
+    tr: { nome: 'TR tot (da 1 giorno a 1 anno)', giorni: 330, p: [['d', '1 giorno', 2, 5], ['w', '1 settimana', 4, 10], ['m', '1 mese', 8, 20], ['m3', '3 mesi', 15, 25], ['y', '1 anno', 30, 40]] },
+    tl: { nome: 'TL tot (da 1 a 3 anni)', giorni: 1050, p: [['y', '1 anno', 30, 40], ['y3', '3 anni', 60, 60]] }
+  };
+  // undefined = in caricamento; null = storia troppo corta; altrimenti { score, tutto: variazione dell'intero periodo, parti }
+  function crescita(r, g) {
+    if (!r) return undefined;
+    const isin = String(r.isin || r.id || ''), t = trC[isin], p = perf[isin];
+    if (!t || t.span === undefined || !p || p.f) return undefined;
+    const D = CR_DEF[g], fine = D.p[D.p.length - 1][0];
+    if (t.span < D.giorni || typeof p[fine] !== 'number') return null;
+    let sum = 0, tot = 0;
+    const parti = [];
+    for (const [k, nome, soglia, peso] of D.p) {
+      if (typeof p[k] !== 'number') continue;
+      sum += clamp(p[k] / soglia, -1, 1) * peso;
+      tot += peso;
+      parti.push([nome, p[k]]);
+    }
+    return { score: Math.round((1 + 4.5 * (sum / tot + 1)) * 10) / 10, tutto: p[fine], parti };
+  }
+  const crVal = (r, g) => { const x = crescita(r, g); return x === undefined ? undefined : x ? x.score : null; };
   function trendVal(r, k) {
     if (!r) return undefined;
     const e = trC[String(r.isin || r.id || '')];
@@ -1665,31 +1733,49 @@
     return t;
   }
   const usaAndamento = (st) => !!st && (/^(trend|ts)/.test(st.key || '') || activeFilters(st).some(([id]) => /^(trend|ts)/.test(id)));
+  // volatilita e massimo ribasso dello storico entrano in Δ, netto atteso e convenienza: serve lo storico di tutta la
+  // tabella se filtrata su queste colonne (chi e escluso va calcolato lo stesso) o, nelle schede normali, se ordinata
+  const usaStorico = (id) => /^(exp|m2)/.test(String(id || '')) || id === 'convLive';
+  const serveStorico = (ast) => { const st = state.get(ast); return !!st && (activeFilters(st).some(([id]) => usaStorico(id)) || (!isSelEtf(ast) && !isSelStockAst(ast) && usaStorico(st.key))); };
   async function trendRun() {
-    if (trBusy || !isLeader || !ws || ws.readyState !== 1) return;
+    if (trBusy || !ws || ws.readyState !== 1 || (!isLeader && (document.visibilityState !== 'visible' || performance.now() < 90e3))) return;
+    const margine = isLeader ? 0 : 120e3;
     const now = Date.now(), open = marketOpen(now), closeT = open ? 0 : trCloseT(now), want = [], seen = new Set();
     // pri: 2 = riga a schermo, 1 = tabella filtrata o ordinata per andamento, 0 = altre righe delle schede selezionate
-    const add = (i, pri) => {
+    const add = (i, pri, soloLungo) => {
       if (!i || seen.has(i) || !/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i)) return; // solo ISIN (no righe segnaposto)
       seen.add(i);
       const e = trC[i];
       if (e && e.retry > now) return;
-      const long = !e || !e.tl || now - e.tl > TR_LONG;
-      const short = !e || !e.ts || e.retry > 0 || (open ? now - e.ts > (pri ? LIVE_TTL : COLD_TTL) : e.ts < closeT);
-      if (long || short) want.push([i, long, pri]);
+      const long = !e || !e.tl || now - e.tl > TR_LONG + margine;
+      const short = !e || !e.ts || e.retry > 0 || (open ? now - e.ts > (pri ? LIVE_TTL : COLD_TTL) + margine : e.ts < closeT - margine);
+      if (long || (short && !soloLungo)) want.push([i, long, pri]);
     };
     hot.forEach((i) => add(i, 2));
     // TUTTI gli strumenti della tabella, non solo quelli rimasti dopo il filtro (prima chi non aveva il dato veniva
     // escluso dal filtro e quindi non veniva mai calcolato: lista vuota)
     for (const ast of astCache) if (usaAndamento(state.get(ast))) for (const r of baseRows(ast)) add(String(r.isin || r.id || ''), 1);
     for (const ast of astCache) if (isSelEtf(ast) || isSelStockAst(ast)) for (const r of (state.get(ast) && state.get(ast).view) || baseRows(ast)) add(String(r.isin || r.id || ''), 0);
+    // per ultimi e senza ripassare i grafici brevi: serve solo lo storico lungo (ogni 12 ore)
+    for (const ast of astCache) if (serveStorico(ast)) for (const r of baseRows(ast)) add(String(r.isin || r.id || ''), 0, true);
     if (!want.length) return;
     want.sort((a, b) => b[2] - a[2]);
     trBusy = true;
     let k = 0, done = 0;
+    // la coda puo durare minuti: le righe arrivate a schermo senza grafici (scorrimento, riordino, cambio scheda) passano davanti
+    const presi = new Set();
+    const aSchermo = () => {
+      for (const el of document.querySelectorAll('[data-row-id]')) {
+        const i = el.getAttribute('data-row-id'), e = trC[i];
+        if (!presi.has(i) && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) && (!e || (e.span === undefined && !(e.retry > Date.now())))) return [i, true];
+      }
+      return null;
+    };
     const worker = async () => {
-      while (k < want.length) {
-        const [i, long] = want[k++];
+      while (k < want.length && ws && ws.readyState === 1) {
+        const [i, long] = aSchermo() || want[k++];
+        if (presi.has(i)) continue;
+        presi.add(i);
         try { await fetchTrend(i, long); } catch (e) { /* salta lo strumento */ }
         done++;
         if (done % 20 === 0) { badge('Andamento: grafici ' + done + '/' + want.length + '…', 'trend'); saveTrend(); }
@@ -1705,16 +1791,19 @@
   window.__trsortTrendSet = (isin, o) => { trC[isin] = o; perfDirty = true; };
   const PERF_COLS = [
     { id: 'rialzo', calc: (r) => { if (!r) return undefined; const x = rialzoScore(r); return x ? x.s : null; }, fmt: 'rise', size: 110, label: 'Rialzo (1-10)' },
+    { id: 'tsTR', calc: (r) => crVal(r, 'tr'), g: 'tr', fmt: 'cresc', size: 130, label: 'TR tot 1g-1a (1-10)' },
+    { id: 'tsTL', calc: (r) => crVal(r, 'tl'), g: 'tl', fmt: 'cresc', size: 130, label: 'TL tot 1-3a (1-10)' },
     { id: 'tsRec', calc: (r) => tsVal(r, 'rec'), g: 'rec', fmt: 'ts', size: 96, label: 'Trend recente 1g-3m (1-10)' },
     { id: 'tsInt', calc: (r) => tsVal(r, 'int'), g: 'int', fmt: 'ts', size: 96, label: 'Trend medio 3m-1a (1-10)' },
     { id: 'tsLun', calc: (r) => tsVal(r, 'lun'), g: 'lun', fmt: 'ts', size: 96, label: 'Trend lungo 1-5a (1-10)' },
-    { id: 'trend1d', calc: (r) => trendVal(r, 'd'), label: 'Andamento 1 giorno (%)' },
-    { id: 'trend1w', calc: (r) => trendVal(r, 'w'), label: 'Andamento 1 settimana (%)' },
-    { id: 'trend1m', calc: (r) => trendVal(r, 'm1'), label: 'Andamento 1 mese (%)' },
-    { id: 'trend3m', calc: (r) => trendVal(r, 'm3'), label: 'Andamento 3 mesi (%)' },
-    { id: 'trend1y', calc: (r) => trendVal(r, 'y'), label: 'Andamento 1 anno (%)' },
-    { id: 'trendTot', calc: (r) => andTot(r), size: 110, label: 'Andamento totale 1M·3M·1A (%)' },
-    { id: 'trend3y', calc: (r) => trendVal(r, 'y3'), label: 'Andamento 3 anni (%)' },
+    { id: 'trend1d', hide: true, calc: (r) => trendVal(r, 'd'), label: 'Andamento 1 giorno (%)' },
+    // tutte le colonne "Andamento" nascoste (utente 8/12/2026: "sono poco informative"); restano filtrabili dal pannello
+    { id: 'trend1w', hide: true, calc: (r) => trendVal(r, 'w'), label: 'Andamento 1 settimana (%)' },
+    { id: 'trend1m', hide: true, calc: (r) => trendVal(r, 'm1'), label: 'Andamento 1 mese (%)' },
+    { id: 'trend3m', hide: true, calc: (r) => trendVal(r, 'm3'), label: 'Andamento 3 mesi (%)' },
+    { id: 'trend1y', hide: true, calc: (r) => trendVal(r, 'y'), label: 'Andamento 1 anno (%)' },
+    { id: 'trendTot', hide: true, calc: (r) => andTot(r), label: 'Andamento totale 1M·3M·1A (%)' },
+    { id: 'trend3y', hide: true, calc: (r) => trendVal(r, 'y3'), label: 'Andamento 3 anni (%)' },
     { id: 'exp3m', size: 140, calc: (r) => expected(r, 0.25), label: 'Netto atteso 3 mesi (% e € su 10.000)', no2: true },
     { id: 'exp6m', size: 140, calc: (r) => expected(r, 0.5), label: 'Netto atteso 6 mesi (% e € su 10.000)', no2: true },
     { id: 'exp1y', size: 140, calc: (r) => expected(r, 1), label: 'Netto atteso 1 anno (% e € su 10.000)', no2: true },
@@ -1729,7 +1818,10 @@
     { id: 'expScore1y', calc: (r) => vadScoreVal(r, 1), hi: 1, label: 'Punteggio 1 anno (1-10)', sel: 1, fmt: 'score' },
     { id: 'expScore3y', calc: (r) => vadScoreVal(r, 2), hi: 2, label: 'Punteggio 3 anni (1-10)', sel: 1, fmt: 'score' },
     { id: 'expScore5y', calc: (r) => vadScoreVal(r, 3), hi: 3, label: 'Punteggio 5 anni (1-10)', sel: 1, fmt: 'score' },
-    { id: 'expConv', calc: (r) => convPct(r), label: 'Convenienza prezzo (punteggio documento · margine pesato %)', fmt: 'conv' }, // anche in selezione 2 (richiesta utente 7/12 sera)
+    { id: 'expConv', calc: (r) => convPct(r), size: 210, label: 'Convenienza prezzo (punteggio documento · margine pesato %)', fmt: 'conv' }, // anche in selezione 2 (richiesta utente 7/12 sera)
+    { id: 'expDelta1', calc: (r) => deltaScen(r, 1), hz: 1, size: 170, fmt: 'delta', label: 'Δ 1 anno: moderato - sfavorevole' },
+    { id: 'expDelta3', calc: (r) => deltaScen(r, 3), hz: 3, size: 170, fmt: 'delta', label: 'Δ 3 anni: moderato - sfavorevole' },
+    { id: 'expDelta5', calc: (r) => deltaScen(r, 5), hz: 5, size: 170, fmt: 'delta', label: 'Δ 5 anni: moderato - sfavorevole' },
     { id: 'pxNav', calc: (r) => pxNav(r), label: 'Prezzo / NAV (%)', fmt: 'nav' },
     { id: 'perf1w', key: 'w', label: 'Perf. 1 settimana (%)' },
     { id: 'perf1m', key: 'm', label: 'Perf. 1 mese (%)' },
@@ -1876,7 +1968,7 @@
     if (!pf && !tk) {
       // nessuna risposta: si riprova fra 90 secondi
       perfChg = true;
-      perf[isin] = { t: Date.now() - ttlFor(isin, Date.now()) + 90e3, f: 1, w: null, m: null, m3: null, y: null, y3: null, y5: null, nh: null, rng: null, sp: null, d: null };
+      perf[isin] = { t: Date.now(), retry: Date.now() + 90e3, f: 1, w: null, m: null, m3: null, y: null, y3: null, y5: null, nh: null, rng: null, sp: null, d: null };
       perfDirty = true;
       return;
     }
@@ -1894,6 +1986,8 @@
       d: tk && tk.pre ? r(tk.pre.price) : null,
       px: last > 0 ? last : null
     };
+    // risposta a meta senza un dato buono precedente: si completa fra 90 s, al massimo 3 volte
+    if (!pf || !(last > 0)) { const n = ((old && old.fail) || 0) + 1; if (n < 3) { perf[isin].fail = n; perf[isin].retry = Date.now() + 90e3; } }
     perfChg = true;
     perfDirty = true;
     const nv = navC[isin];
@@ -1907,7 +2001,8 @@
       const disk = JSON.parse(localStorage.getItem('trsort.perf') || '{}') || {};
       for (const k in disk) {
         const d = disk[k], m = perf[k];
-        if (d && d.t && (!m || d.t > m.t)) { perf[k] = d; perfDirty = true; }
+        // un segnaposto "nessuna risposta" non sostituisce un dato buono (e viceversa il dato buono sostituisce il segnaposto)
+        if (d && d.t && (!m || (m.f && !d.f && d.px > 0) || (d.t > m.t && !(d.f && !m.f)))) { perf[k] = d; perfDirty = true; }
       }
       if (perfChg) { perfChg = false; localStorage.setItem('trsort.perf', JSON.stringify(perf)); }
     } catch (e) { /* spazio pieno */ }
@@ -2163,7 +2258,7 @@
     const pos = new Map(lst.map((r, i) => [String(r.isin), i + 1]));
     let st = {};
     try { st = JSON.parse(localStorage.getItem('trsort.pfstate.' + kind) || '{}') || {}; } catch (e) { st = {}; }
-    const chg = [], cur = [], nst = {};
+    const chg = [], cur = [], nst = {}, rinvii = []; // rinvii[i]: riferimento precedente della novita i
     for (const r of mine) {
       const id = String(r.isin), a1 = v1(r), a5 = v5(r), rk = pos.get(id) || null;
       let prev = st[id];
@@ -2171,13 +2266,13 @@
       const e = { v: PF_VER, n1: a1 === undefined ? null : a1, n5: a5 === undefined ? null : a5, rk };
       const cv = pfConv(r);
       e.cv = cv ? cv.lv : null;
-      if (cv && prev && prev.cv !== undefined && prev.cv !== null && prev.cv !== cv.lv) chg.push(PF_EM[cv.lv] + ' ' + nm(r) + ': da ' + PF_LV[prev.cv].toLowerCase() + ' a ' + PF_LV[cv.lv].toLowerCase());
+      if (cv && prev && prev.cv !== undefined && prev.cv !== null && prev.cv !== cv.lv) { chg.push(PF_EM[cv.lv] + ' ' + nm(r) + ': da ' + PF_LV[prev.cv].toLowerCase() + ' a ' + PF_LV[cv.lv].toLowerCase()); rinvii.push([id, 'cv', prev.cv]); }
       let crit = '';
       if (etf) {
         const c5 = m2Crit(r, 3); // solo lungo termine (da 1 anno in poi)
         e.ok5 = c5.ok;
         const why = (c) => c.L.filter((z) => z[3] === 'no').map((z) => z[0] + ' ' + pfNum(z[1]) + ' (soglia ' + z[2] + ')').join(', ');
-        if (prev && prev.ok5 !== undefined && prev.ok5 !== c5.ok) chg.push((c5.ok ? '⬆️ ' : '⬇️ ') + nm(r) + (c5.ok ? ': rientra nei criteri di lungo termine' : ': esce dai criteri di lungo termine (' + why(c5) + ')'));
+        if (prev && prev.ok5 !== undefined && prev.ok5 !== c5.ok) { chg.push((c5.ok ? '⬆️ ' : '⬇️ ') + nm(r) + (c5.ok ? ': rientra nei criteri di lungo termine' : ': esce dai criteri di lungo termine (' + why(c5) + ')')); rinvii.push([id, 'ok5', prev.ok5]); }
         const miss = c5.L.filter((z) => z[3] === 'no').map((z) => z[0]);
         crit = ' · criteri lungo termine ' + c5.pass + '/4' + (miss.length ? ' (manca: ' + miss.join(', ') + ')' : '');
       } else {
@@ -2187,13 +2282,14 @@
       }
       // riferimento tenuto finché il cambiamento non viene segnalato: anche le variazioni lente arrivano, una volta sola
       const rep1 = !!(prev && prev.n1 !== null && e.n1 !== null && Math.abs(e.n1 - prev.n1) >= 2), rep5 = !!(prev && prev.n5 !== null && e.n5 !== null && Math.abs(e.n5 - prev.n5) >= 5);
-      if (rep1) chg.push('📈 ' + nm(r) + ': netto atteso a 1 anno da ' + pfPct(prev.n1) + ' a ' + pfNet(e.n1));
-      if (rep5) chg.push('📈 ' + nm(r) + ': netto atteso a 5 anni da ' + pfPct(prev.n5) + ' a ' + pfNet(e.n5));
+      if (rep1) { chg.push('📈 ' + nm(r) + ': netto atteso a 1 anno da ' + pfPct(prev.n1) + ' a ' + pfNet(e.n1)); rinvii.push([id, 'n1', prev.n1]); }
+      if (rep5) { chg.push('📈 ' + nm(r) + ': netto atteso a 5 anni da ' + pfPct(prev.n5) + ' a ' + pfNet(e.n5)); rinvii.push([id, 'n5', prev.n5]); }
       // riga dello strumento: simbolo, nome, convenienza (punteggio del documento), netti attesi
       cur.push([(e.cv === null ? -1 : e.cv) * 1e6 + (e.n1 === null ? -1e5 : e.n1),
         (cv ? PF_EM[cv.lv] : '⚪') + ' ' + nm(r) + '\n     ' + (cv ? PF_LV[cv.lv].toLowerCase() + ' ' + cv.p : 'convenienza n.d.') + ' · netto atteso 1 anno ' + pfNet(e.n1) + ', 5 anni ' + pfNet(e.n5)]);
       nst[id] = Object.assign({}, e, { n1: !prev || prev.n1 === null || e.n1 === null || rep1 ? e.n1 : prev.n1, n5: !prev || prev.n5 === null || e.n5 === null || rep5 ? e.n5 : prev.n5 });
     }
+    for (const [id, k, v] of rinvii.slice(5)) nst[id][k] = v; // oltre la quinta: torna al prossimo avviso
     try { localStorage.setItem('trsort.pfstate.' + kind, JSON.stringify(nst)); } catch (e) { /* spazio pieno */ }
     cur.sort((a, b) => a[0] - b[0]); // prima gli sconvenienti
     const T = etf ? 'ETF' : 'azioni';
@@ -2201,24 +2297,35 @@
     const best = [];
     for (const r of lst) { let cs = null; try { cs = convScore(r); } catch (x) { cs = null; } const up = rise(r), nh = m2Val(r, SEL_Y[selH]); if (cs && cs.sc !== null && !cs.evita && cs.giud !== 'caro' && up >= 1 && typeof nh === 'number') best.push([nh, r, cs]); }
     best.sort((a, b) => b[0] - a[0] || b[2].key - a[2].key);
-    const lines = [];
-    if (chg.length > 1) lines.push(...chg.slice(0, 5), '');
-    if (best.length) {
-      lines.push('🏆 ' + T.toUpperCase() + ': MASSIMO NETTO ATTESO A ' + SEL_H[selH].label.toUpperCase() + ' (convenienti e in rialzo)');
-      for (const [i, [, r, cs]] of best.slice(0, 5).entries()) {
-        const pro = pfWhy(cs, 0), contro = pfWhy(cs, 1);
-        lines.push((i + 1) + '. ' + nm(r) + (held.has(String(r.isin)) ? ' (ce l’hai)' : ''),
-          '   ' + r.isin + ' · ' + convNum(cs.sc) + '/' + cs.full + ' ' + cs.giud + (cs.wpct === null ? '' : ' · margine pesato ' + convNum(cs.wpct) + '%'),
-          '   ' + (rise(r) === 2 ? '🚀 forte rialzo' : '↗ in rialzo') + ': 1 sett. ' + pfPct(perfVal(r, 'w')) + ' · 1 mese ' + pfPct(perfVal(r, 'm')) + ' · 3 mesi ' + pfPct(perfVal(r, 'm3')) + ' · 1 anno ' + pfPct(perfVal(r, 'y')),
-          '   netto atteso su 10.000 €: 1 anno ' + pfNet(v1(r)) + ' · 3 anni ' + pfNet(m2Val(r, 3)) + ' · 5 anni ' + pfNet(v5(r)));
-        if (pro.length) lines.push('   ✓ ' + pro.slice(0, 4).join(', '));
-        if (contro.length) lines.push('   ✗ ' + contro.slice(0, 3).join(', '));
-      }
-      lines.push('');
-    } else lines.push('Nessuno strumento della lista è insieme conveniente e in rialzo.', '');
-    lines.push('I TUOI ' + T.toUpperCase(), ...cur.slice(0, 6).map((x) => x[1]));
-    if (cur.length > 6) lines.push('…e altri ' + (cur.length - 6) + ' nell’app');
-    lines.push('', 'Convenienza dal tuo documento, netti stimati dal modello. Dati, non consigli.');
+    // TUTTO DEVE ARRIVARE (revisione 8/12/2026): la push taglia il testo dal fondo. Prima novita e portafoglio, poi la
+    // classifica con il massimo dettaglio che ci sta (al massimo 2300 caratteri e 2400 byte)
+    const byte = (t) => { let n = 0; for (const ch of t) { const p = ch.codePointAt(0); n += p < 128 ? (p === 10 || p === 34 || p === 92 ? 2 : 1) : p < 2048 ? 2 : p < 65536 ? 3 : 4; } return n; };
+    const ci = (l) => { const t = l.join('\n'); return t.length <= 2300 && byte(t) <= 2400; };
+    const coda = ['', 'Convenienza dal tuo documento, netti stimati dal modello. Dati, non consigli.'];
+    let quanti = Math.min(10, cur.length), testa = [];
+    const faiTesta = () => [...(chg.length ? [...chg.slice(0, 5), ...(chg.length > 5 ? ['…altre novità al prossimo avviso: ' + (chg.length - 5)] : []), ''] : []), (/^azioni/i.test(T) ? 'LE TUE ' : 'I TUOI ') + T.toUpperCase(),
+      ...cur.slice(0, quanti).map((x) => x[1]), ...(cur.length > quanti ? ['…e altri ' + (cur.length - quanti) + ' nell’app'] : [])];
+    const voce = ([, r, cs], i, det) => {
+      const pro = pfWhy(cs, 0), contro = pfWhy(cs, 1);
+      const out = [(i + 1) + '. ' + nm(r) + (held.has(String(r.isin)) ? ' (ce l’hai)' : ''),
+        '   ' + r.isin + ' · ' + convNum(cs.sc) + '/' + cs.full + ' ' + cs.giud + (cs.wpct === null ? '' : ' · margine ' + convNum(cs.wpct) + '%'),
+        '   ' + (rise(r) === 2 ? '🚀 forte rialzo' : '↗ in rialzo') + ': 1S ' + pfPct(perfVal(r, 'w')) + ' · 1M ' + pfPct(perfVal(r, 'm')) + ' · 3M ' + pfPct(perfVal(r, 'm3')) + ' · 1A ' + pfPct(perfVal(r, 'y')),
+        '   su 10.000 €: ' + (SEL_Y[selH] === 0.5 ? '6 mesi ' + pfNet(m2Val(r, 0.5)) + ' · ' : '') + '1a ' + pfNet(v1(r)) + ' · 3a ' + pfNet(m2Val(r, 3)) + ' · 5a ' + pfNet(v5(r))];
+      if (det > 0 && pro.length) out.push('   ✓ ' + pro.slice(0, det > 1 ? 3 : 2).join(', '));
+      if (det > 1 && contro.length) out.push('   ✗ ' + contro.slice(0, 2).join(', '));
+      return out;
+    };
+    const prova = (n, det) => ['', '🏆 ' + T.toUpperCase() + ': MASSIMO NETTO ATTESO A ' + SEL_H[selH].label.toUpperCase() + ' (convenienti e in rialzo)', ...best.slice(0, n).flatMap((b, i) => voce(b, i, det))];
+    const nessuno = ['', 'Nessuno strumento della lista è insieme conveniente e in rialzo.'];
+    // il portafoglio si accorcia finché resta posto almeno per la prima voce della classifica
+    const minimo = best.length ? prova(1, 0) : nessuno;
+    for (testa = faiTesta(); quanti > 1 && !ci([...testa, ...minimo, ...coda]); testa = faiTesta()) quanti--;
+    let classifica = best.length ? [] : nessuno;
+    // prima il maggior numero di strumenti (fino a 5), poi il dettaglio
+    for (let n = Math.min(5, best.length); n > 0 && !classifica.length; n--) {
+      for (let det = 2; det >= 0 && !classifica.length; det--) if (ci([...testa, ...prova(n, det), ...coda])) classifica = prova(n, det);
+    }
+    const lines = [...testa, ...classifica, ...coda];
     const nlv = [0, 1, 2].map((k) => Object.values(nst).filter((x) => x.cv === k).length);
     const cnt = [2, 1, 0].filter((k) => nlv[k]).map((k) => nlv[k] + ' ' + PF_EM[k]).join('  ');
     const title = chg.length === 1 ? '🔔 ' + chg[0].replace(/^\S+ /, '').slice(0, 90)
@@ -2337,6 +2444,12 @@
       return;
     }
     if (key === TAB_KEY) { applyTab(); return; }
+    if (key === 'trsort.convman') { // titoli di Stato e inflazione cambiati in un'altra finestra
+      let c = null;
+      try { c = JSON.parse(val || 'null'); } catch (e) { c = null; }
+      if (c && c.btp > -5 && c.infl > -20) { convMan = c; m2Bump++; perfDirty = true; }
+      return;
+    }
     const m = /^trsort\.((?:w-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(key || '');
     if (!m) return;
     let o = null;
@@ -2346,7 +2459,7 @@
       if (sid(ast) !== m[1]) continue;
       const st = state.get(ast);
       if (!st) continue;
-      st.key = o.key || null; st.dir = o.dir || -1; st.filters = filtriVecchi(o.filters || {}); st.box = null;
+      st.key = chiaveOk(o.key); st.dir = o.dir || -1; st.filters = filtriVecchi(o.filters || {}); st.box = null;
       applyView(ast, true);
       try { syncServer(ast); } catch (e) { /* al prossimo giro */ }
       try { updateButton(); } catch (e) { /* idem */ }
@@ -2402,7 +2515,7 @@
     const want = [], seen = new Set();
     for (const ast of astCache) {
       const st = state.get(ast);
-      const tutte = isSelEtf(ast) || isSelStockAst(ast) || (!!st && activeFilters(st).some(([id]) => PERF_IDS.has(id) || id === 'change'));
+      const tutte = isSelEtf(ast) || isSelStockAst(ast) || (!!st && activeFilters(st).some(([id]) => PERF_IDS.has(id) || id === 'change' || id === 'convLive'));
       const list = !tutte && st && st.view && ast.props.rows === st.view ? st.view : baseRows(ast);
       for (const r of list) {
         const i = String(r.isin || r.id || '');
@@ -2412,7 +2525,7 @@
         if (e && e.retry > now) continue;
         if (!e || now - Math.max(e.t, e.tried || 0) > ttlFor(i, now) + margine || !('nh' in e) || e.retry) want.push(i);
         // righe visibili/prime 60: prezzo live e NAV subito, senza attendere la scadenza della cache
-        else if (isLeader && hot.has(i) && !e.f && (!('px' in e) || (isEtfRow(r) && (!navC[i] || now - navC[i].t > NAV_TTL)))) want.push(i);
+        else if (isLeader && hot.has(i) && !e.f && (!('px' in e) || (isEtfRow(r) && (!navC[i] || now - navC[i].t > NAV_TTL) && now - (navTry.get(i) || 0) > 600e3))) { navTry.set(i, now); want.push(i); }
       }
     }
     if (!want.length) return;
@@ -2508,8 +2621,9 @@
   }
 
   // sel: 0 scheda normale, 1 selezionati (colonne vademecum), 2 selezione 2 (solo colonne v2, niente netto atteso vecchio)
-  const colsFor = (sel) => PERF_COLS.filter((p) => (p.sel ? p.sel === sel : !(sel === 2 && p.no2)));
-  const notFor = (x, sel) => { const p = PERF_BY_ID[x]; return !!p && (p.sel ? p.sel !== sel : sel === 2 && !!p.no2); };
+  const colsFor = (sel) => PERF_COLS.filter((p) => !p.hide && (p.sel ? p.sel === sel : !(sel === 2 && p.no2)));
+  const notFor = (x, sel) => { const p = PERF_BY_ID[x]; return !!p && (!!p.hide || (p.sel ? p.sel !== sel : sel === 2 && !!p.no2)); };
+  const chiaveOk = (k) => (k && !(PERF_BY_ID[k] && PERF_BY_ID[k].hide) ? k : null); // mai ordinati da una colonna nascosta
   function fixColumns(cols, sel) {
     const L = colsFor(sel);
     if (Array.isArray(cols) && cols.some((c) => notFor(c.id, sel))) cols = cols.filter((c) => !notFor(c.id, sel));
@@ -2561,89 +2675,125 @@
     } else if (was !== undefined && was !== sel) { refreshProp(dt, 'columnVisibility'); refreshProp(dt, 'columnOrder'); }
   }
 
+  let paintErr = ''; // ultimo errore di disegno: lo riporta la verifica automatica
   function paintPerf() {
-    document.querySelectorAll('[role="gridcell"][data-column-id^="perf"], [role="gridcell"][data-column-id^="exp"], [role="gridcell"][data-column-id="pxNav"], [role="gridcell"][data-column-id^="trend"], [role="gridcell"][data-column-id^="m2"], [role="gridcell"][data-column-id="rialzo"], [role="gridcell"][data-column-id^="tsRec"], [role="gridcell"][data-column-id^="tsInt"], [role="gridcell"][data-column-id^="tsLun"]').forEach((c) => {
+    document.querySelectorAll('[role="gridcell"][data-column-id^="perf"], [role="gridcell"][data-column-id^="exp"], [role="gridcell"][data-column-id="pxNav"], [role="gridcell"][data-column-id^="trend"], [role="gridcell"][data-column-id^="m2"], [role="gridcell"][data-column-id="rialzo"], [role="gridcell"][data-column-id^="tsRec"], [role="gridcell"][data-column-id^="tsInt"], [role="gridcell"][data-column-id^="tsLun"], [role="gridcell"][data-column-id="tsTR"], [role="gridcell"][data-column-id="tsTL"]').forEach((c) => {
       const pc = PERF_BY_ID[c.getAttribute('data-column-id')];
       if (!pc) return;
       const r = c.closest('[data-row-id]');
       if (!r) return;
       const rid = r.getAttribute('data-row-id');
-      const e = perf[rid];
-      const v = pc.calc ? pc.calc(rowByIsin.get(rid)) : (e ? e[pc.key] : null);
-      const sc = pc.fmt === 'score', nv = pc.fmt === 'nav', cv = pc.fmt === 'conv';
-      if (pc.fmt === 'm2' || pc.fmt === 'm2s') { paintM2(c, pc, rowByIsin.get(rid)); return; }
-      if (pc.fmt === 'rise') {
-        const rw = rowByIsin.get(rid), x5 = rialzoScore(rw);
-        let s5 = c.querySelector('.trsort-pv');
-        if (!s5) { s5 = document.createElement('span'); s5.className = 'trsort-pv'; c.appendChild(s5); }
-        const t5 = x5 ? virg(x5.s) + ' · ' + (x5.cat === 'forte' ? '▲▲ FORTE' : x5.cat === 'sì' ? '▲ sì' : x5.cat === 'basso' ? '△ basso' : '▼ calo') : e && !e.f ? '-' : '…';
-        if (s5.textContent !== t5) { s5.textContent = t5; s5.style.color = !x5 ? '' : x5.cat === 'basso' ? '#b86e00' : x5.cat === 'calo' ? '#d32f2f' : '#138a43'; s5.style.fontWeight = x5 && x5.cat === 'forte' ? '700' : ''; }
-        const tip5 = rw ? rialzoTip(rw) : '';
-        if (c.title !== tip5) c.title = tip5;
-        return;
-      }
-      if (pc.fmt === 'ts') {
-        const x = trendScore(rowByIsin.get(rid), pc.g);
-        let s4 = c.querySelector('.trsort-pv');
-        if (!s4) { s4 = document.createElement('span'); s4.className = 'trsort-pv'; c.appendChild(s4); }
-        const t4 = x === undefined ? '…' : x === null ? '-' : String(x.score).replace('.', ',') + '/10';
-        const tip = x ? pc.label + ': ' + t4 + ' (10 = salita forte e regolare, 5,5 = fermo, 1 = discesa forte)\n' +
-          x.parti.map(([n, ret, cv]) => n + ': ' + fmtN(ret) + '%' + (cv ? ' · andamento ' + fmtN(cv.v) : '')).join('\n') : x === null ? 'Storia troppo corta per questo periodo' : '';
-        if (s4.textContent !== t4) { s4.textContent = t4; s4.style.color = !x ? '' : x.score >= 7 ? '#138a43' : x.score >= 5 ? '#b86e00' : '#d32f2f'; s4.style.fontWeight = x && x.score >= 8 ? '700' : ''; }
-        if (c.title !== tip) c.title = tip;
-        return;
-      }
-      const hx = { exp3m: [0.25, '3 mesi'], exp6m: [0.5, '6 mesi'], exp1y: [1, '1 anno'], exp3y: [3, '3 anni'], exp5y: [5, '5 anni'] }[pc.id];
-      if (hx) { paintM2(c, { fmt: 'm2', h: hx[0], lbl: hx[1] }, rowByIsin.get(rid)); return; }
-      if (sc && pc.hi !== undefined) {
-        const rw3 = rowByIsin.get(rid), vv = vad(rw3, pc.hi);
-        const x3 = vv && !vv.excl ? punteggio(rw3, pc.hi, vv.pct / 100) : null;
-        const t3 = !vv ? '…' : vv.excl ? 'escluso' : x3 ? String(x3.score).replace('.', ',') + '/10 · ' + vv.cls : '…';
-        let s3 = c.querySelector('.trsort-pv');
-        if (!s3) { s3 = document.createElement('span'); s3.className = 'trsort-pv'; c.appendChild(s3); }
-        if (s3.textContent !== t3) {
-          s3.textContent = t3;
-          s3.style.color = !x3 ? '' : x3.score >= 7 ? '#138a43' : x3.score >= 5 ? '#b86e00' : '#d32f2f';
-        }
-        const tip3 = entro(vv && !vv.excl ? (x3 ? puntTip(x3, 'Criteri del vademecum: ' + String(vv.pct).replace('.', ',') + '% (la lettera e la classe del vademecum)', rw3) + '\n\n' : '') + vv.L.map((x) => x.n + ': ' + (x.v === null ? (x.n === 'Tipo di ETF' ? ['tematico/leva/short', 'regionale/settoriale', 'globale/indice ampio'][x.p] : 'n.d.') : String(x.v).replace('.', ',')) + ' -> ' + x.p + ' x' + x.m + ' = ' + x.p * x.m).join('\n') + '\nTotale ' + vv.pts + '/' + vv.max + ' = ' + vv.pct + '% -> classe ' + vv.cls : vv && vv.excl ? 'Escluso dal passo 1 (requisito obbligatorio)' : '');
-        if (s3.title !== tip3) s3.title = tip3;
-        return;
-      }
-      if (cv) {
-        const rw = rowByIsin.get(rid), cs = convScore(rw);
-        const t2 = cs ? convTxt(cs) : v === null ? '-' : '…';
-        let s2 = c.querySelector('.trsort-pv');
-        if (!s2) {
-          s2 = document.createElement('span'); s2.className = 'trsort-pv'; c.appendChild(s2);
-          s2.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); convManEdit(); paintPerf(); });
-        }
-        const tt2 = cs ? convTitle(cs) : '';
-        if (s2.textContent !== t2 || s2.title !== tt2) {
-          s2.textContent = t2;
-          // giudizio della sezione 4; premio netto negativo = evitare (rosso)
-          s2.style.color = !cs ? '' : cs.evita ? '#d32f2f' : cs.col || (cs.wpct >= 60 ? '#138a43' : cs.wpct >= 40 ? '#b86e00' : '#d32f2f');
-          s2.style.fontWeight = cs && !cs.evita && cs.giud === 'molto conveniente' ? '700' : '';
-          s2.title = tt2;
-        }
-        return;
-      }
-      const txt = v === null || v === undefined ? (sc || nv ? (v === null ? (nv ? 'n.d.' : '-') : '…') : (e && !e.f && v !== undefined ? '-' : '…')) : sc ? v + '%' : nv ? v.toFixed(2).replace('.', ',') + '%' : (v > 0 ? '+' : '') + v.toFixed(2).replace('.', ',') + '%';
-      let s = c.querySelector('.trsort-pv');
-      if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
-      if (pc.id === 'trendTot') {
-        const rw6 = rowByIsin.get(rid);
-        const p6 = (k) => { const z = rw6 ? trendVal(rw6, k) : null; return typeof z === 'number' ? fmtN(z) + '%' : 'n.d.'; };
-        const tt6 = 'Il più basso fra media e valore centrale di: 1 mese ' + p6('m1') + ' · 3 mesi ' + p6('m3') + ' · 1 anno ' + p6('y') +
-          '\nAndamento = salita della retta di tendenza meno le flessioni (negativo = curva debole)\n- = meno di 11 mesi di storia';
-        if (c.title !== tt6) c.title = tt6;
-      }
-      const tk = { trend1d: 'd', trend1w: 'w', trend1m: 'm1', trend3m: 'm3', trend1y: 'y', trend3y: 'y3' }[pc.id];
-      if (tk) { const te = trC[rid] && trC[rid][tk]; const tt = te ? 'Retta di tendenza ' + te.g + '% · flessione media ' + te.ui + '% · flessione massima ' + te.dd + '%' : ''; if (c.title !== tt) c.title = tt; }
-      if (s.textContent !== txt) {
-        s.textContent = txt;
-        s.style.color = v === null || v === undefined ? '' : nv ? (v <= 100 ? '#138a43' : '') : sc ? (v >= 75 ? '#138a43' : v >= 50 ? '#b86e00' : '#d32f2f') : (v >= 0 ? '#138a43' : '#d32f2f');
-      }
+      try { paintCell(c, pc, rid, rowByIsin.get(rid)); } catch (e) { paintErr = pc.id + ' ' + rid + ': ' + String((e && e.message) || e).slice(0, 120); }
     });
+  }
+  function paintCell(c, pc, rid, row) {
+    const e = perf[rid];
+    const v = pc.calc ? pc.calc(row) : (e ? e[pc.key] : null);
+    const sc = pc.fmt === 'score', nv = pc.fmt === 'nav', cv = pc.fmt === 'conv';
+    if (pc.fmt === 'm2' || pc.fmt === 'm2s') { paintM2(c, pc, row); return; }
+    if (pc.fmt === 'rise') {
+      const rw = row, x5 = rialzoScore(rw);
+      let s5 = c.querySelector('.trsort-pv');
+      if (!s5) { s5 = document.createElement('span'); s5.className = 'trsort-pv'; c.appendChild(s5); }
+      const t5 = x5 ? virg(x5.s) + ' · ' + (x5.cat === 'forte' ? '▲▲ FORTE' : x5.cat === 'sì' ? '▲ sì' : x5.cat === 'basso' ? '△ basso' : '▼ calo') : e && !e.f ? '-' : '…';
+      if (s5.textContent !== t5) { s5.textContent = t5; s5.style.color = !x5 ? '' : x5.cat === 'basso' ? '#b86e00' : x5.cat === 'calo' ? '#d32f2f' : '#138a43'; s5.style.fontWeight = x5 && x5.cat === 'forte' ? '700' : ''; }
+      const tip5 = rw ? rialzoTip(rw) : '';
+      if (c.title !== tip5) c.title = tip5;
+      return;
+    }
+    if (pc.fmt === 'cresc') {
+      const x = crescita(row, pc.g);
+      let s8 = c.querySelector('.trsort-pv');
+      if (!s8) { s8 = document.createElement('span'); s8.className = 'trsort-pv'; c.appendChild(s8); }
+      const t8 = x === undefined ? '…' : x === null ? '-' : virg(x.score) + '/10 · ' + (x.tutto > 0 ? '+' : '') + x.tutto.toFixed(1).replace('.', ',') + '%';
+      const tip8 = x ? CR_DEF[pc.g].nome + ': ' + virg(x.score) + '/10\n' + x.parti.map(([n, ret]) => n + ': ' + fmtN(ret) + '%').join('\n') +
+        '\n10 = in forte crescita in tutti i periodi, 5,5 = fermo, 1 = in forte calo.\nNella cella: punteggio · variazione di prezzo dell\'intero periodo.' : x === null ? 'Storia troppo corta per questo periodo' : '';
+      if (s8.textContent !== t8) { s8.textContent = t8; s8.style.color = !x ? '' : x.score >= 7 ? '#138a43' : x.score >= 5.5 ? '#b86e00' : '#d32f2f'; s8.style.fontWeight = x && x.score >= 8 ? '700' : ''; }
+      if (c.title !== tip8) c.title = tip8;
+      return;
+    }
+    if (pc.fmt === 'ts') {
+      const x = trendScore(row, pc.g);
+      let s4 = c.querySelector('.trsort-pv');
+      if (!s4) { s4 = document.createElement('span'); s4.className = 'trsort-pv'; c.appendChild(s4); }
+      const t4 = x === undefined ? '…' : x === null ? '-' : String(x.score).replace('.', ',') + '/10';
+      const tip = x ? pc.label + ': ' + t4 + ' (10 = salita forte e regolare, 5,5 = fermo, 1 = discesa forte)\n' +
+        x.parti.map(([n, ret, cv]) => n + ': ' + fmtN(ret) + '%' + (cv ? ' · andamento ' + fmtN(cv.v) : '')).join('\n') : x === null ? 'Storia troppo corta per questo periodo' : '';
+      if (s4.textContent !== t4) { s4.textContent = t4; s4.style.color = !x ? '' : x.score >= 7 ? '#138a43' : x.score >= 5 ? '#b86e00' : '#d32f2f'; s4.style.fontWeight = x && x.score >= 8 ? '700' : ''; }
+      if (c.title !== tip) c.title = tip;
+      return;
+    }
+    const hx = { exp3m: [0.25, '3 mesi'], exp6m: [0.5, '6 mesi'], exp1y: [1, '1 anno'], exp3y: [3, '3 anni'], exp5y: [5, '5 anni'] }[pc.id];
+    if (hx) { paintM2(c, { fmt: 'm2', h: hx[0], lbl: hx[1] }, row); return; }
+    if (sc && pc.hi !== undefined) {
+      const rw3 = row, vv = vad(rw3, pc.hi);
+      const x3 = vv && !vv.excl ? punteggio(rw3, pc.hi, vv.pct / 100) : null;
+      const t3 = !vv ? '…' : vv.excl ? 'escluso' : x3 ? String(x3.score).replace('.', ',') + '/10 · ' + vv.cls : '…';
+      let s3 = c.querySelector('.trsort-pv');
+      if (!s3) { s3 = document.createElement('span'); s3.className = 'trsort-pv'; c.appendChild(s3); }
+      if (s3.textContent !== t3) {
+        s3.textContent = t3;
+        s3.style.color = !x3 ? '' : x3.score >= 7 ? '#138a43' : x3.score >= 5 ? '#b86e00' : '#d32f2f';
+      }
+      let tip3 = s3.title;
+      if (tipVecchio(c, rid + pc.id + t3)) {
+        const corto = (n) => n.replace(/^Posizione range.*/, 'range').replace(/^Prezzo vs SMA.*/, 'SMA').replace(/^Tipo di ETF/, 'tipo').replace(/^TER.*/, 'TER').replace(/^Crescita EPS.*/, 'EPS').replace(/^Free cash.*/, 'FCF').replace(/^Debito.*/, 'debito').replace(/^Rendimento.*/, 'netto');
+        const crit3 = vv && !vv.excl ? 'Vademecum (punti x peso): ' + vv.L.map((x) => corto(x.n) + ' ' + x.p + 'x' + x.m).join(' · ') + '\nTotale ' + vv.pts + '/' + vv.max + ' = ' + virg(vv.pct) + '% -> classe ' + vv.cls : '';
+        tip3 = entro(vv && !vv.excl ? (x3 ? puntTip(x3, crit3, rw3) : crit3) : vv && vv.excl ? 'Escluso dal passo 1 (requisito obbligatorio)' : '');
+      }
+      if (s3.title !== tip3) s3.title = tip3;
+      return;
+    }
+    if (pc.fmt === 'delta') {
+      let s7 = c.querySelector('.trsort-pv');
+      if (!s7) { s7 = document.createElement('span'); s7.className = 'trsort-pv'; c.appendChild(s7); }
+      const z = typeof v === 'number' ? scenari(row, pc.hz) : null;
+      const uno = (n, segno) => (segno && n > 0 ? '+' : '') + n.toFixed(1).replace('.', ',');
+      const t7 = z ? uno(v) + ' · ' + uno(z.mod, 1) + ' / ' + uno(z.sfav, 1) : v === null ? '-' : '…';
+      const tip7 = z ? 'Netto atteso a ' + (pc.hz === 1 ? '1 anno' : pc.hz + ' anni') +
+        '\nModerato: ' + fmtN(z.mod) + '% = ' + euroTxt(z.mod) +
+        '\nSfavorevole: ' + fmtN(z.sfav) + '% = ' + euroTxt(z.sfav) +
+        '\nΔ moderato - sfavorevole: ' + virg(v) + ' punti = ' + euroTxt(v).replace('+', '') +
+        '\nNella cella: Δ · moderato / sfavorevole (%). Δ piccolo = esito più prevedibile; Δ grande = più incertezza, non più guadagno.' +
+        '\n' + NOTA_SCEN : v === null ? 'Netto atteso non calcolabile per questo strumento' : '';
+      if (s7.textContent !== t7) { s7.textContent = t7; s7.style.color = z && z.sfav >= 0 ? '#138a43' : ''; }
+      if (c.title !== tip7) c.title = tip7;
+      return;
+    }
+    if (cv) {
+      const rw = row, cs = convScore(rw);
+      const t2 = cs ? convTxt(cs) : v === null ? '-' : '…';
+      let s2 = c.querySelector('.trsort-pv');
+      if (!s2) {
+        s2 = document.createElement('span'); s2.className = 'trsort-pv'; c.appendChild(s2);
+        s2.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); convManEdit(); paintPerf(); });
+      }
+      const tt2 = cs ? convTitle(cs) : '';
+      if (s2.textContent !== t2 || s2.title !== tt2) {
+        s2.textContent = t2;
+        // giudizio della sezione 4; premio netto negativo = evitare (rosso)
+        s2.style.color = !cs ? '' : cs.evita ? '#d32f2f' : cs.col || (cs.wpct >= 60 ? '#138a43' : cs.wpct >= 40 ? '#b86e00' : '#d32f2f');
+        s2.style.fontWeight = cs && !cs.evita && cs.giud === 'molto conveniente' ? '700' : '';
+        s2.title = tt2;
+      }
+      return;
+    }
+    const txt = v === null || v === undefined ? (sc || nv ? (v === null ? (nv ? 'n.d.' : '-') : '…') : (e && !e.f && v !== undefined ? '-' : '…')) : sc ? v + '%' : nv ? v.toFixed(2).replace('.', ',') + '%' : (v > 0 ? '+' : '') + v.toFixed(2).replace('.', ',') + '%';
+    let s = c.querySelector('.trsort-pv');
+    if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
+    if (pc.id === 'trendTot') {
+      const rw6 = row;
+      const p6 = (k) => { const z = rw6 ? trendVal(rw6, k) : null; return typeof z === 'number' ? fmtN(z) + '%' : 'n.d.'; };
+      const tt6 = 'Il più basso fra media e valore centrale di: 1 mese ' + p6('m1') + ' · 3 mesi ' + p6('m3') + ' · 1 anno ' + p6('y') +
+        '\nAndamento = salita della retta di tendenza meno le flessioni (negativo = curva debole)\n- = meno di 11 mesi di storia';
+      if (c.title !== tt6) c.title = tt6;
+    }
+    const tk = { trend1d: 'd', trend1w: 'w', trend1m: 'm1', trend3m: 'm3', trend1y: 'y', trend3y: 'y3' }[pc.id];
+    if (tk) { const te = trC[rid] && trC[rid][tk]; const tt = te ? 'Retta di tendenza ' + te.g + '% · flessione media ' + te.ui + '% · flessione massima ' + te.dd + '%' : ''; if (c.title !== tt) c.title = tt; }
+    if (s.textContent !== txt) {
+      s.textContent = txt;
+      s.style.color = v === null || v === undefined ? '' : nv ? (v <= 100 ? '#138a43' : '') : sc ? (v >= 75 ? '#138a43' : v >= 50 ? '#b86e00' : '#d32f2f') : (v >= 0 ? '#138a43' : '#d32f2f');
+    }
   }
   let paintQueued = false, lastPaint = 0;
   new MutationObserver(() => {
@@ -2825,7 +2975,7 @@
 
   function passes(ast, row, fl) {
     for (const [colId, f] of fl) {
-      const v = colId === 'expConv' ? convFiltro(row) : val(row, colId, accessor(ast, colId));
+      const v = colId === 'expConv' ? convFiltro(row) : colId === 'convLive' ? convLivePct(row) : val(row, colId, accessor(ast, colId));
       const vc = colId === 'rialzo' ? riseCat(row) : v; // le caselle del Rialzo guardano la categoria, minimo e massimo il punteggio
       if (f.vals && f.vals.length && (vc === null || !f.vals.includes(String(vc)))) return false;
       if (f.text && f.text.trim()) {
@@ -2848,11 +2998,13 @@
   /* PUNTEGGIO RIALZO 1-10 (utente 8/12/2026), dalle performance live di Trade Republic. 1 + quattro parti (9 punti):
      forza 4,5      variazione a 1 settimana (peso 10%, piena a +3%), 1 mese (25%, +6%), 3 mesi (35%, +12%) e
                     1 anno (30%, +25%); i periodi in calo sottraggono
-     regolarita 2   variazione di 1 anno diviso l'ampiezza dell'escursione di 52 settimane (piena = salita dal minimo al massimo)
+     tenuta 2       variazione di 1 anno diviso l'ampiezza dell'escursione di 52 settimane (piena = salita dal minimo al massimo)
      accelerazione 1,5   ritmo mensile (composto) degli ultimi 3 mesi meno quello dell'anno (+1 punto al mese = piena; 0 se 3 mesi in calo)
      massimo 1      piena al massimo di 52 settimane, zero dal 10% sotto in giu
-     Categorie: calo = almeno due fra 1 mese, 3 mesi e 1 anno non positivi; forte = almeno 7,5 con 1 mese positivo;
-     sì = almeno 5,5; basso = gli altri. */
+     Chi si muove appena non prende punti pieni: tenuta e massimo valgono per intero da +10% in un anno, accelerazione da
+     +3% in 3 mesi (un fondo monetario prendeva 5/10).
+     Categorie: calo = almeno due fra 1 mese, 3 mesi e 1 anno non positivi; forte = almeno 7,5, 1 mese positivo e settimana
+     sopra -5%; sì = almeno 5,5, 1 mese positivo e settimana sopra -8%; basso = gli altri. */
   function rialzoScore(r) {
     const e = r && perf[String(r.isin || r.id || '')];
     if (!e || e.m == null || e.m3 == null || e.y == null) return null;
@@ -2861,13 +3013,13 @@
     const mese = (v, n) => (Math.pow(1 + Math.max(v, -99) / 100, 1 / n) - 1) * 100;
     const p = {
       forza: 4.5 * Math.max(0, f),
-      reg: 2 * (e.rng > 1 ? clamp(e.y / 100 / (e.rng - 1), 0, 1) : 0.5),
-      acc: 1.5 * (e.m3 > 0 ? clamp(0.5 + (mese(e.m3, 3) - mese(e.y, 12)) / 2, 0, 1) : 0),
-      max: 1 * (e.nh > 0 ? clamp((e.nh - 0.9) / 0.1, 0, 1) : 0.5)
+      reg: 2 * (e.rng > 1 ? clamp(e.y / 100 / (e.rng - 1), 0, 1) : 0.5) * clamp(e.y / 10, 0, 1),
+      acc: 1.5 * (e.m3 > 0 ? clamp(0.5 + (mese(e.m3, 3) - mese(e.y, 12)) / 2, 0, 1) : 0) * clamp(e.m3 / 3, 0, 1),
+      max: 1 * (e.nh > 0 ? clamp((e.nh - 0.9) / 0.1, 0, 1) : 0.5) * clamp(e.y / 10, 0, 1)
     };
     const sc = Math.round((1 + p.forza + p.reg + p.acc + p.max) * 10) / 10;
     const giu = [e.m, e.m3, e.y].filter((z) => !(z > 0)).length >= 2;
-    return { s: sc, p, e, m3m: mese(e.m3, 3), ym: mese(e.y, 12), cat: giu ? 'calo' : sc >= 7.5 && e.m > 0 ? 'forte' : sc >= 5.5 ? 'sì' : 'basso' };
+    return { s: sc, p, e, m3m: mese(e.m3, 3), ym: mese(e.y, 12), cat: giu ? 'calo' : sc >= 7.5 && e.m > 0 && !(e.w <= -5) ? 'forte' : sc >= 5.5 && e.m > 0 && !(e.w <= -8) ? 'sì' : 'basso' };
   }
   // 2 = forte, 1 = sì, 0 = basso o calo, -1 = dati mancanti
   function rise(r) {
@@ -2885,15 +3037,21 @@
     const e = x.e, v = (n, su) => virg(Math.round(n * 10) / 10) + ' su ' + virg(su);
     return 'Rialzo ' + virg(x.s) + '/10 · ' + x.cat + '  (1 + le quattro parti)' +
       '\nForza ' + v(x.p.forza, 4.5) + ': 1 sett. ' + fmtN(e.w) + '% · 1 mese ' + fmtN(e.m) + '% · 3 mesi ' + fmtN(e.m3) + '% · 1 anno ' + fmtN(e.y) + '%' +
-      '\nRegolarità ' + v(x.p.reg, 2) + ': ' + (e.rng > 1 ? '1 anno ' + fmtN(e.y) + '% su un\'escursione di 52 settimane del ' + Math.round((e.rng - 1) * 100) + '%' : 'dato mancante, vale la metà') +
+      '\nSalita tenuta ' + v(x.p.reg, 2) + ': ' + (e.rng > 1 ? '1 anno ' + fmtN(e.y) + '% su un\'escursione di 52 settimane del ' + Math.round((e.rng - 1) * 100) + '%' : 'dato mancante, vale la metà') +
       '\nAccelerazione ' + v(x.p.acc, 1.5) + ': ultimi 3 mesi ' + fmtN(x.m3m) + '% al mese, ultimo anno ' + fmtN(x.ym) + '% al mese' +
       '\nVicino al massimo ' + v(x.p.max, 1) + ': ' + (e.nh > 0 ? (e.nh >= 0.9995 ? 'al massimo di 52 settimane' : virg(Math.round((1 - e.nh) * 1000) / 10) + '% sotto il massimo di 52 settimane') : 'dato mancante, vale la metà') +
-      '\nForte = almeno 7,5 con 1 mese positivo · sì = almeno 5,5 · calo = almeno due fra 1 mese, 3 mesi e 1 anno non positivi · basso = gli altri';
+      '\nTenuta e massimo pieni da +10% l\'anno, accelerazione da +3% in 3 mesi' +
+      '\nForte = 7,5 o più · sì = 5,5 o più · entrambi con 1 mese positivo e senza crolli in settimana (-5% / -8%) · calo = due fra 1 mese, 3 mesi, 1 anno non positivi';
   }
   // valore usato dal filtro Convenienza: il punteggio mostrato (ETF su 6, azioni su 8)
   function convFiltro(r) {
     const cs = convScore(r);
     return cs ? cs.sc : null;
+  }
+  // filtro "Convenienza prezzo live (%)": la percentuale scritta accanto al punteggio, ricalcolata sui prezzi live
+  function convLivePct(r) {
+    const cs = convScore(r);
+    return cs ? cs.wpct : null;
   }
   // filtri salvati col vecchio formato: Rialzo era min/max (forte 2, sì 1, no 0) e diventa la lista di categorie;
   // le soglie di Convenienza oltre 8 erano percentuali, non punteggi, e si tolgono
@@ -2939,16 +3097,21 @@
         const n = annuo3(r), c = convScore(r);
         return [n === null ? -1e9 : n, c ? c.key : -1e9];
       };
-      // ORDINE (utente 8/12/2026): netto atteso, convenienza e ogni altra colonna ordinano solo per il proprio valore (per
-      // vedere solo i forti c'e il filtro Rialzo). Fanno eccezione i punteggi di trend, dove restano in testa gli
-      // strumenti in forte rialzo, poi quelli in rialzo (regola del 7/12/2026)
+      // ORDINE (utente 8/12/2026): ogni colonna, punteggi di trend compresi, ordina solo per il valore che mostra, senza
+      // raggruppamenti (per vedere solo i forti c'e il filtro Rialzo)
       const pc = PERF_BY_ID[vc];
       const punt = !!pc && (pc.fmt === 'ts' || pc.fmt === 'rise');
-      const up = st.dir === -1 && !!pc && pc.fmt === 'ts';
       // a parita di punteggio di trend: netto atteso dell'orizzonte piu alto
       const pari = (r) => { const n = m2Val(r, SEL_Y[selH]); return [typeof n === 'number' && isFinite(n) ? n : -1e9, 0]; };
-      const dec = arr.map((r, i) => [val(r, vc, key), i, r, sc ? tie(r) : punt ? pari(r) : null, up ? rise(r) : 0]);
-      dec.sort((x, y) => (y[4] - x[4]) || cmp(x[0], y[0], st.dir) || (sc || punt ? (y[3][0] - x[3][0]) || (y[3][1] - x[3][1]) : 0) || x[1] - y[1]);
+      // CONVENIENZA (utente 8/12/2026, "includi anche gli indicatori" moderato - sfavorevole): punti e percentuale del
+      // documento restano primi; a parita, prima il Δ piu piccolo dell'orizzonte scelto (6 mesi usa 1 anno), poi il netto
+      const conv = !!pc && pc.fmt === 'conv', hz = Math.max(1, SEL_Y[selH]);
+      const pariConv = (r) => { const d = deltaScen(r, hz), n = m2Val(r, hz); return [typeof d === 'number' && isFinite(d) ? -d : -1e9, typeof n === 'number' && isFinite(n) ? n : -1e9]; };
+      // TR tot / TL tot: a parita di punteggio la variazione scritta nella cella, nello stesso verso dell'ordine
+      const cresc = !!pc && pc.fmt === 'cresc';
+      const pariCr = (r) => { const x = crescita(r, pc.g); return [x ? (st.dir === -1 ? x.tutto : -x.tutto) : -1e9, 0]; };
+      const dec = arr.map((r, i) => [val(r, vc, key), i, r, sc ? tie(r) : punt ? pari(r) : conv ? pariConv(r) : cresc ? pariCr(r) : null]);
+      dec.sort((x, y) => cmp(x[0], y[0], st.dir) || (sc || punt || conv || cresc ? (y[3][0] - x[3][0]) || (y[3][1] - x[3][1]) : 0) || x[1] - y[1]);
       arr = dec.map((d) => d[2]);
     }
     if (cur === st.view && sameRows(cur, arr)) return;
@@ -2992,7 +3155,7 @@
     let st = state.get(ast);
     if (st) return st;
     const saved = restore(ast) || {};
-    st = { key: saved.key || null, dir: saved.dir || -1, filters: filtriVecchi(saved.filters || {}), orig: null, view: null, box: null, liveDone: false };
+    st = { key: chiaveOk(saved.key), dir: saved.dir || -1, filters: filtriVecchi(saved.filters || {}), orig: null, view: null, box: null, liveDone: false };
     state.set(ast, st);
     registerLive(ast, st);
     if (st.key || activeFilters(st).length) applyView(ast, true);
@@ -3073,6 +3236,7 @@
       return { colId, kind: 'enum', range: true, scale: 1, isLive: false, label: 'Rialzo: categorie e punteggio 1-10', options: RISE_CAT.map((c) => [c, cats.filter((x) => x === c).length]) };
     }
     if (colId === 'expConv') return { colId, kind: 'num', scale: 1, isLive: false, label: 'Convenienza prezzo: punteggio (ETF fino a 6, azioni fino a 8)', options: null };
+    if (colId === 'convLive') return { colId, kind: 'num', scale: 1, isLive: false, label: 'Convenienza prezzo live (%)', options: null };
     const key = accessor(ast, colId);
     const isLive = liveIds.has(colId);
     let kind = 'num', scale = 1, unit = '', options = null;
@@ -3181,6 +3345,11 @@
 
     const srv = isServer(ast);
     const list = ast.props.columns.map((c) => c.id).filter((id) => id !== 'sparkline' && id !== 'local.sparkline1d');
+    // il filtro della percentuale sta sotto quello del punteggio; le colonne nascoste restano filtrabili
+    const iw = list.indexOf('tsLun');
+    if (iw >= 0) list.splice(iw + 1, 0, ...PERF_COLS.filter((p) => p.hide && !list.includes(p.id)).map((p) => p.id));
+    const ic = list.indexOf('expConv');
+    if (ic >= 0) list.splice(ic + 1, 0, 'convLive');
     const extra = st.extra || (st.extra = new Set());
     if (srv) for (const k of [...Object.keys(st.filters), ...extra]) if (!list.includes(k) && srvFilter(k)) list.push(k);
     if (srv && srvOptions()) {
@@ -3211,8 +3380,8 @@
       const row = el('div', { className: 'trf-row' + (isActive(f) ? ' trf-on' : '') });
       const lab = el('div', { className: 'trf-label' }, [m.label]);
       if (m.isLive) lab.appendChild(el('small', { textContent: ' · solo valori gia comparsi a schermo' }));
-      if (srv) lab.appendChild(el('small', { textContent: m.server ? ' · tutto il mercato' : PERF_BY_ID[colId] ? ' · tutta la lista' : ' · solo titoli caricati' }));
-      if (srv && !ast.props.columns.some((c) => c.id === colId)) {
+      if (srv) lab.appendChild(el('small', { textContent: m.server ? ' · tutto il mercato' : PERF_BY_ID[colId] || colId === 'convLive' ? ' · tutta la lista' : ' · solo titoli caricati' }));
+      if (srv && !PERF_BY_ID[colId] && colId !== 'convLive' && !ast.props.columns.some((c) => c.id === colId)) {
         const rm = el('button', { type: 'button', textContent: 'Rimuovi' });
         rm.style.marginLeft = '6px';
         rm.addEventListener('click', () => { delete st.filters[colId]; extra.delete(colId); save(ast, st); applyView(ast, true); syncServer(ast); updateButton(); buildPanel(); });
@@ -3318,7 +3487,7 @@
     const key = accessor(ast, vc);
     const sample = baseRows(ast).map((r) => r[key]).find((v) => v !== null && v !== undefined);
     const textual = typeof sample === 'string' && vc !== 'inceptionDate';
-    st.dir = st.key === colId ? -st.dir : (textual ? 1 : -1);
+    st.dir = st.key === colId ? -st.dir : (textual || (PERF_BY_ID[colId] && PERF_BY_ID[colId].fmt === 'delta') ? 1 : -1);
     st.key = colId;
     st.box = box;
     collectLive();
@@ -3378,115 +3547,280 @@
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) { LT.n++; LT.ms += e.duration; if (e.duration > LT.max) LT.max = e.duration; if (e.startTime < 10000) LT.first10 += e.duration; } }).observe({ type: 'longtask', buffered: true }); } catch (e) { /* non disponibile */ }
   setInterval(() => { try { localStorage.setItem('trsort.prof.' + (isLeader ? 'leader' : 'altra'), JSON.stringify({ t: Date.now(), up: Math.round(performance.now() / 1000), lt: { n: LT.n, ms: Math.round(LT.ms), max: Math.round(LT.max), first10: Math.round(LT.first10) }, prof: window.__trsortProf() })); } catch (e) { /* spazio pieno */ } }, 30000);
 
-  /* ---------- VERIFICA AUTOMATICA ogni 30 minuti (richiesta utente 7/12/2026) ----------
-     Sui dati reali delle schede selezionate: pesi della tabella d'impatto (somma 100 per ogni orizzonte); convenienza
-     prezzo nei limiti (punteggio 0..massimo, margine 0..100%, punti 0/1/2, giudizio coerente con le soglie, numeri
-     finiti); P/E adeguato al prezzo live esattamente nel rapporto prezzo live / prezzo dello screener; netti attesi
-     ricalcolati (memoria = calcolo da capo); dati live recenti per le righe visibili a mercato aperto; terzili P/E
-     presenti; dati a mano non piu vecchi di 31 giorni. Esito in 'trsort.selftest' e all'host locale (log su disco e
-     Drive, notifica al telefono se ci sono errori). Solo la scheda principale, a pagina libera. */
-  const ST_EVERY = 30 * 60e3;
-  function selfTest() {
-    const C = [], add = (n, lv, info) => C.push([n, lv, String(info === undefined ? '' : info).slice(0, 300)]);
+  /* ---------- VERIFICA AUTOMATICA ogni 30 minuti su TUTTI i dati (richieste utente 7/12 e 8/12/2026) ----------
+     Su ogni strumento in memoria (tabelle aperte e universo azioni caricato): dati di prezzo e grafici presenti e
+     possibili (quelli impossibili o contraddittori vengono riscaricati); Rialzo, netto atteso ai 4 orizzonti, scenari,
+     punteggio, convenienza, trend e andamento totale dentro le loro regole e uguali al ricalcolo da capo; ogni cella e
+     riquadro disegnati senza errori; filtri e ordine di ogni tabella. Un campione a rotazione viene riscaricato da
+     Trade Republic e confrontato. Lavora a piccoli pezzi, senza bloccare la pagina. Esito in 'trsort.selftest' e
+     all'host locale (log su disco e Drive, notifica al telefono se ci sono errori). Solo la scheda principale. */
+  const ST_EVERY = 30 * 60e3, ST_CAMPIONE = 60, ISIN_RE = /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/;
+  // pausa che resta immediata anche nelle finestre in secondo piano (li i timer vengono rallentati a uno al minuto)
+  const respiro = () => new Promise((res) => {
+    if (typeof MessageChannel !== 'function') { setTimeout(res, 0); return; }
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => { ch.port1.close(); res(); };
+    ch.port2.postMessage(0);
+  });
+  // dati di mercato impossibili o contraddittori: motivo, oppure ''
+  function datoGuasto(p) {
+    if (['w', 'm', 'm3', 'y', 'y3', 'y5', 'd'].some((k) => p[k] !== null && p[k] !== undefined && !(typeof p[k] === 'number' && isFinite(p[k]) && p[k] > -100))) return 'variazione impossibile';
+    if (p.px !== null && p.px !== undefined && !(p.px > 0)) return 'prezzo impossibile';
+    if (p.rng > 0 && p.rng < 0.999) return 'massimo sotto il minimo';
+    if (p.nh > 1.25 || (p.nh > 0 && p.rng >= 1 && p.nh * p.rng < 0.8)) return 'prezzo fuori dall\'escursione di 52 settimane';
+    return '';
+  }
+  function storicoGuasto(t) {
+    for (const k of ['d', 'w', 'm1', 'm3', 'm6', 'y', 'y3', 'y5']) {
+      const c = t[k];
+      if (c && (![c.v, c.g, c.ui, c.dd].every((z) => typeof z === 'number' && isFinite(z)) || c.dd < 0 || c.dd > 100 || c.ui < 0 || c.ui > c.dd + 0.01)) return true;
+    }
+    if (t.sig !== undefined && t.sig !== null && !(t.sig >= 0 && t.sig < 50)) return true;
+    return t.span !== undefined && !(t.span >= 0);
+  }
+  // indicatori di uno strumento fuori dalle loro regole o diversi dal ricalcolo: elenco dei nomi
+  function fuoriRegola(r, id, sel) {
+    const out = [], male = (k) => { if (!out.includes(k)) out.push(k); };
     const fin = (x) => typeof x === 'number' && isFinite(x);
+    const e = perf[id], rz = rialzoScore(r);
+    if (e && !e.f && e.m != null && e.m3 != null && e.y != null && !rz) male('rialzo');
+    if (rz) {
+      const giu = [e.m, e.m3, e.y].filter((z) => !(z > 0)).length >= 2;
+      if (!(rz.s >= 1 && rz.s <= 10) || rz.cat !== (giu ? 'calo' : rz.s >= 7.5 && e.m > 0 && !(e.w <= -5) ? 'forte' : rz.s >= 5.5 && e.m > 0 && !(e.w <= -8) ? 'sì' : 'basso')) male('rialzo');
+    }
+    for (const h of SEL_Y) {
+      const diverso = () => {
+        const a = m2Net(r, h), b = m2NetRaw(r, h);
+        return !a !== !b || (!!a && ((a.net === null) !== (b.net === null) || (a.net !== null && !(Math.abs(a.net - b.net) <= 0.05))));
+      };
+      if (diverso()) { m2Memo.delete(r); if (diverso()) male('netto'); }
+      const n = m2Net(r, h);
+      if (n && n.net !== null && !(fin(n.net) && n.net > -100)) male('netto');
+      const s = scenari(r, h);
+      if (s && !(fin(s.sfav) && fin(s.mod) && s.sfav >= -100.01 && s.sfav <= s.mod + 0.01)) male('scenari');
+    }
+    const cs = convScore(r);
+    if (cs) {
+      const j = cs.sc === null ? null : CONV_J[cs.etf ? 'e' : 's'].find((x) => cs.sc >= x[0]);
+      if (!(cs.sc === null || (cs.sc >= 0 && cs.sc <= cs.full)) || !(cs.wpct === null || (cs.wpct >= 0 && cs.wpct <= 100)) ||
+        !cs.L.every((x) => x.pt === null || x.pt === 0 || x.pt === 1 || x.pt === 2) || (j && j[1] !== cs.giud) || !fin(cs.key)) male('convenienza');
+    }
+    for (const v of sel === 1 ? [0, 1, 2, 3].map((i) => vadScoreVal(r, i)) : [m2ScoreVal(r)]) if (v !== null && v !== undefined && !(v >= 1 && v <= 10)) male('punteggio');
+    const base = baseM2(r), x = base === null ? null : punteggio(r, PUNT_H, base);
+    if (x && (!(x.score >= 1 && x.score <= 10) || (x.v === 2 && x.score < 1.9))) male('punteggio');
+    for (const g of ['rec', 'int', 'lun']) { const t = trendScore(r, g); if (t && !(t.score >= 1 && t.score <= 10)) male('trend'); }
+    for (const g of ['tr', 'tl']) { const t = crescita(r, g); if (t && !(t.score >= 1 && t.score <= 10 && fin(t.tutto))) male('trend'); }
+    const tt = trendTot(r);
+    if (tt && !(tt.score >= 1 && tt.score <= 7)) male('trend');
+    const at = andTot(r);
+    if (typeof at === 'number') {
+      const v = ['m1', 'm3', 'y'].map((k) => trendVal(r, k));
+      if (!(at >= Math.min(...v) - 0.01 && at <= Math.max(...v) + 0.01)) male('trend');
+    }
+    return out;
+  }
+  // ogni cella e riquadro dello strumento disegnati fuori schermo: nessun errore, nessun "NaN", niente riquadri tagliati
+  const SPORCO = /NaN|undefined|Infinity|\[object|\bnull\b/;
+  function celleGuaste(r, id, sel) {
+    const out = [];
+    for (const pc of colsFor(sel)) {
+      try {
+        const c = document.createElement('div');
+        paintCell(c, pc, id, r);
+        const s = c.querySelector('.trsort-pv');
+        const testo = (s && s.textContent) || '', tips = [c.title || '', (s && s.title) || ''];
+        if (!testo) out.push(pc.id + ' vuota');
+        else if (SPORCO.test(testo) || tips.some((t) => SPORCO.test(t))) out.push(pc.id + ' illeggibile');
+        else if (tips.some((t) => t.length > 1024)) out.push(pc.id + ' riquadro tagliato');
+      } catch (e) { out.push(pc.id + ': ' + String((e && e.message) || e).slice(0, 60)); }
+    }
+    return out;
+  }
+  // filtri e ordine: la lista mostrata deve essere esattamente quella delle regole scelte dall'utente
+  function controlloTabella(ast) {
+    const st = state.get(ast);
+    if (!st || !inUseAst(ast, st) || loads.has(ast)) return null;
+    applyView(ast, true);
+    const view = ast.props.rows, ids = (l) => l.map((r) => String(r.isin || r.id));
+    const fl = activeFilters(st).filter(([c, f]) => !isSrvFilter(ast, c, f));
+    const scelta = (r) => !isSelEtf(ast) || (selVar(ast) === 2 ? m2EtfOk(r, selH) : evalEtf(r, selH).ok);
+    const attese = ids(baseRows(ast).filter((r) => (!fl.length || passes(ast, r, fl)) && scelta(r)));
+    const mostrate = ids(view), set = new Set(attese), errori = [];
+    if (mostrate.length !== attese.length || mostrate.some((i) => !set.has(i))) errori.push('filtri: ' + mostrate.length + ' righe mostrate, ' + attese.length + ' attese');
+    if (st.key) {
+      const vc = SORT_AS[st.key] || st.key, key = accessor(ast, vc);
+      let fuori = 0, nan = 0, pv = null;
+      view.forEach((r, i) => {
+        const v = val(r, vc, key);
+        if (typeof v === 'number' && isNaN(v)) nan++;
+        if (i && cmp(pv, v, st.dir) > 0) fuori++;
+        pv = v;
+      });
+      if (fuori || nan) errori.push('ordine per ' + st.key + ': ' + fuori + ' righe fuori posto, ' + nan + ' valori non numerici');
+    }
+    return { n: view.length, errori, st };
+  }
+  // un campione a rotazione riscaricato da Trade Republic e confrontato con quanto era in memoria
+  async function confrontoTR(ids) {
+    if (!ws || ws.readyState !== 1) return { n: 0, diversi: [], motivo: 'connessione prezzi non disponibile' };
+    const buoni = ids.filter((i) => perf[i] && !perf[i].f && perf[i].px > 0 && Date.now() - perf[i].t < 86400e3).sort();
+    if (!buoni.length) return { n: 0, diversi: [], motivo: 'nessun dato recente' };
+    let pos = 0;
+    try { pos = Number(localStorage.getItem('trsort.audit.pos')) || 0; } catch (e) { pos = 0; }
+    const scelti = [];
+    for (let k = 0; k < Math.min(ST_CAMPIONE, buoni.length); k++) scelti.push(buoni[(pos + k) % buoni.length]);
+    try { localStorage.setItem('trsort.audit.pos', String((pos + scelti.length) % buoni.length)); } catch (e) { /* spazio pieno */ }
+    let k = 0, n = 0;
+    const diversi = [];
+    const worker = async () => {
+      while (k < scelti.length) {
+        const i = scelti[k++], prima = perf[i];
+        try { await fetchPerf(i); } catch (e) { continue; }
+        const dopo = perf[i];
+        if (!dopo || dopo === prima || dopo.f || !(dopo.px > 0)) continue; // nessuna risposta: non verificabile
+        n++;
+        const mossa = Math.abs(dopo.px / prima.px - 1) * 100;
+        if (['w', 'm', 'm3', 'y'].some((p) => typeof dopo[p] === 'number' && (typeof prima[p] !== 'number' || Math.abs((1 + dopo[p] / 100) / (1 + prima[p] / 100) - 1) * 100 > mossa + 8))) diversi.push(i);
+      }
+    };
+    await Promise.all(Array.from({ length: 6 }, worker));
+    return { n, diversi };
+  }
+
+  let stBusy = false;
+  async function selfTest() {
+    if (stBusy) return null;
+    stBusy = true;
+    try { return await verifica(); } finally { stBusy = false; }
+  }
+  async function verifica() {
+    const t0 = Date.now();
+    const C = [], add = (n, lv, info) => C.push([n, lv, String(info === undefined ? '' : info).slice(0, 300)]);
+    const es = (l, n) => l.slice(0, n || 6).join(', ') + (l.length > (n || 6) ? ' …' : '');
     for (const k of ['s', 'e']) for (let hc = 0; hc < 3; hc++) {
       const sum = Object.values(CONV_W[k]).reduce((a, v) => a + v[hc], 0);
       if (sum !== 100) add('Pesi ' + (k === 's' ? 'azioni' : 'ETF') + ' ' + ['6 mesi-1 anno', '3 anni', '5 anni'][hc], 'err', 'somma ' + sum + ' invece di 100');
     }
     if (!C.length) add('Pesi della tabella d\'impatto', 'ok', 'somma 100 per azioni ed ETF in tutti gli orizzonti');
-    const rows = new Map();
-    for (const ast of astCache) { if (!isSelEtf(ast) && !isSelStockAst(ast)) continue; for (const r of baseRows(ast)) rows.set(String(r.isin || r.id), r); }
-    let nConv = 0, live = 0, netN = 0;
-    const bad = [], liveBad = [], netBad = [];
-    for (const [id, r] of rows) {
-      const cs = convScore(r);
-      if (cs) {
-        nConv++;
-        const j2 = cs.sc === null ? null : CONV_J[cs.etf ? 'e' : 's'].find((x) => cs.sc >= x[0]);
-        const okS = cs.sc === null || (cs.sc >= 0 && cs.sc <= cs.full);
-        const okW = cs.wpct === null || (cs.wpct >= 0 && cs.wpct <= 100);
-        const okP = cs.L.every((x) => x.pt === null || x.pt === 0 || x.pt === 1 || x.pt === 2);
-        if (!okS || !okW || !okP || (j2 && j2[1] !== cs.giud) || !fin(cs.key)) bad.push(id);
+
+    // tutti gli strumenti in memoria: id -> [riga, tipo di scheda]
+    const tutti = new Map(), doppi = [];
+    const prendi = (r, sel) => {
+      const id = String((r && (r.isin || r.id)) || '');
+      if (!ISIN_RE.test(id)) return;
+      const c = tutti.get(id);
+      if (!c || (sel && !c[1])) tutti.set(id, [r, sel]);
+    };
+    for (const ast of astCache) {
+      if (ast.isUnmounted) continue;
+      const sel = selKind(ast), visti = new Set();
+      for (const r of baseRows(ast)) {
+        const id = String(r.isin || r.id || '');
+        if (visti.has(id)) doppi.push(id);
+        visti.add(id);
+        prendi(r, sel);
       }
-      const p = perf[id], etf = isEtfRow(r);
-      if (p && !p.f && p.px > 0 && p.t > LIVE_T0) {
-        const k = etf ? 'peRatio' : 'fundamental.peRatio', raw = SN0(r, k), adj = SN(r, k);
-        if (raw !== null && adj !== null && raw !== adj) {
-          live++;
-          let base = SN0(r, etf ? 'price' : 'technical.quoteLastPriceToday');
-          if (!(base > 0) && etf && typeof p.d === 'number') base = p.px / (1 + p.d / 100);
-          if (!(base > 0) || Math.abs(adj / raw - p.px / base) > 1e-9) liveBad.push(id);
+    }
+    for (const r of m2ScItems || []) prendi(r, 2);
+    const rows = new Map([...tutti].filter(([, v]) => v[1])).size; // righe delle schede selezionate
+
+    if (!tutti.size) add('Dati', 'warn', 'nessuno strumento in memoria: screener non aperti o accesso a Trade Republic richiesto');
+    let conPrezzi = 0, falliti = 0, conGrafici = 0, nConv = 0, live = 0, nc = 0, nm = 0, ne = 0, azioni = 0, nCsAz = 0, nEps = 0;
+    const datiRotti = [], graficiRotti = [], navStrani = [], liveBad = [], regole = {}, celle = [], voci = new Map();
+    let pezzo = performance.now(), fatti = 0;
+    for (const [id, [r, sel]] of tutti) {
+      const p = perf[id], t = trC[id], etf = isEtfRow(r);
+      if (!etf) azioni++;
+      if (p && !p.f) {
+        conPrezzi++;
+        const m = datoGuasto(p);
+        if (m) { datiRotti.push(id + ' ' + m); p.t = 0; delete p.tried; perfChg = true; } // si riscarica al giro dopo
+      } else if (p) falliti++;
+      if (t && t.span !== undefined) {
+        conGrafici++;
+        if (storicoGuasto(t)) { graficiRotti.push(id); delete t.tl; delete t.ts; trChg = true; }
+      }
+      try {
+        const cs = convScore(r);
+        if (cs) nConv++;
+        if (cs && !etf) { nCsAz++; const ep = cs.L.find((x) => x.n === 'Crescita EPS annuale attuale'); if (ep && ep.v !== null) nEps++; }
+        if (p && !p.f && p.px > 0 && p.t > LIVE_T0) {
+          const k = etf ? 'peRatio' : 'fundamental.peRatio', raw = SN0(r, k), adj = SN(r, k);
+          if (raw !== null && adj !== null && raw !== adj) {
+            live++;
+            let b0 = SN0(r, etf ? 'price' : 'technical.quoteLastPriceToday');
+            if (!(b0 > 0) && etf && typeof p.d === 'number') b0 = p.px / (1 + p.d / 100);
+            if (!(b0 > 0) || Math.abs(adj / raw - p.px / b0) > 1e-9) liveBad.push(id);
+          }
         }
-      }
-      if (netN < 80) {
-        const a = m2Net(r, 1), b = m2NetRaw(r, 1);
-        if (a && b && a.net !== null && a.net !== undefined) { netN++; if (!fin(a.net) || !fin(b.net) || Math.abs(a.net - b.net) > 0.05) netBad.push(id + ' ' + a.net + '/' + b.net); }
-      }
+        if (convPrezzo(r) !== null) nc++;
+        if (isEtfR(r)) { ne++; if (mddOf(r, 0.15).storico) nm++; }
+        const nav = etf ? pxNav(r) : null;
+        if (typeof nav === 'number' && !(nav >= 70 && nav <= 140)) navStrani.push(id + ' ' + nav + '%');
+        for (const k of fuoriRegola(r, id, sel)) (regole[k] = regole[k] || []).push(id);
+      } catch (e) { (regole.errore = regole.errore || []).push(id + ' ' + String((e && e.message) || e).slice(0, 60)); }
+      const g = celleGuaste(r, id, sel);
+      if (g.length) { celle.push(id); for (const v of g) voci.set(v, (voci.get(v) || 0) + 1); }
+      fatti++;
+      if (performance.now() - pezzo > 12) { await respiro(); pezzo = performance.now(); }
     }
-    if (!rows.size) add('Schede selezionate', 'warn', 'nessuna riga: schede selezionate non aperte o accesso a Trade Republic richiesto');
-    else {
-      add('Convenienza prezzo', bad.length ? 'err' : nConv ? 'ok' : 'warn', nConv + ' strumenti calcolati su ' + rows.size + (bad.length ? '; fuori regola: ' + bad.slice(0, 8).join(', ') : ''));
-      add('Adeguamento al prezzo live', liveBad.length ? 'err' : 'ok', live + ' strumenti con P/E adeguato al prezzo live' + (liveBad.length ? '; incoerenti: ' + liveBad.slice(0, 8).join(', ') : ''));
-      add('Netti attesi ricalcolati', netBad.length ? 'err' : netN ? 'ok' : 'warn', netN + ' controllati' + (netBad.length ? '; diversi: ' + netBad.slice(0, 5).join(', ') : ''));
+    if (datiRotti.length || graficiRotti.length) perfDirty = true;
+
+    const n = tutti.size;
+    if (n) {
+      add('Strumenti controllati', doppi.length ? 'warn' : 'ok', n + ' (ETF ' + (n - azioni) + ', azioni ' + azioni + (azioni ? '' : ': si controllano quando la scheda Azioni e aperta') + ')' + (doppi.length ? '; righe doppie: ' + es(doppi, 4) : ''));
+      add('Dati di mercato (prezzo e performance)', conPrezzi < n * 0.9 || datiRotti.length > n * 0.01 ? 'warn' : 'ok', conPrezzi + ' su ' + n + ', ' + falliti + ' senza risposta' + (datiRotti.length ? '; ' + datiRotti.length + ' impossibili, riscaricati: ' + es(datiRotti, 3) : '; nessun valore impossibile'));
+      add('Grafici (trend e andamenti)', conGrafici < n * 0.7 || graficiRotti.length > n * 0.01 ? 'warn' : 'ok', conGrafici + ' su ' + n + (graficiRotti.length ? '; ' + graficiRotti.length + ' incoerenti, riscaricati: ' + es(graficiRotti, 4) : '; nessun valore incoerente'));
+      if (navStrani.length) add('Prezzo / NAV insolito (dato di Trade Republic)', navStrani.length > n * 0.02 ? 'warn' : 'ok', navStrani.length + ' fuori da 70-140%: ' + es(navStrani, 4));
+      add('Adeguamento al prezzo live', liveBad.length ? 'err' : 'ok', live + ' strumenti con P/E adeguato al prezzo live' + (liveBad.length ? '; incoerenti: ' + es(liveBad) : ''));
+      const regola = (k, nome, bene) => add(nome, regole[k] ? 'err' : 'ok', regole[k] ? regole[k].length + ' fuori regola: ' + es(regole[k]) : bene);
+      regola('rialzo', 'Rialzo 1-10 e categorie', 'tutti corretti su ' + n);
+      regola('netto', 'Netto atteso 6 mesi, 1, 3 e 5 anni', 'tutti uguali al ricalcolo da capo su ' + n);
+      regola('scenari', 'Scenari sfavorevole e moderato', 'sfavorevole mai sopra il moderato');
+      regola('punteggio', 'Punteggio 1-10', 'tutti in scala');
+      add('Convenienza prezzo', regole.convenienza ? 'err' : nConv ? 'ok' : 'warn', nConv + ' strumenti calcolati su ' + n + (regole.convenienza ? '; fuori regola: ' + es(regole.convenienza) : ''));
+      if (nCsAz) add('EPS nella convenienza delle azioni', nEps >= nCsAz * 0.7 ? 'ok' : 'warn', nEps + ' azioni su ' + nCsAz + ' con la crescita EPS (per le altre Trade Republic non la fornisce)');
+      regola('trend', 'Trend 1-10 e andamento totale', 'tutti coerenti');
+      if (regole.errore) add('Errori di calcolo', 'err', regole.errore.length + ': ' + es(regole.errore, 3));
+      add('Celle e riquadri', celle.length ? 'err' : 'ok', celle.length ? celle.length + ' strumenti con problemi: ' + es([...voci].sort((a, b) => b[1] - a[1]).map(([v, q2]) => v + ' x' + q2), 5) + ' (es. ' + es(celle, 3) + ')' : colsFor(0).length + '+ colonne disegnate senza errori per ' + n + ' strumenti');
+      add('Netto atteso: convenienza live e massimo ribasso', nc > n * 0.8 && nm >= ne * 0.8 ? 'ok' : 'warn', 'convenienza su ' + nc + '/' + n + ', massimo ribasso dallo storico su ' + nm + '/' + ne + ' ETF');
+      const open = marketOpen(Date.now()), ids = [...tutti.keys()], now = Date.now();
+      const have = ids.filter((i) => trC[i] && trC[i].d && trC[i].w), fresh = have.filter((i) => !open || now - trC[i].ts < 90 * 60e3);
+      const quanti = (d, w) => have.filter((i) => trC[i].d.v >= d && trC[i].w.v >= w).length;
+      add('Andamenti 1 giorno e 1 settimana', fresh.length / n >= 0.7 ? 'ok' : 'warn', have.length + ' calcolati su ' + n + ', ' + fresh.length + ' aggiornati; con 1G>=1 e 1S>=0: ' + quanti(1, 0) + '; con 1G>=0 e 1S>=0: ' + quanti(0, 0));
     }
+    if (paintErr) { add('Disegno delle celle a schermo', 'err', paintErr); paintErr = ''; }
     if (marketOpen(Date.now())) {
-      const hs = [...hot].filter((i) => rows.has(i)), now = Date.now();
+      const hs = [...hot].filter((i) => tutti.has(i)), now = Date.now();
       const fr = hs.filter((i) => perf[i] && !perf[i].f && now - perf[i].t < 12 * 60e3).length;
       add('Dati live delle righe visibili', !hs.length ? 'warn' : fr / hs.length >= 0.8 ? 'ok' : 'warn', fr + ' su ' + hs.length + ' aggiornati negli ultimi 12 minuti');
     } else add('Dati live delle righe visibili', 'ok', 'mercato chiuso');
     if (astCache.some(isSelStockAst)) add('Terzili P/E azioni', peTerS ? 'ok' : 'warn', peTerS ? peTerS.map((x) => r2(x)).join(' / ') : 'non ancora calcolati');
     if (astCache.some(isSelEtf)) { const t = terPeers().pe; add('Terzili P/E ETF', t ? 'ok' : 'warn', t ? t.map((x) => r2(x)).join(' / ') : 'cache ETF non pronta'); }
-    {
-      const now = Date.now(), open = marketOpen(now), ids = [...rows.keys()];
-      const have = ids.filter((i) => trC[i] && trC[i].d && trC[i].w), fresh = have.filter((i) => !open || now - trC[i].ts < 90 * 60e3);
-      const quanti = (d, w) => have.filter((i) => trC[i].d.v >= d && trC[i].w.v >= w).length;
-      add('Andamenti 1 giorno e 1 settimana', !ids.length || fresh.length / ids.length >= 0.7 ? 'ok' : 'warn', have.length + ' calcolati su ' + ids.length + ', ' + fresh.length + ' aggiornati; con 1G>=1 e 1S>=0: ' + quanti(1, 0) + '; con 1G>=0 e 1S>=0: ' + quanti(0, 0));
-    }
-    {
-      let calcolati = 0;
-      const fuori = [];
-      for (const [id, r] of rows) for (const g of ['rec', 'int', 'lun']) { const x = trendScore(r, g); if (!x) continue; if (g === 'rec') calcolati++; if (!(x.score >= 1 && x.score <= 10)) fuori.push(id + ' ' + g + ' ' + x.score); }
-      add('Punteggi di trend 1-10', fuori.length ? 'err' : !rows.size || calcolati ? 'ok' : 'warn', calcolati + ' strumenti con punteggio recente su ' + rows.size + (fuori.length ? '; fuori scala: ' + fuori.slice(0, 5).join(', ') : ''));
-    }
-    {
-      let n = 0;
-      const male = [];
-      for (const [id, r] of rows) { const b = baseM2(r); const x = b === null ? null : punteggio(r, PUNT_H, b); if (!x) continue; n++; if (!(x.score >= 1 && x.score <= 10) || (x.v === 2 && x.score < 1.9)) male.push(id + ' ' + x.score); }
-      add('Punteggio 1-10 (rialzo e convenienza)', male.length ? 'err' : !rows.size || n ? 'ok' : 'warn', n + ' strumenti su ' + rows.size + (male.length ? '; fuori regola: ' + male.slice(0, 5).join(', ') : ''));
-    }
-    {
-      let nc = 0, nm = 0, ne = 0;
-      for (const [, r] of rows) { if (convPrezzo(r) !== null) nc++; if (isEtfR(r)) { ne++; if (mddOf(r, 0.15).storico) nm++; } }
-      add("Netto atteso: convenienza live e massimo ribasso", !rows.size || (nc > rows.size * 0.8 && nm >= ne * 0.8) ? "ok" : "warn", "convenienza su " + nc + "/" + rows.size + ", massimo ribasso dallo storico su " + nm + "/" + ne + " ETF");
-    }
+
     const classifica = [];
     for (const ast of astCache) {
-      if (!isSelEtf(ast) && !isSelStockAst(ast)) continue;
-      const st = state.get(ast);
-      if (!st || !st.view || !st.view.length) continue;
-      const nome = isSelEtf(ast) ? String((ast.props.screener && ast.props.screener.name) || 'ETF') : 'Azioni selezione ' + selVar(ast);
-      const h = SEL_Y[selH], pk = PERF_BY_ID[st.key], suTs = !!pk && (pk.fmt === 'ts' || pk.fmt === 'rise') && st.dir === -1, suNetto = st.key === selKey(ast, selH) && st.dir === -1;
-      if (!!pk && (pk.fmt === 'score' || pk.fmt === 'm2s') && st.dir === -1) {
-        const v9 = st.view.slice(0, 50).map((r) => pk.calc(r));
-        let fuori = 0;
-        for (let i = 1; i < v9.length; i++) if (typeof v9[i] === 'number' && typeof v9[i - 1] === 'number' && v9[i] > v9[i - 1] + 0.3) fuori++;
-        add('Ordine classifica ' + nome, fuori > 3 ? 'err' : fuori ? 'warn' : 'ok', fuori + ' righe fuori ordine per punteggio tra le prime ' + v9.length);
-      } else if (suNetto || suTs) {
-        const valore = (r) => (!suTs ? m2Val(r, h) : pk.fmt === 'rise' ? pk.calc(r) : tsVal(r, pk.g));
-        // netto: solo decrescente; trend e rialzo: prima il gruppo di rialzo (tolleranza 0,5: i dati live arrivano tra un riordino e l'altro)
-        const top = st.view.slice(0, 50).map((r) => [suTs && pk.fmt === 'ts' ? rise(r) : 0, valore(r)]);
-        let fuori = 0;
-        for (let i = 1; i < top.length; i++) if (top[i][0] > top[i - 1][0] || (top[i][0] === top[i - 1][0] && typeof top[i][1] === 'number' && typeof top[i - 1][1] === 'number' && top[i][1] > top[i - 1][1] + 0.5)) fuori++;
-        add('Ordine classifica ' + nome, fuori > 3 ? 'err' : fuori ? 'warn' : 'ok', fuori + ' righe fuori ordine tra le prime ' + top.length);
-      } else add('Ordine classifica ' + nome, 'ok', 'ordinata per una colonna scelta dall\'utente: ' + st.key);
-      classifica.push({ scheda: nome, orizzonte: SEL_H[selH].label, colonna: st.key, righe: st.view.length,
-        prime: st.view.slice(0, 10).map((r) => { const e = perf[String(r.isin || r.id)] || {}, cs = convScore(r);
+      if (ast.isUnmounted) continue;
+      const sel = isSelEtf(ast) || isSelStockAst(ast);
+      const nome = isSelEtf(ast) ? String((ast.props.screener && ast.props.screener.name) || 'ETF') : isSelStockAst(ast) ? 'Azioni selezione ' + selVar(ast) : String((ast.props.screener && ast.props.screener.name) || 'Screener');
+      let x = null;
+      try { x = controlloTabella(ast); } catch (e) { add('Filtri e ordine ' + nome, 'err', 'errore: ' + String((e && e.message) || e).slice(0, 200)); continue; }
+      if (!x) continue;
+      if (C.length < 34) add('Filtri e ordine ' + nome, x.errori.length ? 'err' : 'ok', x.errori.length ? x.errori.join('; ') : x.n + ' righe' + (x.st.key ? ', ordine per ' + x.st.key + ' verificato su tutte' : ', nessun ordinamento scelto'));
+      if (!sel || !ast.props.rows.length) continue;
+      const h = SEL_Y[selH];
+      classifica.push({ scheda: nome, orizzonte: SEL_H[selH].label, colonna: x.st.key, righe: ast.props.rows.length,
+        prime: ast.props.rows.slice(0, 10).map((r) => { const e = perf[String(r.isin || r.id)] || {}, cs = convScore(r);
           return [String(r.isin || r.id), String(r.name || r['core.shortName'] || '').slice(0, 40), rise(r), m2Val(r, h), e.w, e.m, e.m3, e.y, cs ? convTxt(cs) : '-', m2Trend(r), tsVal(r, 'rec'), tsVal(r, 'int'), tsVal(r, 'lun')]; }) });
+    }
+    if (n) {
+      const cf = await confrontoTR([...tutti.keys()]);
+      add('Confronto con Trade Republic (campione a rotazione)', !cf.n || cf.diversi.length > cf.n * 0.1 ? 'warn' : 'ok', cf.n ? cf.n + ' riscaricati: ' + (cf.n - cf.diversi.length) + ' coincidono' + (cf.diversi.length ? ', ' + cf.diversi.length + ' diversi (ora aggiornati): ' + es(cf.diversi, 4) : '') : cf.motivo || 'nessuna risposta');
     }
     const age = (Date.now() - (convMan.t || 0)) / 864e5;
     add('Dati a mano (titoli di Stato, inflazione)', age > 31 ? 'warn' : 'ok', 'BTP ' + convMan.btp + '%, inflazione ' + convMan.infl + '%, impostati ' + Math.floor(age) + ' giorni fa');
     const err = C.filter((c) => c[1] === 'err').length, warn = C.filter((c) => c[1] === 'warn').length;
-    const rep = { t: Date.now(), ok: !err, err, warn, righe: rows.size, conv: nConv, orizzonte: selH, checks: C, classifica };
+    const rep = { t: Date.now(), ok: !err, err, warn, righe: rows, conv: nConv, tutti: n, secondi: Math.round((Date.now() - t0) / 100) / 10, orizzonte: selH, checks: C, classifica: classifica.slice(0, 6) };
     try { localStorage.setItem('trsort.selftest', JSON.stringify(rep)); } catch (e) { /* spazio pieno */ }
     try { window.postMessage({ __trsortTest: rep }, location.origin); } catch (e) { /* bridge assente */ }
     return rep;
@@ -3495,16 +3829,17 @@
   let stLast = Date.now() - ST_EVERY + 3 * 60e3; // prima verifica 3 minuti dopo l'apertura
   setInterval(() => {
     if (isLeader) m2Calibrate(); // una volta al giorno (verifica delle previsioni arrivate a scadenza)
-    if (!isLeader || Date.now() - stLast < ST_EVERY) return;
+    if (!isLeader || stBusy || Date.now() - stLast < ST_EVERY) return;
     stLast = Date.now();
     const run = () => {
-      try { selfTest(); } catch (e) {
-        const rep = { t: Date.now(), ok: false, err: 1, warn: 0, checks: [['Verifica automatica', 'err', 'errore del programma: ' + String(e && e.message || e).slice(0, 200)]] };
+      selfTest().catch((e) => {
+        const rep = { t: Date.now(), ok: false, err: 1, warn: 0, checks: [['Verifica automatica', 'err', 'errore del programma: ' + String((e && e.message) || e).slice(0, 200)]] };
         try { localStorage.setItem('trsort.selftest', JSON.stringify(rep)); window.postMessage({ __trsortTest: rep }, location.origin); } catch (x) { /* niente */ }
-      }
+      });
     };
     if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 20000 }); else setTimeout(run, 0);
   }, 60000);
+  let trUltimo = 0;
   const tick = prof('tick', () => {
     addStyle();
     if (Date.now() - lastScan > 2000) {
@@ -3527,16 +3862,14 @@
       }
       updateButton();
       perfRun();
-      if (!perfBusy) trendRun();
+      // le performance hanno la precedenza, ma gli andamenti non restano fermi oltre un minuto
+      if (!perfBusy || Date.now() - trUltimo > 60000) { trUltimo = Date.now(); trendRun(); }
       try { selTick(); } catch (e) { /* riprova al giro dopo */ }
       try { statusTitle(); } catch (e) { /* riprova al giro dopo */ }
     }
     if (!isLeader && Date.now() - perfSaved > 30000) {
       savePerf();
-      try {
-        const d = JSON.parse(localStorage.getItem('trsort.etfh') || '{}') || {};
-        for (const k in d) if (d[k] && (!etfH[k] || d[k].t > etfH[k].t)) { etfH[k] = d[k]; etfHDirty = true; }
-      } catch (e) { /* niente */ }
+      if (mergeEtfH()) etfHDirty = true;
     }
     if (Date.now() - lastLiveSort > 60000) {
       lastLiveSort = Date.now();
@@ -3552,7 +3885,7 @@
       lastPerfApply = Date.now();
       for (const [ast, st] of state) {
         const k = st.key;
-        if ((k && (PERF_IDS.has(k) || k === 'change' || k === 'sparkline')) || isSelEtf(ast) || isSelStockAst(ast) || activeFilters(st).some(([id]) => PERF_IDS.has(id) || id === 'change')) applyView(ast, true);
+        if ((k && (PERF_IDS.has(k) || k === 'change' || k === 'sparkline')) || isSelEtf(ast) || isSelStockAst(ast) || activeFilters(st).some(([id]) => PERF_IDS.has(id) || id === 'change' || id === 'convLive')) applyView(ast, true);
       }
       // azioni selezione 2: punteggio percentile ricalcolato sull'universo con i dati live (al massimo ogni 60 s, a pagina libera)
       if (m2ScItems && Date.now() - m2ScLive > 60000) {
@@ -3573,5 +3906,6 @@
     refreshCount();
   });
   window.__trsortProf = (reset) => { const o = {}; for (const k in PROF) o[k] = Math.round(PROF[k].ms) + 'ms/' + PROF[k].n + ' max ' + Math.round(PROF[k].max); if (reset) for (const k in PROF) delete PROF[k]; return o; };
+  if (etfC && Array.isArray(etfC.rows)) m2EtfSec(etfC.rows);
   setInterval(tick, 700);
 })();

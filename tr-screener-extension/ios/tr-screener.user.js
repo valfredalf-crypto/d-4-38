@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612080510
+// @version      5.1.202612080847
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -3215,6 +3215,9 @@
       #trsort-sel button.on { background: #2196F3; border-color: #2196F3; color: #fff; font-weight: 700; }
       #trsort-sel .trs-n { color: #1565c0; margin-left: 6px; }
       .trsort-pv { display: block; width: 100%; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+      .assetScreenerTable__table > .data-table__fake-h-scroll { height: 18px !important; pointer-events: auto !important;
+        overflow-x: auto !important; overflow-y: hidden !important; scrollbar-width: auto !important;
+        scrollbar-color: #7c828c #e4e6ea !important; z-index: 6 !important; }
     `;
     (document.head || document.documentElement).appendChild(s);
   }

@@ -3202,6 +3202,9 @@
       #trsort-sel button.on { background: #2196F3; border-color: #2196F3; color: #fff; font-weight: 700; }
       #trsort-sel .trs-n { color: #1565c0; margin-left: 6px; }
       .trsort-pv { display: block; width: 100%; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+      .assetScreenerTable__table > .data-table__fake-h-scroll { height: 18px !important; pointer-events: auto !important;
+        overflow-x: auto !important; overflow-y: hidden !important; scrollbar-width: auto !important;
+        scrollbar-color: #7c828c #e4e6ea !important; z-index: 6 !important; }
     `;
     (document.head || document.documentElement).appendChild(s);
   }

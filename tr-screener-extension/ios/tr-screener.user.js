@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612080108
+// @version      5.1.202612080117
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -701,7 +701,7 @@
   //  - costi una tantum: spread reale denaro/lettera (o 0,2%), commissioni 1 EUR acquisto + 1 EUR vendita (~0,2% su 1.000 EUR)
   //  - tassa sul guadagno finale: 26%, titoli di Stato 12,5%, cripto 33% (dal 2026)
   //  Orizzonti: 3 mesi, 6 mesi, 1 anno, 3 anni, 5 anni. Stima statistica, non una previsione certa.
-  const LEV_RE = /(\d(?:[.,]\d)?x\b|\blev\b|leverag|\bshort\b|\bdaily\b|inverse|\bultra\b|\bbear\b|\bbull\b)/i;
+  const LEV_RE = /(\d(?:[.,]\d)?x\b|\blev\b|leverag|(?<!ultra[- ])\bshort\b(?![- ]?(?:term|termin|duration|maturity|dated|income))|\bdaily\b|inverse|\bultra\b(?![- ]short)|\bbear\b|\bbull\b)/i;
   const GOV_RE = /(gov|treasur|bund|\bbtp|sovereign|staatsanl|t-bill|gilt|oat\b)/i;
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
   const F = (row, ...keys) => { for (const k of keys) { const v = row[k]; if (v !== null && v !== undefined && v !== '') return v; } return null; };
@@ -1046,14 +1046,19 @@
   }
   // massimo ribasso (%) su tutta la storia disponibile in Trade Republic (al massimo 5 anni). Con meno di circa 5 anni
   // vale il piu grande fra quello visto e la stima k x volatilita: un fondo giovane non ha ancora visto un calo.
-  // k misurato l'8/12/2026 su 1.700 ETF con 5 anni di storia (mediana ribasso / volatilita): azioni 1,35, obbligazioni 3,5
+  // k misurato l'8/12/2026 sugli ETF con 5 anni di storia (ribasso / volatilita 1 anno): azioni 1,35; obbligazioni 3,5
+  // (al massimo 25%); monetari e scadenze brevissime 1,9; scadenze lunghe 5
+  const BOND_BREVE_RE = /overnight|money market|fed funds|t-bil{1,2}\b|treasury bill|\b0-3 ?m(onth)?\b|\b1-3 ?month|\b0-1 ?(y|yr|year)s?\b|\bcash\b(?! ?flow)|ultra[- ]?short|\b0-1\b|\b0-[36] ?m(onths?)?\b/i;
+  const BOND_LUNGO_RE = /\b(10|15|20|25|30)\s?(y|yr|year)?s?\s?\+|\b(10|15)\s?-\s?(15|20|25|30)(?!\d)|\b(15|20|25|30)\s?-?\s?(y|yr|year)s?\b|long[- ](term|dated|duration)/i;
   function mddOf(r, sig, bond) {
     const e = trC[String(r.isin || r.id || '')];
-    const c = e && ((e.y5 && e.y5.dd !== undefined && e.y5) || (e.y3 && e.y3.dd !== undefined && e.y3) || (e.y && e.y.dd !== undefined && e.y));
-    const tutta = e && typeof e.dda === 'number' ? e.dda : null;
-    const oss = Math.max(c ? Math.abs(c.dd) : 0, tutta === null ? 0 : tutta), storico = (!!c || tutta !== null) && e.span >= 330;
+    const viste = e ? [e.y5, e.y3, e.y].filter((c) => c && c.dd !== undefined).map((c) => Math.abs(c.dd)) : [];
+    if (e && typeof e.dda === 'number') viste.push(Math.abs(e.dda));
+    const oss = viste.length ? Math.max(...viste) : 0, storico = viste.length > 0 && e.span >= 330;
     if (storico && e.span >= 1750) return { v: oss, stima: false, storico };
-    const est = clamp((bond ? 350 : 135) * sig, 3, 60);
+    const lungo = bond && BOND_LUNGO_RE.test(String(r.name || ''));
+    const breve = bond && !lungo && BOND_BREVE_RE.test(String(r.name || '') + ' ' + String(r.underlyingIndex || ''));
+    const est = !bond ? clamp(135 * sig, 3, 60) : lungo ? clamp(500 * sig, 3, 60) : clamp((breve ? 190 : 350) * sig, 3, 25);
     return oss >= est ? { v: oss, stima: false, storico } : { v: est, stima: true, storico };
   }
   function m2In(r) { return m2Cached(r, 'in', () => m2InRaw(r)); }
@@ -1436,10 +1441,11 @@
   //   Andamento = G - UI - DD/2 -> curva in discesa o con flessioni grandi = valore negativo
   let trC = {};
   try { trC = JSON.parse(localStorage.getItem('trsort.trend') || '{}') || {}; } catch (e) { trC = {}; }
-  for (const k of Object.keys(trC)) if (!trC[k] || !/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(k) || Date.now() - (trC[k].tl || 0) > 3 * 86400e3) delete trC[k];
-  for (const k of Object.keys(trC)) { const e = trC[k]; if (e.span === undefined || (e.span < 1750 && e.dda === undefined)) delete e.tl; if (e.d === null || e.w === null) delete e.ts; }
-  let trChg = false, trBusy = false;
   const TR_LONG = 12 * 3600e3;
+  const trStale = (e) => { if (e.tl && (e.span === undefined || (e.span < 1750 && e.dda === undefined))) e.tl = Math.min(e.tl, Date.now() - TR_LONG - 1); };
+  for (const k of Object.keys(trC)) if (!trC[k] || !/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(k) || Date.now() - (trC[k].tl || 0) > 3 * 86400e3) delete trC[k];
+  for (const k of Object.keys(trC)) { const e = trC[k]; trStale(e); if (e.d === null || e.w === null) delete e.ts; }
+  let trChg = false, trBusy = false;
   function trendOf(pts, minN) {
     if (!pts) return null;
     pts = pts.filter((p) => p.c > 0 && isFinite(p.x));
@@ -1476,26 +1482,32 @@
     if (long) {
       const [y1, y5] = await Promise.all([aggr(isin, '1y'), aggr(isin, '5y')]);
       const cut = (a, days) => { if (!a || !a.length) return null; const t = a[a.length - 1].x - days * 864e5; return a.filter((p) => p.x >= t); };
-      if (y1) { o.m1 = trendOf(cut(y1, 31)); o.m3 = trendOf(cut(y1, 91)); o.m6 = trendOf(cut(y1, 183)); }
+      const y1ok = !!y1 && (y1.length >= 8 || !(o.span >= 60));
+      if (y1ok) { o.m1 = trendOf(cut(y1, 31)); o.m3 = trendOf(cut(y1, 91)); o.m6 = trendOf(cut(y1, 183)); }
       // volatilita annua vera (deviazione standard dei rendimenti giornalieri): l'escursione 52 settimane
       // scambiava una salita regolare per volatilita
-      if (y1 && y1.length >= 100) {
+      if (y1ok && y1.length >= 100) {
         const rr = []; for (let j = 1; j < y1.length; j++) rr.push(Math.log(y1[j].c / y1[j - 1].c));
         const mean = rr.reduce((a, b) => a + b, 0) / rr.length;
         o.sig = Math.round(Math.sqrt(rr.reduce((a, b) => a + (b - mean) * (b - mean), 0) / (rr.length - 1) * 252) * 1e4) / 1e4;
-      } else if (y1) o.sig = null;
-      if (y1) o.y = trendOf(y1);
+      } else if (y1ok) o.sig = null;
+      if (y1ok) o.y = trendOf(y1);
       // 3 anni: serve storia di almeno ~3 anni, altrimenti n.d.
-      const y3 = cut(y5, 1096);
-      if (y5) o.y3 = y3 && y3.length && y5[0].x <= y5[y5.length - 1].x - 1050 * 864e5 ? trendOf(y3) : null;
-      if (y5) { o.span = y5.length ? Math.round((y5[y5.length - 1].x - y5[0].x) / 864e5) : 0; o.y5 = o.span >= 1750 ? trendOf(y5) : null; const tutta = trendOf(y5); o.dda = tutta ? tutta.dd : null; }
+      // risposta monca (meno di 8 punti con una storia lunga gia nota): si tengono i valori di prima
+      if (y5 && (y5.length >= 8 || !(o.span >= 60))) {
+        const y3 = cut(y5, 1096), tutta = trendOf(y5);
+        o.y3 = y3 && y3.length && y5[0].x <= y5[y5.length - 1].x - 1050 * 864e5 ? trendOf(y3) : null;
+        o.span = y5.length ? Math.round((y5[y5.length - 1].x - y5[0].x) / 864e5) : 0;
+        o.y5 = o.span >= 1750 ? trendOf(y5) : null;
+        o.dda = tutta ? tutta.dd : null;
+      } else if (y5 && o.dda === undefined) o.dda = null;
       if (y1 && y5) o.tl = Date.now(); else ok = false;
     }
     if (ok) { o.ts = Date.now(); delete o.retry; delete o.fail; }
     else if ((o.fail = (o.fail || 0) + 1) >= 3) { // tre tentativi a vuoto: per questo strumento il grafico non c'e
       if (!d1) o.d = null;
       if (!d5) o.w = null;
-      if (long && o.span === undefined) o.span = 0;
+      if (long) { if (o.span === undefined) o.span = 0; if (o.dda === undefined) o.dda = null; }
       o.ts = o.tl = Date.now(); delete o.retry; delete o.fail;
     } else o.retry = Date.now() + 120e3;
     trC[isin] = o;
@@ -1505,7 +1517,7 @@
   function saveTrend() {
     try {
       const disk = JSON.parse(localStorage.getItem('trsort.trend') || '{}') || {};
-      for (const k in disk) { const d = disk[k], m = trC[k]; if (!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(k)) { trChg = true; continue; } if (d && (d.ts || 0) > ((m && m.ts) || 0)) { trC[k] = d; perfDirty = true; } }
+      for (const k in disk) { const d = disk[k], m = trC[k]; if (!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(k)) { trChg = true; continue; } if (d && (d.ts || 0) > ((m && m.ts) || 0)) { trStale(d); trC[k] = d; perfDirty = true; } }
       if (trChg) { trChg = false; localStorage.setItem('trsort.trend', JSON.stringify(trC)); }
     } catch (e) { /* spazio pieno */ }
   }

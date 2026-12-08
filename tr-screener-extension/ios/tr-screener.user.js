@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612082229
+// @version      5.1.202612082238
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -1765,7 +1765,7 @@
     [/telecom|communication|\bmedia\b|comunicazion|\b5g\b|nextg/i, 'communication']
   ];
   const PMA_REG = [
-    [/emerging|\bem\b|frontier|emergent|korea|corea|asia ex japan|ac asia|all country asia|far east ex japan|asia ex-japan|saudi|indonesia|south africa|mexico|turkey|poland|vietnam|thailand|malaysia|philippin|chile|medio oriente/i, 'em'],
+    [/emerging ?(market|mkt|europe|asia|eur\b|usd\b)|\bem\b|frontier market|eastern europe|africa|gcc|emergent|korea|corea|asia ex japan|ac asia|all country asia|far east ex japan|asia ex-japan|saudi|indonesia|south africa|mexico|turkey|poland|vietnam|thailand|malaysia|philippin|chile|medio oriente/i, 'em'],
     [/china|chinese|\bcsi\b|chinext|hang seng|hong kong|\bcina\b/i, 'china'],
     [/india|nifty/i, 'india'],
     [/(?<!ex[- ]?)japan|nikkei|topix|\bjpx\b|giappone/i, 'japan'],
@@ -1780,7 +1780,7 @@
     [/spain|ibex|spagna/i, 'spain'],
     [/nordic|sweden|denmark|norway|finland|\bomx|svezia/i, 'nordic'],
     [/euro ?stoxx|eurozone|\bemu\b|euro area|area euro|\beuro\b(?![- ]?hedged)|\baex\b|netherlands|belgi|austria|portugal|ireland/i, 'emu'],
-    [/europe|stoxx europe|europa|switzerland|swiss|svizzera/i, 'europe'],
+    [/(?<!ex[- ]?)europe|stoxx europe|(?<!ex[- ]?)europa|switzerland|swiss|svizzera/i, 'europe'],
     [/ex[- ]usa|ex[- ]us\b|eafe|asia.?pacific|pacific|pacifico/i, 'worldexusa'],
     [/all country|acwi|all world|all-world|global all cap|globale|global/i, 'acwi'],
     [/world|developed|mondo/i, 'world'],
@@ -1796,7 +1796,7 @@
     if (PMA_NO.test(testo)) return [];
     const c = [], add = (fam, da) => { if (fam && !c.some((x) => x.fam === fam)) c.push({ fam, da }); };
     // i settori hanno P/E storici solo per gli USA: valgono per ETF settoriali USA o mondiali; per un'altra area conta l'area
-    const s9 = cerca(PMA_SETT, testo + ' ' + String(r.sector || '').replace(/Tra i diversi settori/i, '')), g9 = cerca(PMA_REG, testo), g8 = cerca(PMA_REG, String(r.region || ''));
+    const s9 = cerca(PMA_SETT, testo + ' ' + String(r.sector || '').replace(/Tra i diversi settori/i, '')), g9 = cerca(PMA_REG, String(r.name || '')) || cerca(PMA_REG, String(r.underlyingIndex || '')), g8 = cerca(PMA_REG, String(r.region || ''));
     const area = g9 || g8, globale = !area || ['usa', 'nasdaq100', 'russell2000', 'world', 'acwi'].includes(area);
     if (globale) add(s9, 'settore riconosciuto nel nome o nei dati TR');
     add(g9, 'paese o regione nel nome o nell\'indice');

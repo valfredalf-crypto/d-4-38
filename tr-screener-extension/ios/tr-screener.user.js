@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612082206
+// @version      5.1.202612082229
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -942,15 +942,17 @@
   // (clic destro sulla cella); P/E normale = mediana del settore TR (o 16); P/E storico dell'indice = 16; TER medio dei
   // simili = media dei 5 ETF piu grandi con lo stesso indice (almeno 3 concorrenti).
   let secPE = {}, peTerS = null; // peTerS: [terzile 1, terzile 2, n] del P/E positivo delle azioni confrontate
-  let secPeN = 0, secPeT = 0; // ampiezza e momento della lista da cui vengono le mediane
-  try { const o = JSON.parse(localStorage.getItem('trsort.secpe') || 'null') || {}; secPE = o.m || {}; peTerS = Array.isArray(o.pt) ? o.pt : null; secPeN = o.n || 0; secPeT = o.t || 0; } catch (e) { secPE = {}; }
+  let secPeN = 0, secPeT = 0, peMedS = 0; // ampiezza e momento della lista; peMedS = mediana P/E di tutte le azioni
+  try { const o = JSON.parse(localStorage.getItem('trsort.secpe') || 'null') || {}; secPE = o.m || {}; peTerS = Array.isArray(o.pt) ? o.pt : null; secPeN = o.n || 0; secPeT = o.t || 0; peMedS = o.md > 0 ? o.md : 0; } catch (e) { secPE = {}; }
   const terz = (v) => { v.sort((a, b) => a - b); const n = v.length; return n >= 9 ? [v[Math.floor(n / 3)], v[Math.floor(2 * n / 3)], n] : null; };
   const SECK = 'descriptive.businessSector';
   function secPeUpdate(items) {
     try { raTargets(items); } catch (e) { /* al prossimo caricamento */ } // obiettivi per il calcolo degli ETF
     if (items.length < secPeN * 0.9 && Date.now() - secPeT < 864e5) return;
     const by = {};
-    for (const r of items) { const pe = SN(r, 'fundamental.peRatio'), sc = r[SECK]; if (sc && pe > 0 && pe < 200) (by[sc] = by[sc] || []).push(pe); }
+    const tutte = [];
+    for (const r of items) { const pe = SN(r, 'fundamental.peRatio'), sc = r[SECK]; if (pe > 0 && pe < 200) tutte.push(pe); if (sc && pe > 0 && pe < 200) (by[sc] = by[sc] || []).push(pe); }
+    if (tutte.length >= 20) { tutte.sort((a, b) => a - b); peMedS = tutte[Math.floor(tutte.length / 2)]; }
     const m = {};
     for (const k in by) { const v = by[k].sort((a, b) => a - b); if (v.length >= 5) m[k] = v[Math.floor(v.length / 2)]; }
     const pt = terz(items.map((r) => SN(r, 'fundamental.peRatio')).filter((x) => x > 0));
@@ -959,7 +961,7 @@
       secPE = m;
       if (pt) peTerS = pt;
       secPeN = items.length; secPeT = Date.now();
-      try { localStorage.setItem('trsort.secpe', JSON.stringify({ t: secPeT, n: secPeN, m, pt: peTerS })); } catch (e) { /* spazio pieno */ }
+      try { localStorage.setItem('trsort.secpe', JSON.stringify({ t: secPeT, n: secPeN, m, pt: peTerS, md: peMedS })); } catch (e) { /* spazio pieno */ }
     }
   }
   const BANK_RE = /banc|bank|assicur|insur/i;
@@ -1712,6 +1714,131 @@
   }
   // formula dell'utente: PMA = prezzo × P/E di riferimento ÷ P/E attuale; differenza = (prezzo − PMA) ÷ PMA × 100
   const pmaCalc = (P, peRif, peAtt) => { const pma = P * peRif / peAtt; return { pma, diff: (P - pma) / pma * 100 }; };
+  // prezzo TR per il PMA: ultimo (ticker a schermo o performance) e chiusura precedente dello screener
+  function pmaPx(r) {
+    const isin = String(r.isin || r.id || ''), p = perf[isin], k = liveTk.get(isin);
+    const fresco = k && k.px > 0 && (!p || !(p.t > k.t)) ? k : null;
+    const P = fresco ? fresco.px : p && !p.f && p.px > 0 && p.t > LIVE_T0 ? p.px : null;
+    let base = SN0(r, 'price');
+    if (!(base > 0) && p && typeof p.d === 'number' && p.d > -50 && p.d < 100 && p.px > 0) base = p.px / (1 + p.d / 100);
+    const live = !!P && base > 0 && Math.abs(P / base - 1) <= 0.15;
+    return { P, base, live, f: live ? P / base : 1, fresco, p, ora: fresco ? fresco.tt || fresco.t : p ? p.t : 0 };
+  }
+  // calcolo diretto: ETF su un indice con P/E storico pubblico calibrato sulla scala TR
+  function pmaEtfDir(r) {
+    const isin = String(r.isin || r.id || ''), p = perf[isin], k = liveTk.get(isin);
+    const no = (why) => ({ v: null, why });
+    const key = idxNorm(r), fam = PMA_FAM[PMA_KEYS[key]], cal = PMA_CAL[key];
+    if (!fam) return no('P/E storico non disponibile per l\'indice «' + String(r.underlyingIndex || '?') + '»: nessuna fonte pubblica con P/E storico e attuale confrontabili');
+    if (!cal) return no('indice «' + String(r.underlyingIndex || '?') + '» non presente nei dati Trade Republic dell\'8/12/2026: P/E storico non riportabile alla scala TR');
+    const fx = peFix(r);
+    if (fx && fx.pe === null) return no(fx.why);
+    const mm = pmaMed().get(key), own = pmaPeBase(r);
+    const med = mm ? mm.pe : own, n = mm ? mm.n : 1;
+    if (!(med > 0)) return no('P/E attuale dell\'indice non disponibile in Trade Republic');
+    // prezzo: ultimo TR (ticker a schermo o performance); variazione di oggi dal prezzo di chiusura precedente
+    const fresco = k && k.px > 0 && (!p || !(p.t > k.t)) ? k : null;
+    const P = fresco ? fresco.px : p && !p.f && p.px > 0 && p.t > LIVE_T0 ? p.px : null;
+    let base = SN0(r, 'price');
+    if (!(base > 0) && p && typeof p.d === 'number' && p.d > -50 && p.d < 100 && p.px > 0) base = p.px / (1 + p.d / 100);
+    const live = !!P && base > 0 && Math.abs(P / base - 1) <= 0.15, f = live ? P / base : 1;
+    const peAtt = med * f, peSt = fam.s * cal[0] / fam.a;
+    const diff = (peAtt / peSt - 1) * 100;
+    const z = live ? pmaCalc(P, peSt, peAtt) : null;
+    return { v: r2(diff), etf: true, P: z ? P : null, pma: z ? z.pma : null, peAtt, peSt, med, n, f, live, fam, cal, key, idx: String(r.underlyingIndex || ''),
+      src: z ? 'prezzo Trade Republic delle ' + oraTxt(fresco ? fresco.tt || fresco.t : p.t) : 'prezzo live non ancora arrivato: P/E dello screener' };
+  }
+  // STIMA (utente 8/12/2026 notte: «popolala»): ETF azionari senza P/E storico proprio = stessa valutazione del mercato di
+  // riferimento (settore, poi paese o regione), cioe la mediana della differenza dal PMA degli ETF calibrati di quel mercato
+  const PMA_NOMI = { usa: 'Stati Uniti (S&P 500)', nasdaq100: 'Nasdaq 100', russell2000: 'small cap USA (Russell 2000)', world: 'mondo sviluppato (MSCI World)', acwi: 'mondo (MSCI ACWI / FTSE All-World)', worldexusa: 'mondo sviluppato senza USA', europe: 'Europa', emu: 'area euro', uk: 'Regno Unito', germany: 'Germania', france: 'Francia', italy: 'Italia', spain: 'Spagna', nordic: 'Paesi nordici', china: 'Cina', india: 'India', japan: 'Giappone', taiwan: 'Taiwan', australia: 'Australia', canada: 'Canada', latam: 'America latina', em: 'mercati emergenti', tech: 'settore tecnologia', healthcare: 'settore salute', financials: 'settore finanza', energy: 'settore energia', utilities: 'settore servizi pubblici', staples: 'settore beni di prima necessita', discretionary: 'settore consumi discrezionali', industrials: 'settore industria', materials: 'settore materiali', communication: 'settore comunicazioni', realestate: 'settore immobiliare' };
+  const PMA_SETT = [
+    [/real estate|\breit|epra|nareit|propert|immobil/i, 'realestate'],
+    [/health|\bbio|pharma|medic|sanit|salute|genomic/i, 'healthcare'],
+    [/semicond|technolog|tecnolog|software|cyber|digital|internet|cloud|artificial|\bai\b|robot|automation|big data|fintech|blockchain|\btech\b|information tech|stablecoin|tokeni|crypto/i, 'tech'],
+    [/\bbank|financ|insur|banche|assicura/i, 'financials'],
+    [/clean energy|renewable|solar|hydrogen|new energy|\bwind\b|rinnovabil|utilit|\bwater\b|smart grid|nuclear/i, 'utilities'],
+    [/material|mining|\bminer|metals|basic resources|timber|forestry|chemical|materiali|gold|silver|rare earth|uranium|steel/i, 'materials'],
+    [/\boil\b|\bgas\b|energy|energia|petrol/i, 'energy'],
+    [/staples|\bfood|beverage|prima necessit|alimentar|agribusiness|agricolt/i, 'staples'],
+    [/luxury|discretionary|consumer|retail|automobil|\bauto\b|discrezional|vehicle|veicol|turismo|hotel|airline|travel|cruise/i, 'discretionary'],
+    [/defen[cs]e|aerospace|industr|infrastructure|transport|infrastruttur|difesa|drone|\bspace\b/i, 'industrials'],
+    [/telecom|communication|\bmedia\b|comunicazion|\b5g\b|nextg/i, 'communication']
+  ];
+  const PMA_REG = [
+    [/emerging|\bem\b|frontier|emergent|korea|corea|asia ex japan|ac asia|all country asia|far east ex japan|asia ex-japan|saudi|indonesia|south africa|mexico|turkey|poland|vietnam|thailand|malaysia|philippin|chile|medio oriente/i, 'em'],
+    [/china|chinese|\bcsi\b|chinext|hang seng|hong kong|\bcina\b/i, 'china'],
+    [/india|nifty/i, 'india'],
+    [/(?<!ex[- ]?)japan|nikkei|topix|\bjpx\b|giappone/i, 'japan'],
+    [/taiwan/i, 'taiwan'],
+    [/brazil|latin|america latina/i, 'latam'],
+    [/australia|\basx\b|pacific ex japan|pacifico/i, 'australia'],
+    [/canada|\btsx\b/i, 'canada'],
+    [/united kingdom|(?<!ex[- ]?)\buk\b|ftse 100|ftse 250|ftse all share|britain|gran bretagna/i, 'uk'],
+    [/german|\bdax\b|mdax|sdax|divdax|f\.a\.z|germania/i, 'germany'],
+    [/france|cac 40|francia/i, 'france'],
+    [/\bital|ftse mib/i, 'italy'],
+    [/spain|ibex|spagna/i, 'spain'],
+    [/nordic|sweden|denmark|norway|finland|\bomx|svezia/i, 'nordic'],
+    [/euro ?stoxx|eurozone|\bemu\b|euro area|area euro|\beuro\b(?![- ]?hedged)|\baex\b|netherlands|belgi|austria|portugal|ireland/i, 'emu'],
+    [/europe|stoxx europe|europa|switzerland|swiss|svizzera/i, 'europe'],
+    [/ex[- ]usa|ex[- ]us\b|eafe|asia.?pacific|pacific|pacifico/i, 'worldexusa'],
+    [/all country|acwi|all world|all-world|global all cap|globale|global/i, 'acwi'],
+    [/world|developed|mondo/i, 'world'],
+    [/russell 2000|us small/i, 'russell2000'],
+    [/nasdaq/i, 'nasdaq100'],
+    [/s&p|\busa?\b|u\.s\.|united states|america|nord america|dow jones|russell|msci us/i, 'usa']
+  ];
+  // mercati emergenti: nessuna fonte affidabile oggi (World PE Ratio da EEM a 4,34): media pesata dei paesi principali
+  const PMA_EM = [['china', 28], ['taiwan', 20], ['india', 17], ['latam', 6]];
+  const PMA_NO = /preferred|put premium|option income/i;
+  function pmaProxyFam(r) {
+    const testo = String(r.name || '') + ' ' + String(r.underlyingIndex || ''), cerca = (L9, t) => { for (const [re, f] of L9) if (re.test(t)) return f; return null; };
+    if (PMA_NO.test(testo)) return [];
+    const c = [], add = (fam, da) => { if (fam && !c.some((x) => x.fam === fam)) c.push({ fam, da }); };
+    // i settori hanno P/E storici solo per gli USA: valgono per ETF settoriali USA o mondiali; per un'altra area conta l'area
+    const s9 = cerca(PMA_SETT, testo + ' ' + String(r.sector || '').replace(/Tra i diversi settori/i, '')), g9 = cerca(PMA_REG, testo), g8 = cerca(PMA_REG, String(r.region || ''));
+    const area = g9 || g8, globale = !area || ['usa', 'nasdaq100', 'russell2000', 'world', 'acwi'].includes(area);
+    if (globale) add(s9, 'settore riconosciuto nel nome o nei dati TR');
+    add(g9, 'paese o regione nel nome o nell\'indice');
+    add(g8, 'regione indicata da Trade Republic (' + String(r.region) + ')');
+    add(s9, 'settore riconosciuto nel nome o nei dati TR');
+    add('acwi', 'nessun paese o settore riconosciuto: mercato mondiale');
+    return c;
+  }
+  let pmaFdC = { t: 0, src: null, m: null };
+  function pmaFamDiff(fam) {
+    const src = etfC && etfC.rows;
+    if (!src) return undefined;
+    if (pmaFdC.src !== src || Date.now() - pmaFdC.t > 60e3) {
+      const by = {};
+      for (const r of src) {
+        const f = PMA_KEYS[idxNorm(r)];
+        if (!f || pmaEtfOk(r)) continue;
+        const d = pmaEtfDir(r);
+        if (d && d.v !== null) (by[f] = by[f] || []).push(d.v);
+      }
+      const m = {};
+      for (const f in by) m[f] = { v: medi(by[f]), n: by[f].length };
+      let w = 0, s = 0, n = 0;
+      const parti = [];
+      for (const [f, p] of PMA_EM) if (m[f]) { w += p; s += m[f].v * p; n += m[f].n; parti.push(PMA_NOMI[f] + ' ' + p + '%'); }
+      if (w >= 40) m.em = { v: s / w, n, parti: parti.join(', ') };
+      pmaFdC = { t: Date.now(), src, m };
+    }
+    return pmaFdC.m[fam] || null;
+  }
+  function pmaStima(r, why) {
+    const no = (w) => ({ v: null, why: w });
+    const C = pmaProxyFam(r);
+    if (!C.length) return no(why + '; prodotto a opzioni o azioni privilegiate: nessuna stima dal mercato');
+    let pf = null, fd = null;
+    for (const c of C) { const d = pmaFamDiff(c.fam); if (d === undefined) return undefined; if (d) { pf = c; fd = d; break; } }
+    if (!fd) return no(why + '; valutazione del mercato di riferimento non ancora disponibile');
+    if (pf !== C[0]) pf = { fam: pf.fam, da: pf.da + ' (' + PMA_NOMI[C[0].fam] + ': nessun ETF calibrato)' };
+    const x = pmaPx(r), P = x.P || (x.base > 0 ? x.base : null);
+    return { v: r2(fd.v), etf: true, stima: true, P, pma: P ? P / (1 + fd.v / 100) : null, pf, nome: PMA_NOMI[pf.fam], fd, motivo: why,
+      src: x.P ? 'Prezzo Trade Republic delle ' + oraTxt(x.ora) : 'Prezzo di chiusura dello screener' };
+  }
   // undefined = in caricamento; { v: null, why } = non calcolabile; { v: differenza %, ... }
   function pmaDati(r) {
     if (!r) return undefined;
@@ -1719,33 +1846,19 @@
     const no = (why) => ({ v: null, why });
     if (isEtfRow(r)) {
       const bad = pmaEtfOk(r);
-      if (bad) return no(bad);
-      const key = idxNorm(r), fam = PMA_FAM[PMA_KEYS[key]], cal = PMA_CAL[key];
-      if (!fam) return no('P/E storico non disponibile per l\'indice «' + String(r.underlyingIndex || '?') + '»: nessuna fonte pubblica con P/E storico e attuale confrontabili');
-      if (!cal) return no('indice «' + String(r.underlyingIndex || '?') + '» non presente nei dati Trade Republic dell\'8/12/2026: P/E storico non riportabile alla scala TR');
-      const fx = peFix(r);
-      if (fx && fx.pe === null) return no(fx.why);
-      const mm = pmaMed().get(key), own = pmaPeBase(r);
-      const med = mm ? mm.pe : own, n = mm ? mm.n : 1;
-      if (!(med > 0)) return no('P/E attuale dell\'indice non disponibile in Trade Republic');
-      // prezzo: ultimo TR (ticker a schermo o performance); variazione di oggi dal prezzo di chiusura precedente
-      const fresco = k && k.px > 0 && (!p || !(p.t > k.t)) ? k : null;
-      const P = fresco ? fresco.px : p && !p.f && p.px > 0 && p.t > LIVE_T0 ? p.px : null;
-      let base = SN0(r, 'price');
-      if (!(base > 0) && p && typeof p.d === 'number' && p.d > -50 && p.d < 100 && p.px > 0) base = p.px / (1 + p.d / 100);
-      const live = !!P && base > 0 && Math.abs(P / base - 1) <= 0.15, f = live ? P / base : 1;
-      const peAtt = med * f, peSt = fam.s * cal[0] / fam.a;
-      const diff = (peAtt / peSt - 1) * 100;
-      const z = live ? pmaCalc(P, peSt, peAtt) : null;
-      return { v: r2(diff), etf: true, P: z ? P : null, pma: z ? z.pma : null, peAtt, peSt, med, n, f, live, fam, cal, key, idx: String(r.underlyingIndex || ''),
-        src: z ? 'prezzo Trade Republic delle ' + oraTxt(fresco ? fresco.tt || fresco.t : p.t) : 'prezzo live non ancora arrivato: P/E dello screener' };
+      if (bad === 'ETF a leva o short' || bad === 'ETF non azionario') return no(bad);
+      const d = bad ? no(bad) : pmaEtfDir(r);
+      if (d === undefined || d.v !== null) return d;
+      return pmaStima(r, d.why);
     }
-    const pe = SN(r, 'fundamental.peRatio'), ref = secPE[r[SECK]], P = PX(r);
+    const pe = SN(r, 'fundamental.peRatio'), P = PX(r);
+    let ref = secPE[r[SECK]], mkt = false;
+    if (!(ref > 0) && peMedS > 0) { ref = peMedS; mkt = true; }
     if (pe === null) return 'fundamental.peRatio' in r || p ? no('P/E non fornito da Trade Republic') : undefined;
     if (!(pe > 0)) return no('P/E ' + virg(r2(pe)) + ': utili negativi, nessun PMA');
     if (!(ref > 0)) return no('P/E mediano del settore «' + String(r[SECK] || '?') + '» non disponibile (servono almeno 5 azioni del settore con P/E positivo)');
     const z = P > 0 ? pmaCalc(P, ref, pe) : null;
-    return { v: r2((pe / ref - 1) * 100), etf: false, P: z ? P : null, pma: z ? z.pma : null, eps: z ? P / pe : null, pe, ref, sec: String(r[SECK] || '') };
+    return { v: r2((pe / ref - 1) * 100), etf: false, stima: mkt, P: z ? P : null, pma: z ? z.pma : null, eps: z ? P / pe : null, pe, ref, sec: String(r[SECK] || '') };
   }
   const pmaVal = (r) => { const z = pmaDati(r); return z === undefined ? undefined : z.v; };
   // CAGR del netto atteso (utente 8/12/2026 notte, al posto di netto − ADR 20G): crescita composta annua che,
@@ -1790,13 +1903,20 @@
       }
     } else if (pc.fmt === 'pma') {
       const z = pmaDati(row);
-      if (z && z.v === null) { txt = 'n.d.'; tip = 'Differenza dal PMA non calcolabile: ' + z.why; }
+      if (z && z.v === null) { txt = /^ETF non azionario/.test(z.why) ? 'non azionario' : /^ETF a leva/.test(z.why) ? 'leva/short' : 'n.d.'; tip = 'Differenza dal PMA non calcolabile: ' + z.why + (/^ETF non azionario/.test(z.why) ? ' (obbligazioni, materie prime e monetari non hanno P/E)' : ''); }
       else if (z) {
-        txt = fmtN(z.v) + '% · PMA ' + (z.pma ? tpEur(z.pma) : 'n.d.');
+        txt = (z.stima ? '≈ ' : '') + fmtN(z.v) + '% · PMA ' + (z.pma ? tpEur(z.pma) : 'n.d.');
         col = z.v <= 0 ? '#138a43' : '#d32f2f';
         const d2 = (n) => virg(r2(n).toFixed(2));
-        tip = 'Differenza dal PMA = (prezzo − PMA) ÷ PMA × 100' +
-          (z.etf
+        tip = 'Differenza dal PMA = (prezzo − PMA) ÷ PMA × 100' + (z.stima ? ' — STIMA (≈)' : '') +
+          (z.etf && z.stima
+            ? '\nQuesto ETF non ha un P/E storico proprio: ' + z.motivo.replace(/:.*$/, '') + '.' +
+              '\nStima: stessa valutazione del mercato di riferimento, ' + z.nome + ' = ' + fmtN(z.v) + '%' +
+              (z.fd.parti ? ' (media pesata di ' + z.fd.parti + ')' : ' (mediana di ' + z.fd.n + ' ETF calibrati su quel mercato)') +
+              '\nMercato scelto da: ' + z.pf.da + '.' +
+              (z.pma ? '\nPMA = prezzo ÷ (1 + differenza) = ' + tpEur(z.P) + ' ÷ ' + virg((1 + z.v / 100).toFixed(4)) + ' = ' + tpEur(z.pma) : '') +
+              '\nLe stime non fanno partire gli avvisi «sotto il PMA». ' + z.src + '.'
+            : z.etf
             ? '\nPMA = prezzo × P/E storico dell\'indice ÷ P/E attuale dell\'indice' +
               (z.pma ? '\n' + tpEur(z.P) + ' × ' + d2(z.peSt) + ' ÷ ' + d2(z.peAtt) + ' = ' + tpEur(z.pma) + '\n(' + tpEur(z.P) + ' − ' + tpEur(z.pma) + ') ÷ ' + tpEur(z.pma) + ' × 100 = ' + fmtN(z.v) + '%'
                 : '\nPrezzo live non ancora arrivato: differenza = P/E attuale ÷ P/E storico − 1 = ' + d2(z.peAtt) + ' ÷ ' + d2(z.peSt) + ' − 1 = ' + fmtN(z.v) + '%') +
@@ -1808,7 +1928,8 @@
             : '\nPMA = EPS × P/E mediano del settore; EPS = prezzo ÷ P/E' +
               (z.pma ? '\nEPS = ' + tpEur(z.P) + ' ÷ ' + d2(z.pe) + ' = ' + tpEur(z.eps) + '\nPMA = ' + tpEur(z.eps) + ' × ' + d2(z.ref) + ' = ' + tpEur(z.pma) + '\n(' + tpEur(z.P) + ' − ' + tpEur(z.pma) + ') ÷ ' + tpEur(z.pma) + ' × 100 = ' + fmtN(z.v) + '%'
                 : '\nPrezzo non disponibile: differenza = P/E ÷ P/E del settore − 1 = ' + d2(z.pe) + ' ÷ ' + d2(z.ref) + ' − 1 = ' + fmtN(z.v) + '%') +
-              '\nP/E mediano del settore «' + z.sec + '»: ' + d2(z.ref) + ' (azioni confrontate, dati Trade Republic)') +
+              (z.stima ? '\nP/E di riferimento ' + d2(z.ref) + ' = mediana di tutte le azioni confrontate: il settore «' + (z.sec || '?') + '» ha meno di 5 azioni con P/E positivo (stima)'
+                : '\nP/E mediano del settore «' + z.sec + '»: ' + d2(z.ref) + ' (azioni confrontate, dati Trade Republic)')) +
           '\nSotto 0% (verde) = prezzo sotto il PMA. Dato di valutazione, non un consiglio di acquisto o vendita.';
       }
     } else if (/^vad/.test(pc.fmt)) {
@@ -3602,7 +3723,7 @@
     for (const r of righe) {
       try {
         const z = pmaDati(r);
-        if (z && z.v !== null && z.v <= BEST.vicino) {
+        if (z && z.v !== null && !z.stima && z.v <= BEST.vicino) {
           const a = raVal(r, 0.25), b = raVal(r, 1);
           if (a >= BEST.r3m && b >= BEST.r1y) l.push({ r, isin: String(r.isin || r.id), d: z.v });
         }
@@ -3633,7 +3754,7 @@
         if (!p || p.f || !(p.px > 0) || !(p.t >= ora) || st[c.isin]) continue;
         if (!(typeof p.d === 'number' && p.d > BEST.oggi && p.d <= 60)) continue;
         const z = pmaDati(c.r);
-        if (!z || z.v === null || z.v > 0 || !z.pma) continue;
+        if (!z || z.v === null || z.stima || z.v > 0 || !z.pma) continue;
         const a = raVal(c.r, 0.25), b = raVal(c.r, 1);
         if (!(a >= BEST.r3m && b >= BEST.r1y)) continue;
         avvisi.push({ isin: c.isin, nome: String(c.r.name || c.r['core.shortName'] || c.isin).slice(0, 40), z, a, b, oggi: p.d });

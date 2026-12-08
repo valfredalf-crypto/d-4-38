@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612081147
+// @version      5.1.202612081222
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -119,9 +119,11 @@
   }
   const nativeFetch = window.fetch;
   let ultimiHdr = null; // intestazioni dell'ultima richiesta dell'app allo screener (servono agli obiettivi delle azioni)
+  let wlHdr = null; // idem per i Preferiti
   window.fetch = function (input, init) {
     try {
       const url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (/\/watchlists\/api\/v2\/watchlists/.test(url)) { const h = (init && init.headers) || (input instanceof Request ? input.headers : null); if (h) wlHdr = h; }
       if (/portfolio/i.test(url) && !/screeners/.test(url)) {
         const pr = nativeFetch.apply(window, arguments);
         pr.then((r) => { if (r && r.ok) r.clone().json().then((j) => pfCaptureObj('rest:' + url.split('?')[0].split('/').slice(-2).join('/'), j)).catch(() => {}); }).catch(() => {});
@@ -4501,6 +4503,7 @@
       }
       if (held) classifica.push({ scheda: 'Portafoglio', orizzonte: SEL_H[selH].label, righe: held.size, prime: miei });
     } catch (e) { add('Portafoglio e classifica salvata', 'warn', String((e && e.message) || e).slice(0, 150)); }
+    if (prefRap) classifica.unshift({ scheda: 'Preferiti', prime: [prefRap] });
     const age = (Date.now() - (convMan.t || 0)) / 864e5;
     add('Dati a mano (titoli di Stato, inflazione)', age > 31 ? 'warn' : 'ok', 'BTP ' + convMan.btp + '%, inflazione ' + convMan.infl + '%, impostati ' + Math.floor(age) + ' giorni fa');
     const err = C.filter((c) => c[1] === 'err').length, warn = C.filter((c) => c[1] === 'warn').length;
@@ -4510,6 +4513,249 @@
     return rep;
   }
   window.__trsortSelfTest = selfTest;
+  /* ---------- PREFERITI AUTOMATICI (utente 8/12/2026) ----------
+     Forte = rialzo atteso a 12 mesi (da cui 1 settimana, 1 mese e 3 mesi) e netto atteso a 3 anni sopra soglia, con il
+     prezzo in salita a 1 e 3 mesi. Cripto: solo la spinta della crescita del prezzo. Si usa l'elenco Preferiti di TR.
+     Non si tocca cio che non si sa valutare (leva, derivati, titoli fuori elenco, dati mancanti o vecchi).
+     Prima di qualsiasi modifica l'elenco di partenza viene salvato. Chi viene tolto a mano non viene rimesso. */
+  const WL_API = 'https://api.traderepublic.com/api-gateway/watchlists/api/v2/watchlists';
+  const PREF = { scrive: true, toglie: false, ogni: 30 * 60e3, ra: 15, n3: 25, raTiene: 12, n3Tiene: 20, cr: 10, crTiene: 6, calo: -3, vecchia: 6 * 3600e3, max: 1000, stime: 300 };
+  async function wlReq(path, method, body) {
+    const hd = new Headers(wlHdr || ultimiHdr || {});
+    if (body) hd.set('content-type', 'application/json'); else hd.delete('content-type');
+    const r = await nativeFetch.call(window, WL_API + path, { method: method || 'GET', credentials: 'include', headers: hd, body: body ? JSON.stringify(body) : undefined });
+    if (!r.ok) { const e = new Error('preferiti ' + (method || 'GET') + ' ' + r.status); e.stato = r.status; throw e; }
+    return method && method !== 'GET' ? null : r.json();
+  }
+  function prefLeggi(k, vuoto) { try { const v = JSON.parse(localStorage.getItem(k)); return v === null ? vuoto : v; } catch (e) { return vuoto; } }
+  async function prefLista() {
+    const j = await wlReq('');
+    const tutte = Array.isArray(j) ? j : (j && (j.data || j.items)) || [];
+    // come l'app TR: un elenco con rank negativo e chiuso; quelli senza rank vanno in fondo
+    const ordine = (x) => (typeof x.rank === 'number' ? x.rank : 1e15);
+    const mie = tutte.filter((x) => x && x.id && x.type === 'MANUAL' && !(x.rank < 0)).sort((a, b) => ordine(a) - ordine(b));
+    // una volta scelto, l'elenco resta quello anche se l'utente ne mette altri davanti
+    const prima = prefLeggi('trsort.pref.lista', null);
+    const l = mie.find((x) => String(x.id) === prima) || mie.find((x) => /^\s*(preferiti|favou?rites?)\s*$/i.test(String(x.name))) || mie[0];
+    if (!l) throw new Error('nessun elenco Preferiti');
+    const it = await wlReq('/' + l.id + '/items?pageSize=1000');
+    if (!it || !Array.isArray(it.items)) throw new Error('elenco Preferiti non leggibile');
+    return { id: String(l.id), nome: String(l.name || ''), elenchi: mie.map((x) => String(x.name || '')),
+      items: it.items.filter((x) => x && x.isin).map((x) => [String(x.isin), String(x['core.shortName'] || x.name || x.isin).slice(0, 40)]),
+      completa: !(Number(it.total) > it.items.length) };
+  }
+  let prefCr = { t: 0, l: [] };
+  async function prefCripto() {
+    if (prefCr.l.length && Date.now() - prefCr.t < 6 * 3600e3) return prefCr.l;
+    const l = new Map();
+    for (let page = 1; page <= 30; page++) {
+      const j = await q({ type: 'neonSearch', data: { q: '', page, pageSize: 50, filter: [{ key: 'type', value: 'crypto' }, { key: 'jurisdiction', value: 'IT' }] } }, 10000);
+      const res = (j && j.results) || [], prima = l.size;
+      for (const x of res) if (x && /^XF000/.test(String(x.isin))) l.set(String(x.isin), String(x.name || x.isin).slice(0, 40));
+      if (l.size === prima) break;
+    }
+    if (l.size) prefCr = { t: Date.now(), l: [...l] };
+    return prefCr.l;
+  }
+  async function prefAzioni() {
+    await loadSelList();
+    const id = raScreener();
+    if (!id) return [];
+    // solo la lista senza filtri dell'utente: quella filtrata della scheda non e tutto il dataset
+    const ent = selUniM.get(id);
+    const l = ent && ent.items && String(ent.key).endsWith('|[]') && Date.now() - ent.t < 3600e3 ? ent.items : (await selUniverse(id, [...new Set(SEL_COLS)].sort(), [], ultimiHdr, selVarId(id))) || [];
+    // mai titoli quasi senza scambi, anche se il filtro di TR non e arrivato
+    return l.filter((r) => { const v = SN(r, 'technical.trAvgDailyValueTraded5d'); return v === null || v >= 1e4; });
+  }
+  async function prefPerf(isins) {
+    const now = Date.now();
+    const want = isins.filter((i) => { const e = perf[i]; return !e || e.f || now - e.t > PREF.vecchia; });
+    let k = 0, done = 0;
+    const lavora = async () => {
+      while (k < want.length && ws && ws.readyState === 1) {
+        try { await fetchPerf(want[k++]); } catch (e) { /* salta */ }
+        if (++done % 100 === 0) savePerf();
+      }
+    };
+    await Promise.all(Array.from({ length: 8 }, lavora));
+    if (want.length) savePerf();
+  }
+  // un andamento di piu di 6 ore non decide nulla
+  const prefFresco = (p, t0) => !!p && !p.f && t0 - p.t <= PREF.vecchia;
+  // giudizi degli analisti (numero e dispersione): senza, un'azione risulterebbe piu forte di com'e
+  async function prefStime(righe) {
+    const manca = ([i, r]) => !fwdC[i] && !(raVuoti[i] > Date.now()) && m2Up(r) !== null;
+    const want = righe.filter(manca);
+    let k = 0;
+    const fine = Math.min(want.length, PREF.stime);
+    const lavora = async () => {
+      while (k < fine && ws && ws.readyState === 1) {
+        const [i, r] = want[k++];
+        try { await raFetch('az', i, r); } catch (e) { /* al giro dopo */ }
+        await sleep(120);
+      }
+    };
+    await Promise.all([lavora(), lavora(), lavora()]);
+    if (fine) raSalva();
+    return new Set(want.filter(manca).map((z) => z[0]));
+  }
+  function prefValuta(r, isin, cripto, t0) {
+    const p = perf[isin];
+    if (!prefFresco(p, t0 || Date.now()) || typeof p.m !== 'number' || typeof p.m3 !== 'number') return { s: 'ignoto' };
+    const cr = raCrescita(isin);
+    let ra, n = null, forte, tiene;
+    if (cripto) {
+      if (!cr) return { s: 'ignoto' };
+      ra = r2(cr.G1);
+      forte = ra >= PREF.cr; tiene = ra >= PREF.crTiene;
+    } else {
+      if (!cr && !(isEtfR(r) && m2In(r).bond)) return { s: 'ignoto' }; // salto anomalo o storico insufficiente
+      ra = raVal(r, 1); n = m2Val(r, 3);
+      if (typeof ra !== 'number' || typeof n !== 'number') return { s: 'ignoto' };
+      forte = ra >= PREF.ra && n >= PREF.n3; tiene = ra >= PREF.raTiene && n >= PREF.n3Tiene;
+    }
+    // margine per non far entrare e uscire lo stesso strumento per pochi decimali
+    return { s: forte && p.m > 0 && p.m3 > 0 ? 'forte' : tiene && p.m3 > PREF.calo ? 'tiene' : 'debole', ra, n };
+  }
+  async function prefPiano() {
+    const t0 = Date.now();
+    const etf = etfCUso() && etfC.v === ETFC_V && etfC.rows.length >= 1000 ? etfC.rows : [];
+    if (etf.length && etf.length >= etfSecN) m2EtfSec(etf);
+    const az = await prefAzioni(), cr = await prefCripto();
+    const classi = [
+      ['ETF', etf.filter((r) => !LEV_RE.test(String(r.name || ''))).map((r) => [String(r.isin || r.id), r]), false, 1000],
+      ['Azioni', az.map((r) => [String(r.isin || r.id), r]), false, 300],
+      ['Cripto', cr.map(([i, nome]) => [i, { isin: i, name: nome }]), true, 10]
+    ];
+    await prefPerf(classi.flatMap((c) => c[1].map((z) => z[0])));
+    if (!ws || ws.readyState !== 1) throw new Error('collegamento prezzi caduto: nessuna modifica');
+    const lista = await prefLista(), presenti = new Set(lista.items.map((x) => x[0]));
+    // prima le azioni gia in elenco, poi quelle vicine alle soglie, dalla piu alta
+    const raDi = (r) => { const v = raVal(r, 1); return typeof v === 'number' ? v : -1e9; };
+    const vicine = classi[1][1].filter(([i, r]) => presenti.has(i) || (raDi(r) >= PREF.raTiene - 8 && prefFresco(perf[i], t0) && perf[i].m3 > 0))
+      .sort((a, b) => (presenti.has(b[0]) - presenti.has(a[0])) || (raDi(b[1]) - raDi(a[1])));
+    const senzaStime = await prefStime(vicine);
+    const voti = new Map(), conti = [];
+    for (const [nome, l, cripto, minimo] of classi) {
+      const lette = l.filter(([i]) => prefFresco(perf[i], t0)).length;
+      // ETF: servono anche gli obiettivi dei titoli contenuti
+      const completa = l.length >= minimo && lette >= 0.85 * l.length && (nome !== 'ETF' || (raUmE !== null && Object.keys(etfLtC).length >= 50));
+      let forti = 0;
+      const soglie = {};
+      for (const [i, r] of l) {
+        const v = senzaStime.has(i) ? { s: 'ignoto' } : prefValuta(r, i, cripto, t0);
+        voti.set(i, { v, nome: String(r.name || r['core.shortName'] || i).slice(0, 40), classe: nome, completa });
+        if (v.s === 'forte') forti++;
+        const p = perf[i];
+        if (v.s === 'ignoto' || !(p.m > 0 && p.m3 > 0)) continue;
+        for (const x of cripto ? [6, 10, 14, 18] : [12, 15, 20, 25]) for (const y of cripto ? [0] : [20, 25, 30, 40]) {
+          if (v.ra >= x && (cripto || v.n >= y)) soglie[x + '/' + y] = (soglie[x + '/' + y] || 0) + 1;
+        }
+      }
+      conti.push([nome, l.length, lette, completa, forti, soglie]);
+    }
+    const salvata = prefLeggi('trsort.pref.lista', null), cambiata = !!salvata && salvata !== lista.id;
+    const recenti = new Set(prefLeggi('trsort.pref.tolti', []).filter((x) => t0 - x[0] < 86400e3).map((x) => x[1]));
+    // quello che si e visto in elenco e non c'e piu l'ha tolto l'utente: non si rimette
+    const chiaveVisti = 'trsort.pref.visti.' + lista.id, visti = new Set(prefLeggi(chiaveVisti, []));
+    const esclusi = new Set(prefLeggi('trsort.pref.esclusi', []));
+    const vuota = !lista.items.length && visti.size > 0;
+    let memoria = true;
+    if (lista.completa && !cambiata && !vuota) {
+      for (const i of visti) if (!presenti.has(i) && !recenti.has(i)) { esclusi.add(i); visti.delete(i); }
+      for (const i of presenti) { visti.add(i); esclusi.delete(i); }
+      // prima gli esclusi: se non si salvano, la memoria resta com'era
+      memoria = prefScrivi('trsort.pref.esclusi', [...esclusi]) && prefScrivi(chiaveVisti, [...visti]);
+    }
+    const rifiutati = prefLeggi('trsort.pref.rifiutati', {});
+    const fortiPrima = new Set(prefLeggi('trsort.pref.forti', []));
+    const attuali = lista.items.map(([i, nome]) => { const z = voti.get(i); return [i, z && nome === i ? z.nome : nome, z ? z.classe : '-', z && z.completa ? z.v.s : 'ignoto', z ? z.v.ra : null, z ? z.v.n : null]; });
+    const togli = attuali.filter((a) => a[3] === 'debole' || (a[3] === 'tiene' && !fortiPrima.has(a[0])));
+    const candidati = [...voti].filter(([i, z]) => z.completa && z.v.s === 'forte' && !presenti.has(i) && !esclusi.has(i) && !recenti.has(i) && !(t0 - rifiutati[i] < 86400e3))
+      .sort((a, b) => b[1].v.ra - a[1].v.ra).map(([i, z]) => [i, z.nome, z.classe, z.v.ra, z.v.n]);
+    // l'elenco ha un limite: entrano i migliori che ci stanno
+    const aggiungi = candidati.slice(0, Math.max(0, PREF.max - lista.items.length));
+    const dopo = lista.items.length + aggiungi.length - (PREF.toglie ? togli.length : 0);
+    const motivo = !lista.completa ? 'elenco letto solo in parte' : cambiata ? 'l\'elenco Preferiti non e piu quello di prima'
+      : vuota ? 'elenco risultato vuoto' : !memoria ? 'spazio pieno' : !conti.some((c) => c[3]) ? 'dati incompleti' : null;
+    return { ok: !motivo, motivo, lista, attuali, togli, aggiungi, senzaPosto: candidati.length - aggiungi.length, conti, dopo, voti, esclusi, senzaStime: senzaStime.size };
+  }
+  function prefScrivi(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+  async function prefApplica(pl) {
+    const chiave = 'trsort.pref.backup.' + pl.lista.id;
+    if (!localStorage.getItem(chiave)) localStorage.setItem(chiave, JSON.stringify({ t: Date.now(), id: pl.lista.id, nome: pl.lista.nome, items: pl.lista.items }));
+    const copia = prefLeggi(chiave, null);
+    if (!copia || copia.id !== pl.lista.id) throw new Error('copia dei Preferiti non salvata: nessuna modifica');
+    prefScrivi('trsort.pref.lista', pl.lista.id);
+    // la memoria dei forti si salva prima di aggiungere: senza, uno appena entrato uscirebbe al giro dopo
+    const forti = new Set(prefLeggi('trsort.pref.forti', []));
+    for (const [i, z] of pl.voti) if (z.completa && z.v.s === 'forte') forti.add(i); else if (z.completa && z.v.s === 'debole') forti.delete(i);
+    const memoria = prefScrivi('trsort.pref.forti', [...forti]);
+    const chiaveVisti = 'trsort.pref.visti.' + pl.lista.id, visti = new Set(prefLeggi(chiaveVisti, []));
+    const rifiutati = prefLeggi('trsort.pref.rifiutati', {});
+    for (const i of Object.keys(rifiutati)) if (!(Date.now() - rifiutati[i] < 86400e3)) delete rifiutati[i];
+    const fatti = { aggiunti: [], tolti: [], rifiutati: 0, errore: memoria ? null : 'spazio pieno: nessuna aggiunta' };
+    let guasti = 0;
+    const passo = async (voce, path, method, body, dove) => {
+      if (guasti >= 3) return;
+      try {
+        await wlReq(path, method, body); dove.push(voce); guasti = 0;
+        // si ricorda subito: se la finestra si chiude a meta, la memoria e gia giusta
+        if (method === 'POST') visti.add(voce[0]); else visti.delete(voce[0]);
+        if (!prefScrivi(chiaveVisti, [...visti])) { guasti = 3; fatti.errore = 'spazio pieno'; }
+      } catch (e) {
+        fatti.errore = String((e && e.message) || e).slice(0, 100);
+        // rifiuto del singolo strumento: si salta e si riprova domani
+        if (method === 'POST' && [400, 404, 409, 422].includes(e.stato) && fatti.rifiutati < 20) { fatti.rifiutati++; rifiutati[voce[0]] = Date.now(); }
+        // 401 e 405 = accesso o controllo di TR da rinnovare: ci si ferma, si riprova al giro dopo
+        else guasti = e.stato === 401 || e.stato === 405 ? 3 : guasti + 1;
+      }
+      await sleep(300);
+    };
+    // prima le aggiunte: se si interrompe, l'elenco non resta ridotto
+    if (memoria) for (const a of pl.aggiungi) await passo(a, '/' + pl.lista.id + '/items', 'POST', { instrument_id: a[0], item_rank: -1 }, fatti.aggiunti);
+    if (PREF.toglie) for (const a of pl.togli) await passo(a, '/' + pl.lista.id + '/items/' + a[0], 'DELETE', null, fatti.tolti);
+    prefScrivi('trsort.pref.rifiutati', rifiutati);
+    if (fatti.tolti.length) prefScrivi('trsort.pref.tolti', prefLeggi('trsort.pref.tolti', []).concat(fatti.tolti.map((a) => [Date.now(), a[0], a[1]])).slice(-600));
+    if (fatti.aggiunti.length || fatti.tolti.length) {
+      try { const qc = qClient(); if (qc) qc.invalidateQueries({ predicate: (x) => /watchlist/i.test(JSON.stringify(x.queryKey || '')) }); } catch (e) { /* si aggiorna alla prossima apertura */ }
+      const nomi = (l) => l.slice(0, 8).map((a) => a[1]).join(', ') + (l.length > 8 ? ' e altri ' + (l.length - 8) : '');
+      pfPush('⭐ Preferiti aggiornati: ' + fatti.aggiunti.length + ' aggiunti, ' + fatti.tolti.length + ' tolti',
+        (fatti.aggiunti.length ? 'Aggiunti: ' + nomi(fatti.aggiunti) + '\n' : '') + (fatti.tolti.length ? 'Tolti: ' + nomi(fatti.tolti) + '\n' : '') + 'Stime del modello, non consigli.', 'tr-preferiti');
+    }
+    return fatti;
+  }
+  let prefBusy = false, prefUlt = Date.now() - PREF.ogni + 90e3, prefRap = null;
+  async function prefUnGiro() {
+    // un solo giro alla volta anche con piu finestre aperte
+    const ult = +localStorage.getItem('trsort.pref.ult') || 0;
+    if (Date.now() - ult < PREF.ogni - 60e3) return false;
+    try { localStorage.setItem('trsort.pref.ult', String(Date.now())); } catch (e) { /* spazio pieno */ }
+    try {
+      const pl = await prefPiano();
+      const fatti = PREF.scrive && pl.ok ? await prefApplica(pl) : null;
+      prefRap = { t: Date.now(), scrive: PREF.scrive, toglie: PREF.toglie, ok: pl.ok, motivo: pl.motivo, lista: pl.lista.nome, elenchi: pl.lista.elenchi, completaLista: pl.lista.completa, conti: pl.conti, dopo: pl.dopo,
+        senzaStime: pl.senzaStime, senzaPosto: pl.senzaPosto, esclusi: pl.esclusi.size, attuali: pl.attuali, togli: pl.togli.map((a) => a[0]), nAggiungi: pl.aggiungi.length, aggiungi: pl.aggiungi.slice(0, 300),
+        fatti: fatti && { aggiunti: fatti.aggiunti.length, tolti: fatti.tolti.length, rifiutati: fatti.rifiutati, errore: fatti.errore } };
+    } catch (e) {
+      prefRap = { t: Date.now(), errore: String((e && e.message) || e).slice(0, 150) };
+    }
+    return true;
+  }
+  async function prefGiro() {
+    const h = new Date().getHours();
+    // solo dal PC: il telefono non ha tutti i dati e le due liste di decisioni si disferebbero a vicenda
+    if (/iPhone|iPad|Android/i.test(navigator.userAgent)) return;
+    if (prefBusy || !isLeader || h < 8 || h >= 23 || Date.now() - prefUlt < PREF.ogni || !ws || ws.readyState !== 1 || !etfCUso()) return;
+    prefBusy = true; prefUlt = Date.now();
+    let fatto = false;
+    try {
+      fatto = navigator.locks ? await navigator.locks.request('trsort-pref', { ifAvailable: true }, (blocco) => (blocco ? prefUnGiro() : false)) : await prefUnGiro();
+    } finally { prefBusy = false; }
+    if (fatto) selfTest().catch(() => { /* la verifica periodica lo riporta dopo */ });
+  }
+  setInterval(() => { prefGiro().catch(() => { prefBusy = false; }); }, 30e3);
+  window.__trsortPref = () => prefRap;
   let stLast = Date.now() - ST_EVERY + 3 * 60e3; // prima verifica 3 minuti dopo l'apertura
   setInterval(() => {
     if (isLeader) m2Calibrate(); // una volta al giorno (verifica delle previsioni arrivate a scadenza)

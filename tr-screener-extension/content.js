@@ -706,7 +706,8 @@
       '\nETF: dimensione > 50 Mln; range 52S e SMA 200 ' + m('trend') + ', tipo e TER ' + m('strut') + ', netto atteso F7 ' + m('prezzo') + '; classe A >= ' + VAD_C.e.a[hi] + ', B >= ' + VAD_C.e.b[hi] +
       '\nIn lista classi A e B (C escluse). Classifica: netto atteso dell\'orizzonte dal piu alto, ricalcolato sui dati live.' +
       '\nOrdinando per Punteggio comanda il punteggio: rendimento annuo atteso 45%, convenienza prezzo 30%, rialzo atteso 15%, criteri 10%.' +
-      '\n\nSelezione 2 · ' + SEL_H[hi].label + ': tutti gli ETF senza leva/short (i criteri P/E, TER, SMA 200 e range 52S contano nel punteggio, non escludono); azioni con netto atteso calcolabile (P/E > 0, dati non fuori scala) e scambi medi su TR >= 10.000 EUR/giorno. Classifica: netto atteso dell\'orizzonte dal piu alto, mosso soprattutto dal rialzo atteso (analisti e crescita). Stima, non garanzia.';
+      '\n\nSelezione 2 · ' + SEL_H[hi].label + ': tutti gli ETF senza leva/short (i criteri P/E, TER, SMA 200 e range 52S contano nel punteggio, non escludono); azioni con netto atteso calcolabile (P/E > 0, dati non fuori scala) e scambi medi su TR >= 10.000 EUR/giorno. Classifica: netto atteso dell\'orizzonte dal piu alto, mosso soprattutto dal rialzo atteso (analisti e crescita).' +
+      ' Azioni forti solo sotto l\'obiettivo e con range 52S < 40%. Dal 2° anno pesa la volatilita. Stima, non garanzia.';
   }
   function selBar() {
     const sels = astCache.filter((a) => isSelEtf(a) || isSelStockAst(a));
@@ -942,14 +943,15 @@
       // upside: prezzo obiettivo e prezzo dello screener (stessa fonte e valuta), altrimenti prezzo TR
       const px = PX(r) || X.P, tg = SN(r, 'fundamental.targetPrice');
       let v = SP(tg, px);
-      if (v !== null && Math.abs(v) > 80) v = null; // dato anomalo o in altra valuta
-      add('Margine verso il prezzo obiettivo (upside)', 'su', '(obiettivo ' + fx(tg) + ' - prezzo ' + fx(px) + ') / prezzo x 100', v, pts3(v, (x) => x > 15, (x) => x >= 0), null, false);
+      // oltre +200% o sotto -90% il dato e rotto o in altra valuta; fra quelle soglie e ±80 vale ±80 (stessi punti)
+      if (v !== null) v = v > 200 || v < -90 ? null : clamp(v, -80, 80);
+      add('Margine verso il prezzo obiettivo (upside)', 'su', '(obiettivo ' + fx(tg) + ' - prezzo ' + fx(px) + ') / prezzo x 100', v, pts3(v, (x) => x > 15, (x) => x >= 0), null, true);
     }
     // --- prezzo nel range 52 settimane e tendenza ---
     const P = X.P, H = X.H, Lo = X.L, rng = P && H && Lo && H > Lo;
     const dMin = rng ? (P - Lo) / P * 100 : null, dMax = rng ? (H - P) / P * 100 : null;
     const pos = rng ? clamp((P - Lo) / (H - Lo) * 100, 0, 100) : null;
-    add('Distanza dal minimo 52 settimane', 'giu', '(prezzo ' + fx(P) + ' - minimo ' + fx(Lo) + ') / prezzo x 100', dMin, rule(dMin, dMin <= 10), etf ? 'trend' : null);
+    add('Distanza dal minimo 52 settimane', 'giu', '(prezzo ' + fx(P) + ' - minimo ' + fx(Lo) + ') / prezzo x 100', dMin, etf ? rule(dMin, dMin <= 10) : null, etf ? 'trend' : null);
     add('Distanza dal massimo 52 settimane', 'su', '(massimo ' + fx(H) + ' - prezzo ' + fx(P) + ') / prezzo x 100', dMax, rule(dMax, dMax > 0), etf ? 'trend' : null);
     add('Posizione nel range 52 settimane', etf ? 'su' : 'giu', '(prezzo - minimo) / (massimo - minimo) x 100', pos,
       etf ? pts3(pos, (x) => x > 50, (x) => x >= 25) : pts3(pos, (x) => x < 40, (x) => x <= 70), etf ? 'trend' : null, true);
@@ -974,7 +976,7 @@
     }
     if (soloPrezzo) return L;
     { const e = raStima(r), tot = e && e.Tot !== null ? e.Tot : null, [lo, hi] = RA.pt[etf ? 'e' : 's'];
-      add('Rialzo atteso 12 mesi', 'su', 'prezzo + dividendo ' + fx(tot) + '%', tot, tot === null ? null : r2(2 * clamp((tot - lo) / (hi - lo), 0, 1)), 'att', true); }
+      add('Rialzo atteso 12 mesi', 'su', 'prezzo + dividendo ' + fx(tot) + '%', tot, tot === null ? null : r2(2 * clamp((tot - lo) / (hi - lo), 0, 1)), 'att', etf); }
     // --- premio netto (regola "evitare") e scenario sfavorevole: rendimento netto atteso a 1 anno del modello ---
     const m = m2Net(r, 1), net = m && m.net !== null && m.net !== undefined ? m.net : null;
     const v9 = net === null ? null : net - btp * 0.875;
@@ -997,7 +999,8 @@
     if (!L) return null;
     const etf = isEtfRow(r), full = etf ? 6 : 8;
     const s4 = L.filter((x) => x.s4 && x.pt !== null);
-    const pts = s4.reduce((a, x) => a + x.pt, 0), maxA = s4.length * 2;
+    const manca = etf ? 0 : L.filter((x) => x.s4 && x.pt === null && (x.n === 'Margine verso il prezzo obiettivo (upside)' || x.n === 'Posizione nel range 52 settimane')).length;
+    const pts = s4.reduce((a, x) => a + x.pt, 0), maxA = (s4.length + manca) * 2;
     const sc = s4.length >= (etf ? 2 : 3) ? Math.round(pts / maxA * full * 10) / 10 : null;
     const j = sc === null ? null : CONV_J[etf ? 'e' : 's'].find((x) => sc >= x[0]);
     const hh = orizz === undefined ? selH : orizz, hc = hh <= 1 ? 0 : hh === 2 ? 1 : 2, W = CONV_W[etf ? 'e' : 's'];
@@ -1019,7 +1022,8 @@
     // quota del peso coperta da dati (obbligazionari: la valutazione col P/E non si applica) e premio netto: servono al punteggio
     const bondE = etf && isBondEtf(r);
     const tot = Object.keys(W).reduce((a, g) => a + (bondE && g === 'val' ? 0 : W[g][hc]), 0);
-    return { L, sc, full, pts, maxA, giud: j ? j[1] : null, col: j ? j[2] : '', wpct, G, hc, evita, etf, key, pct: key,
+    const porta = etf ? null : azPorta(r);
+    return { L, sc, full, pts, maxA, giud: j ? j[1] : null, col: j ? j[2] : '', wpct, G, hc, evita, etf, key, pct: key, porta,
       cov: tot > 0 ? Math.min(1, M / tot) : 1, prem: pn && pn.v !== null ? pn.v : null };
   }
   // valore della colonna (ordinamento): punteggio, a parita margine pesato; "evitare" sotto tutti
@@ -1038,6 +1042,7 @@
   function convTitle(cs) {
     const L = cs.L, o = [];
     o.push('Convenienza prezzo: ' + convTxt(cs));
+    if (cs.porta && !cs.porta.ok) o.push('NON ad alto rendimento: ' + cs.porta.no.join(', '));
     if (cs.evita) o.push('EVITARE: premio netto negativo, rende meno di un titolo di Stato dopo le tasse (sezione 5).');
     o.push('(↑ meglio alto, ↓ meglio basso, → punti da 0 a 2)');
     o.push('SCALA DEL PREZZO (sezione 4): ' + (cs.sc === null ? 'n.d. (dati insufficienti)' : convNum(cs.pts) + ' su ' + cs.maxA + (cs.maxA !== cs.full ? ', cioè ' + convNum(cs.sc) + ' su ' + cs.full : '')));
@@ -1189,7 +1194,8 @@
     phi: [1, 0, 0, 0, 0],                    // analisti solo il 1° anno: l'obiettivo e a 12 mesi, dopo non ci sono prove
     pen: { s: { s0: 20, ks: 0.06, d0: 0, kd: 0, cap: 2.5 }, e: { s0: 15, ks: 0.03, d0: 35, kd: 0.015, cap: 1 } },
     pt: { s: [0, 16], e: [2, 11] },       // Tot che vale 0 e 2 punti di convenienza
-    sc: [-5, 25]                          // Tot che vale 0 e 1 nel 15% del punteggio
+    sc: [-5, 25],                         // Tot che vale 0 e 1 nel 15% del punteggio
+    sm: 0.15                              // volatilita di un indice mondiale: sopra, dal 2° anno, riduce il rendimento composto
   };
   const leggi = (k) => { try { return JSON.parse(localStorage.getItem(k) || '{}') || {}; } catch (e) { return {}; } };
   let fwdC = leggi('trsort.fwd');  // isin -> { t, n, D, tp }  analisti (stockDetails)
@@ -1275,6 +1281,20 @@
     if (m3 < 0 && G2 > 0) G2 *= clamp(1 + m3 / 20, 0, 1);
     return { G1, G2 };
   }
+  // AZIONI AD ALTO RENDIMENTO (utente 8/12/2026): devono rispettare ENTRAMBI - prezzo non sopra l'obiettivo degli analisti
+  // e vicino al minimo di 52 settimane (soglie della sua tabella: margine >= 0, posizione nel range 52S sotto il 40%). Chi non li
+  // rispetta, o non ha il dato, ha il rendimento annuo atteso schiacciato sotto l'11% (mai «forte rialzo»), senza pareggi.
+  const AZ_PORTA = { up: 0, pos: 40, tetto: 8, coda: 3, L: 20 };
+  const azLim = (v) => (v <= AZ_PORTA.tetto ? v : AZ_PORTA.tetto + AZ_PORTA.coda * Math.tanh((v - AZ_PORTA.tetto) / AZ_PORTA.L));
+  function azPorta(r) {
+    return m2Cached(r, 'porta', () => {
+      const L = convParams(r, true) || [], v = (n) => { const x = L.find((z) => z.n === n); return x ? x.v : null; };
+      const up = v('Margine verso il prezzo obiettivo (upside)'), pos = v('Posizione nel range 52 settimane'), no = [];
+      if (up === null) no.push('prezzo obiettivo non disponibile'); else if (up < AZ_PORTA.up) no.push('sopra il prezzo obiettivo');
+      if (pos === null) no.push('range di 52 settimane non disponibile'); else if (!(pos < AZ_PORTA.pos)) no.push('lontano dal minimo di 52 settimane');
+      return { ok: !no.length, no, up, pos };
+    });
+  }
   function raStima(r) { return m2Cached(r, 'ra', () => raRaw(r)); }
   // { P: rialzo di prezzo atteso a 12 mesi %, Tot: P + dividendo/cedola pagati, A, dpaid, T(k): totale dell'anno k senza
   //   analisti, voci, why }  -  P null = non calcolabile (mai zero)
@@ -1348,13 +1368,19 @@
     // dopo una forte salita gli obiettivi degli analisti restano indietro: il loro segnale negativo pesa meno
     if (G1 > 0 && an.A < 0) an.A *= clamp(1 - G1 / 12, 0, 1);
     const dpaid = x.etf ? (dist ? dy : 0) : dy;
-    const P = T(1) - dpaid + an.A + G1;
+    let P = T(1) - dpaid + an.A + G1;
     const voci = [['Dividendo' + (x.dy !== null ? '' : x.etf ? ' (stimato)' : ' (nessuno)'), dy], ['Crescita utili' + (!x.etf && epsMean(r) !== null ? ' (EPS medio ' + fmtN(epsMean(r)) + '%)' : '') + (!roeBad ? '' : x.etf ? ' - P/B incoerente, usato 4%' : epsMean(r) === null ? ' - ROE fuori scala, usato 4%' : ' - ROE fuori scala: solo EPS'), g(1)], ['P/E ' + r2(pe) + ' verso equo ' + r2(fair), v]];
     if (x.etf) voci.push(['TER' + (x.ter === null ? ' (stimato)' : ''), -ter]);
     voci.push(...qv, ['Prudenza (lambda ' + String(lam).replace('.', ',') + ' verso 6%)', T(1) - raw(1)]);
     if (an.up !== null) voci.push([(x.etf ? 'Titoli contenuti: ' : 'Analisti' + (an.n ? ' (' + an.n + ')' : '') + ': ') + 'obiettivo ' + fmtN(an.up) + '% (' + (x.etf ? 'ETF tipico ' : 'mediana ') + fmtN(an.um) + '%), peso ' + virg(r2(an.w)), an.A]);
     if (cr) voci.unshift(['Crescita del prezzo', G1]);
-    return { P, Tot: P + dpaid, A: an.A, an, G1, G2, dpaid, T, src: src + (cr ? ' + crescita del prezzo' : ''), govt: false, voci, g0, v };
+    const porta = x.etf ? null : azPorta(r);
+    if (porta && !porta.ok) {
+      const tot = P + dpaid, lim = azLim(tot);
+      voci.push(['Limite: ' + porta.no.join(', '), lim - tot]);
+      P = lim - dpaid;
+    }
+    return { porta, P, Tot: P + dpaid, A: an.A, an, G1, G2, dpaid, T, src: src + (cr ? ' + crescita del prezzo' : ''), govt: false, voci, g0, v };
   }
   // rialzo di PREZZO atteso a h anni (lordo): colonne ra1w, ra1m, ra3m, ra1y
   function raVal(r, h) {
@@ -1384,7 +1410,15 @@
     const c = RA.pen[x.etf ? 'e' : 's'];
     return Math.min(c.cap, c.ks * Math.max(0, sig * 100 - c.s0) + (mdd ? c.kd * Math.max(0, mdd.v - c.d0) : 0));
   }
-  function m2NetRaw(r, h) {
+  // volatilita del solo anno k+1 (k >= 1): stessa regola di sigScen (torna verso il lungo periodo), anno per anno
+  function sigAnno(r, sig, k) {
+    const sl = sigLunga(r);
+    if (sl === null) return sig;
+    let s = Math.sqrt(Math.max(0, sl * sl + (sig * sig - sl * sl) * (Math.exp(-k) - Math.exp(-(k + 1)))));
+    if (!storiaPiena(r)) s = Math.max(sig, s);
+    return isEtfR(r) ? s : Math.max(0.15, s);
+  }
+  function m2NetRaw(r, h, solo) { // solo = con la sola volatilita dell'ultimo anno (riga di confronto nel riquadro)
     if (!r) return undefined;
     const e = raStima(r);
     if (e.leva) return null;
@@ -1402,19 +1436,29 @@
     const cpPt = cp === null ? 0 : (cp > 0.5 ? sfuma : 1) * (cp - 0.5) * 6;
     const tDiv = e.govt ? 0.125 : x.etf ? 0.26 : (/^IT/.test(String(r.isin || '')) ? 0.26 : 0.371);
     const tGain = e.govt ? 0.125 : 0.26;
-    let V = 1, B = 1, left = h, k = 0, b = null;
+    // SCENARI REALISTICI (utente 8/12): a lungo orizzonte la volatilita prevale sulla crescita. Il netto e il caso mediano:
+    // chi oscilla piu di un indice mondiale rende, composto negli anni, meta della differenza fra i quadrati in meno.
+    // Dal 2° anno (volatilita che torna verso quella di lungo periodo); il 1° anno resta com'era
+    const vAnno = (k9) => (solo ? sig : sigAnno(r, sig, k9)), attrito = (k9) => Math.max(0, vAnno(k9) * vAnno(k9) - RA.sm * RA.sm) / 2 * 100;
+    let V = 1, B = 1, left = h, k = 0, b = null, l1 = null;
     while (left > 1e-9) {
       const dt = Math.min(1, left);
-      const prezzo = e.T(k + 1) - e.dpaid + e.A * RA.phi[Math.min(k, 4)] + (k === 0 ? e.G1 || 0 : (e.G2 || 0) * Math.pow(0.8, k - 1)) + cpPt * [1, 0.4, 0.15, 0, 0][Math.min(k, 4)] - pen - 0.2;
-      if (b === null) b = prezzo - (e.G1 || 0) + e.dpaid; // taratura di prudenza: senza la spinta della crescita
+      const lordo = e.T(k + 1) + e.A * RA.phi[Math.min(k, 4)] + (k === 0 ? e.G1 || 0 : (e.G2 || 0) * Math.pow(0.8, k - 1)) + cpPt * [1, 0.4, 0.15, 0, 0][Math.min(k, 4)];
+      // azioni che non rispettano i due requisiti: lo stesso limite del rialzo atteso, in ogni anno
+      const prezzo = Math.max(-90, (e.porta && !e.porta.ok ? azLim(lordo) : lordo) - e.dpaid - (k === 0 ? pen : Math.max(pen, attrito(k))) - 0.2);
+      if (k === 0) l1 = lordo;
+      if (b === null) b = lordo - pen - 0.2 - (e.G1 || 0); // taratura di prudenza: senza la spinta della crescita
       const d = V * e.dpaid / 100 * dt * (1 - tDiv);
       V = V * Math.pow(1 + prezzo / 100, dt) + d; B += d;
       left -= dt; k++;
     }
-    const P = [...e.voci];
+    // il limite delle azioni vale su tutto, convenienza compresa: la sua voce va in fondo, con il taglio vero del 1° anno
+    const P = e.voci.filter((z) => !String(z[0]).startsWith('Limite:'));
     if (h > 1 && e.G2) P.splice(1, 0, ['Idem dal 2° anno', e.G2]);
     if (cp !== null) P.push(['Convenienza prezzo live ' + Math.round(cp * 100) + '% *' + (sfuma < 1 && cp > 0.5 ? ' (in calo)' : ''), cpPt]);
+    if (e.porta && !e.porta.ok) P.push(['Limite (ogni anno): ' + e.porta.no.join(', '), azLim(l1) - l1]);
     P.push(['Volatilita ' + Math.round(sig * 100) + '%' + (mdd ? ', ribasso ' + Math.round(mdd.v) + '%' : '') + ' (correzione, max ' + virg(RA.pen[x.etf ? 'e' : 's'].cap) + ')', -pen], ['Bollo', -0.2]);
+    if (h > 1 && attrito(1) > pen) P.push(['Dal 2° anno: volatilita ' + Math.round(vAnno(1) * 100) + '%', -attrito(1)]);
     const pe9 = perf[String(r.isin || r.id || '')], spOk = !!pe9 && pe9.sp > 0, costo = (spOk ? Math.min(pe9.sp * 100, 5) : 0.2) + 0.02;
     P.push(['Spread ' + (spOk ? '' : '(stimato) ') + 'e commissioni 1 + 1 € (una tantum)', -costo]);
     V *= 1 - costo / 100;
@@ -1431,7 +1475,7 @@
     ['P/E', -1, (r) => { const v = SN(r, 'fundamental.peRatio'); return v === null ? null : v > 0 ? v : 1e6; }],
     ['PEG (crescita EPS media)', -1, (r) => { const pe = SN(r, 'fundamental.peRatio'), g = epsMean(r); return pe === null || g === null ? null : pe > 0 && g > 0 ? pe / g : 1e6; }],
     ['Rialzo atteso 12 mesi %', 1, (r) => { const e = raStima(r); return e && e.Tot !== null ? e.Tot : null; }],
-    ['Posizione range 52S % (alta = forza)', 1, (r) => S100(r, 'technical.highLowFraction52w')],
+    ['Posizione range 52S % (bassa = meglio)', -1, (r) => S100(r, 'technical.highLowFraction52w')],
     ['Crescita EPS media (attuale + 3 anni) %', 1, (r) => epsMean(r)],
     ['Rendimento dividendo %', 1, (r) => (r['fundamental.dividendYield'] === undefined ? null : S100(r, 'fundamental.dividendYield') || 0)],
     ['Free cash flow / capitalizzazione %', 1, (r) => { const f = SN(r, 'fundamental.annualFreeCashFlowLatest'), m = SN(r, 'fundamental.marketCap'); return f === null ? null : m > 0 ? f / m * 100 : (f > 0 ? 0.01 : -0.01); }],
@@ -1526,10 +1570,10 @@
   function scenari(r, h) {
     const n = m2Net(r, h);
     if (!n || n.net === null) return null;
-    const con = (s) => { const v = n.V * Math.exp(-Z10 * s * Math.sqrt(h)); return r2((v - (v > n.B ? (v - n.B) * n.tGain : 0) - 1) * 100); };
+    const con = (s, m = n) => { const v = m.V * Math.exp(-Z10 * s * Math.sqrt(h)); return r2((v - (v > m.B ? (v - m.B) * m.tGain : 0) - 1) * 100); };
     const s = sigScen(r, n.sig, h);
     const x = m2In(r);
-    return { mod: n.net, sfav: con(s), sig: s, sig1: n.sig, sigL: sigLunga(r), sfav1: con(n.sig), vera: x.sig, fonte: x.sigSrc, breve: !storiaPiena(r) };
+    return { mod: n.net, sfav: con(s), sig: s, sig1: n.sig, sigL: sigLunga(r), sfav1: con(n.sig, h > 1 ? m2Cached(r, 'u' + h, () => m2NetRaw(r, h, true)) : n), vera: x.sig, fonte: x.sigSrc, breve: !storiaPiena(r) };
   }
   const volTxt = (z) => 'Volatilità usata: ' + Math.round(z.sig * 100) + '% (' + (z.fonte === 'storico 1 anno' ? 'ultimo anno' : z.fonte) + ' ' + Math.round(z.vera * 100) +
     '%, lungo periodo ' + (z.sigL === null ? 'n.d.' : Math.round(z.sigL * 100) + '%' + (z.breve ? ' su storia breve' : '')) + (z.sig1 > z.vera + 1e-9 ? ', minimo 15% azioni' : '') + ')' +
@@ -1589,6 +1633,12 @@
       righe.push('Netto ' + nome + ', scenario sfavorevole: ' + (s ? val(s.sfav) : 'n.d.'), 'Netto ' + nome + ', scenario moderato: ' + (s ? val(s.mod) : 'n.d.'));
     }
     return righe;
+  }
+  // riquadro del netto troppo lungo: prima si accorciano i testi fissi, poi (ultima risorsa) si taglia il fondo
+  function stringi(t) {
+    for (const [a, b] of [[NOTA_SCEN, NOTA_BREVE], ['Come si calcola (punti l\'anno; analisti solo 1° anno, * sfuma):', 'Punti l\'anno:'], [/Limite \(ogni anno\): [^:\n]*:/, 'Limite requisiti:'],
+      [/ \(scarto tipico \+\/- [^)]*\)/, ''], ['\n\nNetto ', '\nNetto '], ['\n\nPunti', '\nPunti']]) if (t.length > 1020) t = t.replace(a, b);
+    return entro(t);
   }
   function schedaTip(r) {
     const x = m2In(r), t = trendTot(r);
@@ -1660,7 +1710,7 @@
         else {
         const breve = (k) => k.replace('e commissioni 1 + 1 € (una tantum)', 'e commissioni (una volta)');
         const voci = n.P.map(([k, v]) => breve(k) + ': ' + fmtN(v) + '%').join('\n');
-        tip = entro(scenariRighe(row).join('\n') + '\n' + NOTA_SCEN +
+        tip = stringi(scenariRighe(row).join('\n') + '\n' + NOTA_SCEN +
           '\n\nNetto ' + pc.lbl + ': ' + fmtN(n.net) + '% = ' + euroTxt(n.net) + ' (scarto tipico +/- ' + String(n.band).replace('.', ',') + '%)' +
           '\nTasse: plusvalenza ' + virg(Math.round(n.tGain * 1000) / 10) + '%' + (n.tDiv ? ', dividendi ' + virg(Math.round(n.tDiv * 1000) / 10) + '%' : '') +
           '\n\nCome si calcola (punti l\'anno; analisti solo 1° anno, * sfuma):\n' + voci);
@@ -2657,8 +2707,9 @@
         for (const [h, nome, days] of M2_VER.slice(0, 2)) {
           const cb = sn.cols.indexOf('bond');
           if (sn.kind === 'etf' && cb < 0) continue; // senza il tipo non si possono togliere gli obbligazionari
-          if (!(sn.ver >= 5)) continue; // previsioni del modello di prima: non tarano quello nuovo
-          const c = m2Coppie(sn, h, nome).filter((z) => cb < 0 || !z[2][cb]); // gli obbligazionari non usano lambda
+          if (!(sn.ver >= (sn.kind === 'azioni' ? 6 : 5))) continue; // previsioni del modello di prima: non tarano quello nuovo
+          const cq = sn.cols.indexOf('req');
+          const c = m2Coppie(sn, h, nome).filter((z) => (cb < 0 || !z[2][cb]) && (cq < 0 || z[2][cq] !== 0)); // obbligazionari senza lambda; azioni limitate fuori
           if (c.length < 30) continue;
           const mp = c.reduce((a, z) => a + z[0], 0) / c.length, mr = c.reduce((a, z) => a + z[1], 0) / c.length;
           const a = acc[sn.kind] = acc[sn.kind] || { n: 0, sxx: 0, sxy: 0, sl: 0, tt: [] };
@@ -2830,15 +2881,15 @@
     'Rialzo atteso 12 mesi': ['buon rialzo atteso', 'rialzo atteso scarso']
   };
   // punti anche decimali: a favore da 1,5 in su, contro da 0,5 in giu
-  const pfWhy = (cs, k) => cs.L.filter((x) => x.pt !== null && (k ? x.pt <= 0.5 : x.pt >= 1.5) && PF_WHY[x.n]).sort((a, b) => (a.n === 'Rialzo atteso 12 mesi' ? -1 : b.n === 'Rialzo atteso 12 mesi' ? 1 : 0)).map((x) => PF_WHY[x.n][k]);
+  const pfWhy = (cs, k) => cs.L.filter((x) => x.pt !== null && (k ? x.pt <= 0.5 : x.pt >= 1.5) && PF_WHY[x.n]).sort((a, b) => (a.n === 'Rialzo atteso 12 mesi' ? -1 : b.n === 'Rialzo atteso 12 mesi' ? 1 : 0)).map((x) => (!cs.etf && x.n === 'Posizione nel range 52 settimane' ? ['vicino al minimo di 52 settimane', 'lontano dal minimo di 52 settimane'] : PF_WHY[x.n])[k]);
   function pfConv(r) {
     let cs = null;
     try { cs = convScore(r); } catch (e) { cs = null; }
     if (!cs || cs.sc === null || !cs.giud) return null;
     const g = cs.giud, lv = cs.evita || g === 'caro' ? 0 : g === 'molto conveniente' || (!cs.etf && g === 'conveniente') ? 2 : 1;
-    return { lv, p: convNum(cs.sc) + '/' + cs.full + (cs.evita ? ', rende meno di un titolo di Stato' : ''), t: PF_LV[lv] + ' (' + convNum(cs.sc) + '/' + cs.full + ' ' + g + (cs.evita ? ', premio netto negativo' : '') + ')' };
+    return { lv, p: convNum(cs.sc) + '/' + cs.full + (cs.evita ? ', rende meno di un titolo di Stato' : '') + (cs.porta && !cs.porta.ok ? ', ' + cs.porta.no.join(', ') : ''), t: PF_LV[lv] + ' (' + convNum(cs.sc) + '/' + cs.full + ' ' + g + (cs.evita ? ', premio netto negativo' : '') + ')' };
   }
-  const PF_VER = 6; // versione del modello dei netti (6: periodi non sovrapposti, convenienza +/-3)
+  const PF_VER = 8; // versione del modello dei netti (8: volatilita dal 2° anno; azioni, requisiti obiettivo e range 52S)
   function pfAlerts(kind, rows, list) {
     const held = pfHeld();
     if (!held || !rows || !rows.length) return;
@@ -2940,7 +2991,7 @@
   window.__trsortPf = () => ({ held: pfHeld() ? pfHeld().size : 0, types: (() => { try { return Object.keys(JSON.parse(localStorage.getItem('trsort.pf') || '{}').byType || {}); } catch (e) { return []; } })(), subs: [...pfSubs.values()], sent: { etf: localStorage.getItem('trsort.pfsent.etf'), azioni: localStorage.getItem('trsort.pfsent.azioni') }, last: localStorage.getItem('trsort.pfpush') });
   window.__trsortM2Cal = () => ({ lambda: { etf: m2Lam('etf'), azioni: m2Lam('azioni') }, cal: m2Cal });
   // fotografia settimanale: previsioni E fattori di ogni strumento, per misurare nel tempo cosa anticipa davvero
-  const M2_COLS = ['isin', 'px', 'n6m', 'n1y', 'n3y', 'n5y', 'sig', 'div', 'score', 'ra1y', 'conv', 'cp', 'base', 'up', 'eps', 'm', 'm3', 'y', 'pos', 'dev', 'ter', 'sp', 'elig', 'bond', 'an'];
+  const M2_COLS = ['isin', 'px', 'n6m', 'n1y', 'n3y', 'n5y', 'sig', 'div', 'score', 'ra1y', 'conv', 'cp', 'base', 'up', 'eps', 'm', 'm3', 'y', 'pos', 'dev', 'ter', 'sp', 'elig', 'bond', 'an', 'req'];
   function m2Log(kind, rows) {
     const wk = weekKey(), lk = 'trsort.m2log3.' + kind;
     if (m2LogBusy || localStorage.getItem(lk) === wk || !rows || rows.length < 20) return;
@@ -2961,11 +3012,11 @@
           const x = m2In(r), m1 = m2Net(r, 1), base = baseM2(r), pt = base === null ? null : punteggio(r, PUNT_H, base);
           out.push([isin, p.px, ...n, num(x.sig), m1 ? num(m1.div) : null, pt ? pt.score : null, num(raVal(r, 1)), pt && pt.cs ? pt.cs.wpct : null,
             num(convPrezzo(r)), num(base), x.etf ? null : num(m2Up(r)), x.etf ? null : num(epsMean(r)), num(p.m), num(p.m3), num(p.y),
-            num(x.pos), num(x.dev), num(x.ter), num(p.sp), x.etf ? (m2EtfOk(r, PUNT_H) ? 1 : 0) : 1, x.bond ? 1 : 0, num((raStima(r) || {}).A)]);
+            num(x.pos), num(x.dev), num(x.ter), num(p.sp), x.etf ? (m2EtfOk(r, PUNT_H) ? 1 : 0) : 1, x.bond ? 1 : 0, num((raStima(r) || {}).A), x.etf || azPorta(r).ok ? 1 : 0]);
         }
         if (out.length >= 20) {
           const db = await m2Db();
-          await m2Put(db, { k: wk + '|' + kind + '|5', ver: 5, d: dayKey(), kind, t: Date.now(), lam, cols: M2_COLS, rows: out });
+          await m2Put(db, { k: wk + '|' + kind + '|5', ver: kind === 'azioni' ? 6 : 5, d: dayKey(), kind, t: Date.now(), lam, cols: M2_COLS, rows: out });
           db.close();
           try { localStorage.setItem(lk, wk); } catch (e) { /* spazio pieno */ }
         }
@@ -4616,6 +4667,17 @@
         out[classe] = { n: ord.length, prime: ord.slice(0, 30).map(voce),
           cercati: ord.map((z, k) => [z, k]).filter(([z]) => /cyber|digital security|gold|mining|miners/i.test(nome(z))).slice(0, 20).map(([z, k]) => voce(z, k)),
           calcolo: ord.slice(0, 6).map(([, i, r]) => { const es = raStima(r) || {}; return [i, es.P, es.G1, es.G2, es.A, es.dpaid, es.T ? [1, 2, 3, 4, 5].map((k) => r2(es.T(k))) : null, m2In(r).ter, (es.voci || []).map(([a, b]) => [String(a).slice(0, 70), r2(b)])]; }) };
+        if (classe === 'Azioni') {
+          const c = { tot: l.length, obiettivo: 0, range40: 0, entrambi: 0, entrambi70: 0 };
+          for (const [, r] of l) {
+            const g = azPorta(r), ob = g.up !== null && g.up >= 0, entro = (q) => g.pos !== null && g.pos < q;
+            if (ob) c.obiettivo++;
+            if (entro(40)) c.range40++;
+            if (ob && entro(40)) c.entrambi++;
+            if (ob && entro(70.01)) c.entrambi70++;
+          }
+          out[classe].porta = c;
+        }
       }
     } catch (e) { out.errore = String((e && e.message) || e).slice(0, 100); }
     return out;
@@ -4732,7 +4794,7 @@
   let prefBusy = false, prefUlt = Date.now() - PREF.ogni + 90e3, prefRap = null;
   async function prefUnGiro() {
     // un solo giro alla volta anche con piu finestre aperte
-    const chiaveUlt = 'trsort.pref.ult2.' + PREF.ra + '-' + PREF.n3, ult = +localStorage.getItem(chiaveUlt) || 0;
+    const chiaveUlt = 'trsort.pref.ult3.' + PREF.ra + '-' + PREF.n3, ult = +localStorage.getItem(chiaveUlt) || 0;
     if (Date.now() - ult < PREF.ogni - 60e3) return false;
     try { localStorage.setItem(chiaveUlt, String(Date.now())); } catch (e) { /* spazio pieno */ }
     try {

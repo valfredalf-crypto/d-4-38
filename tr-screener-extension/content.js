@@ -1006,7 +1006,7 @@
   /* ---------- NETTO ATTESO (rifatto l'8/12/2026 sul RIALZO ATTESO, richiesta utente) ----------
      Anno k = fondamentali prudenti (dividendo + crescita utili che rallenta + rivalutazione del P/E - TER - cassa e
      debito, schiacciati verso il 6% con lambda) + segnale degli analisti (obiettivo rispetto alla mediana del mercato,
-     pieno il 1° anno, poi 60/40/30%) + convenienza del prezzo live (da -1 a +1 punto, 1° anno intero) - correzione per
+     solo il 1° anno: il prezzo obiettivo e a 12 mesi) + convenienza del prezzo live (da -1 a +1 punto, 1° anno intero) - correzione per
      il rischio piccola e con tetto - bollo. L'andamento passato del prezzo NON entra (e gia nelle colonne performance).
      La volatilita non guida la classifica: la correzione e al massimo 2,5 punti (azioni) o 1 (ETF).
      ETF obbligazionari: rendimento cedolare - TER. Tasse: 26% sul guadagno (titoli di Stato 12,5%), dividendi tassati
@@ -1128,7 +1128,7 @@
     anom: 65,       // da +65% il dato e sospetto: sfuma fino a zero a +80% (nessuno scalino al filtro di anomalia)
     umDef: 12, umMin: 100,
     wLt: 0.45, covMin: 0.25, covFull: 0.6, // look-through ETF
-    phi: [1, 0.6, 0.4, 0.3, 0.3],            // quota del segnale analisti negli anni 1..5 (sfuma, non sparisce)
+    phi: [1, 0, 0, 0, 0],                    // analisti solo il 1° anno: l'obiettivo e a 12 mesi, dopo non ci sono prove
     pen: { s: { s0: 20, ks: 0.06, d0: 0, kd: 0, cap: 2.5 }, e: { s0: 15, ks: 0.03, d0: 35, kd: 0.015, cap: 1 } },
     pt: { s: [0, 16], e: [2, 11] },       // Tot che vale 0 e 2 punti di convenienza
     sc: [-5, 25]                          // Tot che vale 0 e 1 nel 15% del punteggio
@@ -1417,11 +1417,12 @@
     const v = n.V * Math.exp(-Z10 * n.sig * Math.sqrt(h));
     return { mod: n.net, sfav: r2((v - (v > n.B ? (v - n.B) * n.tGain : 0) - 1) * 100) };
   }
-  // Δ scenari (utente 8/12/2026): netto moderato meno netto sfavorevole, in punti. undefined = in caricamento; null = non c'e
+  // Δ scenari (utente 8/12/2026): guadagno meno perdita = netto moderato meno lo sfavorevole senza segno, in punti
+  // (44,5 e -22,0 -> 22,5). Piu alto = meglio. undefined = in caricamento; null = non c'e
   const deltaScen = (r, h) => {
     if (!r || m2Net(r, h) === undefined) return undefined;
     const z = scenari(r, h);
-    return z ? r2(z.mod - z.sfav) : null;
+    return z ? r2(z.mod - Math.abs(z.sfav)) : null;
   };
   // undefined = in caricamento; null = storia troppo corta
   function trendTot(r) {
@@ -1543,7 +1544,7 @@
         tip = entro(scenariRighe(row).join('\n') + '\n' + NOTA_SCEN +
           '\n\nNetto ' + pc.lbl + ': ' + fmtN(n.net) + '% = ' + euroTxt(n.net) + ' (scarto tipico +/- ' + String(n.band).replace('.', ',') + '%)' +
           '\nTasse: plusvalenza ' + virg(Math.round(n.tGain * 1000) / 10) + '%' + (n.tDiv ? ', dividendi ' + virg(Math.round(n.tDiv * 1000) / 10) + '%' : '') +
-          '\n\nCome si calcola (punti l\'anno; analisti poi 60-40-30%, * sfuma):\n' + voci);
+          '\n\nCome si calcola (punti l\'anno; analisti solo 1° anno, * sfuma):\n' + voci);
         }
       }
     } else if (row && pc.fmt === 'm2s') {
@@ -2587,7 +2588,7 @@
     const g = cs.giud, lv = cs.evita || g === 'caro' ? 0 : g === 'molto conveniente' || (!cs.etf && g === 'conveniente') ? 2 : 1;
     return { lv, p: convNum(cs.sc) + '/' + cs.full + (cs.evita ? ', rende meno di un titolo di Stato' : ''), t: PF_LV[lv] + ' (' + convNum(cs.sc) + '/' + cs.full + ' ' + g + (cs.evita ? ', premio netto negativo' : '') + ')' };
   }
-  const PF_VER = 3; // versione del modello dei netti (3: rialzo atteso)
+  const PF_VER = 4; // versione del modello dei netti (4: analisti solo il 1° anno)
   function pfAlerts(kind, rows, list) {
     const held = pfHeld();
     if (!held || !rows || !rows.length) return;
@@ -3102,12 +3103,13 @@
       if (!s7) { s7 = document.createElement('span'); s7.className = 'trsort-pv'; c.appendChild(s7); }
       const z = typeof v === 'number' ? scenari(row, pc.hz) : null;
       const uno = (n, segno) => (segno && n > 0 ? '+' : '') + n.toFixed(1).replace('.', ',');
-      const t7 = z ? uno(v) + ' · ' + uno(z.mod, 1) + ' / ' + uno(z.sfav, 1) : v === null ? '-' : '…';
+      const t7 = z ? uno(v, 1) + ' · ' + uno(z.mod, 1) + ' / ' + uno(z.sfav, 1) : v === null ? '-' : '…';
       const tip7 = z ? 'Netto atteso a ' + (pc.hz === 1 ? '1 anno' : pc.hz + ' anni') +
         '\nModerato: ' + fmtN(z.mod) + '% = ' + euroTxt(z.mod) +
         '\nSfavorevole: ' + fmtN(z.sfav) + '% = ' + euroTxt(z.sfav) +
-        '\nΔ moderato - sfavorevole: ' + virg(v) + ' punti = ' + euroTxt(v).replace('+', '') +
-        '\nNella cella: Δ · moderato / sfavorevole (%). Δ piccolo = esito più prevedibile; Δ grande = più incertezza, non più guadagno.' +
+        '\nΔ = ' + uno(z.mod) + ' − ' + uno(Math.abs(z.sfav)) + ' = ' + virg(v) + ' punti = ' + euroTxt(v) +
+        '\nNella cella: Δ · moderato / sfavorevole (%). Δ = moderato meno lo sfavorevole senza il segno.' +
+        (z.sfav < 0 ? '\nPiù è alto, più il guadagno atteso supera la perdita possibile; negativo = la perdita possibile è maggiore.' : '\nQui anche lo scenario sfavorevole è un guadagno.') +
         '\n' + NOTA_SCEN : v === null ? 'Netto atteso non calcolabile per questo strumento' : '';
       if (s7.textContent !== t7) { s7.textContent = t7; s7.style.color = z && z.sfav >= 0 ? '#138a43' : ''; }
       if (c.title !== tip7) c.title = tip7;
@@ -3406,9 +3408,9 @@
       // a parita di punteggio di trend: netto atteso dell'orizzonte piu alto
       const pari = (r) => { const n = m2Val(r, SEL_Y[selH]); return [typeof n === 'number' && isFinite(n) ? n : -1e9, 0]; };
       // CONVENIENZA (utente 8/12/2026, "includi anche gli indicatori" moderato - sfavorevole): punti e percentuale del
-      // documento restano primi; a parita, prima il Δ piu piccolo dell'orizzonte scelto (6 mesi usa 1 anno), poi il netto
+      // documento restano primi; a parita, prima il Δ piu alto dell'orizzonte scelto (6 mesi usa 1 anno), poi il netto
       const conv = !!pc && pc.fmt === 'conv', hz = Math.max(1, SEL_Y[selH]);
-      const pariConv = (r) => { const d = deltaScen(r, hz), n = m2Val(r, hz); return [typeof d === 'number' && isFinite(d) ? -d : -1e9, typeof n === 'number' && isFinite(n) ? n : -1e9]; };
+      const pariConv = (r) => { const d = deltaScen(r, hz), n = m2Val(r, hz); return [typeof d === 'number' && isFinite(d) ? d : -1e9, typeof n === 'number' && isFinite(n) ? n : -1e9]; };
       // TR tot / TL tot: a parita di punteggio la variazione scritta nella cella, nello stesso verso dell'ordine
       const cresc = !!pc && pc.fmt === 'cresc';
       const pariCr = (r) => { const x = crescita(r, pc.g); return [x ? (st.dir === -1 ? x.tutto : -x.tutto) : -1e9, 0]; };
@@ -3768,7 +3770,7 @@
     const key = accessor(ast, vc);
     const sample = baseRows(ast).map((r) => r[key]).find((v) => v !== null && v !== undefined);
     const textual = typeof sample === 'string' && vc !== 'inceptionDate';
-    st.dir = st.key === colId ? -st.dir : (textual || (PERF_BY_ID[colId] && PERF_BY_ID[colId].fmt === 'delta') ? 1 : -1);
+    st.dir = st.key === colId ? -st.dir : (textual ? 1 : -1);
     st.key = colId;
     st.box = box;
     collectLive();
@@ -4103,14 +4105,19 @@
       if (C.length < 34) add('Filtri e ordine ' + nome, x.errori.length ? 'err' : 'ok', x.errori.length ? x.errori.join('; ') : x.n + ' righe' + (x.st.key ? ', ordine per ' + x.st.key + ' verificato su tutte' : ', nessun ordinamento scelto'));
       if (!sel || !ast.props.rows.length) continue;
       const h = SEL_Y[selH];
-      // richiesta utente 8/12: in cima non devono esserci solo gli strumenti meno volatili
+      // richiesta utente 8/12: in cima non devono esserci solo gli strumenti meno volatili (1, 3 e 5 anni)
       try {
-        const L = ast.props.rows.map((r) => ({ v: m2Val(r, h), s: m2In(r).sig })).filter((z) => typeof z.v === 'number' && z.s > 0);
-        if (L.length >= 60) {
-          const sg = L.map((z) => z.s).sort((p1, p2) => p1 - p2), terzo = sg[Math.floor(sg.length / 3)];
-          const top = L.sort((p1, p2) => p2.v - p1.v).slice(0, 20), calmi = top.filter((z) => z.s <= terzo).length;
-          const media = (l) => Math.round(l.reduce((s9, z) => s9 + z, 0) / l.length * 100);
-          add('Classifica e volatilita ' + nome, calmi >= 12 ? 'warn' : 'ok', 'primi 20 per netto ' + SEL_H[selH].label + ': ' + calmi + ' nel terzo meno volatile; volatilita media ' + media(top.map((z) => z.s)) + '% contro ' + media(sg) + '% della lista');
+        const base = ast.props.rows.map((r) => ({ r, s: m2In(r).sig })).filter((z) => z.s > 0);
+        if (base.length >= 60) {
+          const sg = base.map((z) => z.s).sort((p1, p2) => p1 - p2), terzo = sg[Math.floor(sg.length / 3)];
+          let allarme = false;
+          const voci5 = [1, 2, 3].map((j) => {
+            const L = base.map((z) => ({ v: m2Val(z.r, SEL_Y[j]), s: z.s })).filter((z) => typeof z.v === 'number').sort((p1, p2) => p2.v - p1.v);
+            const calmi = (k) => L.slice(0, k).filter((z) => z.s <= terzo).length;
+            if (L.length >= 60 && (calmi(20) >= 12 || calmi(5) === 5)) allarme = true;
+            return SEL_H[j].label + ': ' + calmi(20) + ' su 20, ' + calmi(5) + ' su 5';
+          });
+          add('Classifica e volatilita ' + nome, allarme ? 'warn' : 'ok', 'primi per netto nel terzo meno volatile - ' + voci5.join('; '));
         }
       } catch (e) { add('Classifica e volatilita ' + nome, 'err', String((e && e.message) || e).slice(0, 150)); }
       classifica.push({ scheda: nome, orizzonte: SEL_H[selH].label, colonna: x.st.key, righe: ast.props.rows.length,

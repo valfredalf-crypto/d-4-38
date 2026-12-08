@@ -1616,6 +1616,50 @@
     return { v: r2(alMin ? 999 : Math.min(999, su / giu)), P, H, L, su, giu, alMin, src };
   }
   const gp52Val = (r) => { const z = gp52(r); return z === undefined ? undefined : z.v; };
+  // ---- VADEMECUM PARAMETRI (utente 8/12/2026 sera): prezzo vs SMA 200G e calo dal massimo 52S, punti 2/1/0 dalle tabelle ----
+  const SMA_TAB = { az: { lo: -15, id: 5, hi: 40 }, etf: { lo: -10, id: 5, hi: 25 } };
+  function smaVad(r) {
+    if (!r) return undefined;
+    const etf = isEtfRow(r), isin = String(r.isin || r.id || ''), p = perf[isin], k = liveTk.get(isin);
+    let P = null, sma = null, src = '';
+    if (etf) {
+      const h = etfH[isin];
+      if (!h) return p ? undefined : undefined;
+      if (h.f || !(h.sma > 0)) return { v: null, why: 'media a 200 giorni non disponibile (storico dei prezzi Trade Republic troppo corto o assente)' };
+      sma = h.sma;
+      const fresco = k && k.px > 0 && (!p || !(p.t > k.t)) ? k : null;
+      P = fresco ? fresco.px : p && !p.f && p.px > 0 ? p.px : null;
+      if (P !== null && Math.abs(P / sma - 1) > 3) P = null; // prezzo di un'altra borsa/valuta
+      src = 'SMA 200G dallo storico giornaliero Trade Republic; prezzo ' + (fresco ? 'live (ticker) delle ' + oraTxt(fresco.tt || fresco.t) : p && p.t ? 'Trade Republic delle ' + oraTxt(p.t) : '');
+    } else {
+      sma = SN(r, 'technical.smaPrice200d');
+      const pS = PX(r);
+      if (!(sma > 0) || !(pS > 0)) return 'technical.smaPrice200d' in r || perf[isin] ? { v: null, why: 'media a 200 giorni o prezzo non forniti da Trade Republic per questa azione' } : undefined;
+      // prezzo live TR se nella stessa valuta della media (entro il 15% dal prezzo dello screener)
+      const live = k && k.px > 0 ? k.px : p && !p.f && p.px > 0 ? p.px : null;
+      P = live && Math.abs(live / pS - 1) <= 0.15 ? live : pS;
+      src = 'SMA 200G dello screener Trade Republic; prezzo ' + (P === pS ? 'dello screener' : 'live Trade Republic');
+    }
+    if (!(P > 0)) return p ? { v: null, why: 'prezzo Trade Republic non disponibile' } : undefined;
+    const v = r2((P / sma - 1) * 100), t = SMA_TAB[etf ? 'etf' : 'az'];
+    const [pt, giud] = v > t.hi ? [0, 'troppo alto (rischio di calo dopo una salita forte)'] : v >= t.id ? [2, 'valore ideale'] : v >= t.lo ? [1, 'accettabile'] : [0, 'da evitare'];
+    return { v, pt, giud, P, sma, etf, t, src };
+  }
+  function caloVad(r) {
+    const z = gp52(r);
+    if (z === undefined) return undefined;
+    if (z.v === null) return { v: null, why: z.why };
+    const v = r2((z.P - z.H) / z.H * 100);
+    const [pt, giud, ori] = v > -5 ? [1, 'vicino ai massimi: trend forte, ma poco spazio di recupero', '—'] : v >= -20 ? [2, 'correzione: spazio di recupero e prezzo più conveniente', '↓ più basso, più conveniente'] : [0, 'mercato in forte calo: il recupero non è garantito', 'rischio alto'];
+    return { v, pt, giud, ori, P: z.P, H: z.H, src: z.src, rec: r2((z.H / z.P - 1) * 100) };
+  }
+  function ptVad(r) {
+    const a = smaVad(r), b = caloVad(r);
+    if (a === undefined || b === undefined) return undefined;
+    if (a.v === null || b.v === null) return { v: null, why: a.v === null ? 'prezzo vs SMA 200G: ' + a.why : 'calo dal massimo: ' + b.why };
+    return { v: a.pt + b.pt, a, b };
+  }
+  const vadVal = (f) => (r) => { const z = f(r); return z === undefined ? undefined : z.v; };
   // Scenario sfavorevole dell'utente = netto atteso - volatilita. Volatilita = quella degli scenari dell'app; il netto a
   // 3 e 5 anni e di tutto il periodo, quindi anche la volatilita e del periodo (annua x radice degli anni).
   function sfUt(r, h) {
@@ -1657,6 +1701,33 @@
           '\nPiù alto = più vicino al minimo dell\'anno. Sopra 1: fino al massimo c\'è più strada che fino al minimo.' +
           '\nAttenzione: in cima finiscono gli strumenti che sono scesi. Non è una previsione di risalita.' +
           '\nFonte: ' + z.src + '.';
+      }
+    } else if (/^vad/.test(pc.fmt)) {
+      const colPt = (n) => (n >= 2 ? '#138a43' : n === 1 ? '#b86e00' : '#d32f2f');
+      const ptTxt = (n) => n + (n === 1 ? ' punto' : ' punti');
+      const z = pc.fmt === 'vadS' ? smaVad(row) : pc.fmt === 'vadC' ? caloVad(row) : ptVad(row);
+      if (z && z.v === null) { txt = 'n.d.'; tip = 'Non calcolabile: ' + z.why; }
+      else if (z && pc.fmt === 'vadS') {
+        txt = fmtN(z.v) + '% · ' + ptTxt(z.pt); col = colPt(z.pt);
+        const t = z.t, f = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n) + '%';
+        tip = 'Prezzo vs SMA 200G = (prezzo − SMA 200G) ÷ SMA 200G × 100' +
+          '\n(' + tpEur(z.P) + ' − ' + tpEur(z.sma) + ') ÷ ' + tpEur(z.sma) + ' × 100 = ' + fmtN(z.v) + '%' +
+          '\nGiudizio: ' + z.giud + ' → ' + ptTxt(z.pt) +
+          '\nTabella ' + (z.etf ? 'ETF' : 'azioni') + ': ideale da ' + f(t.id) + ' a ' + f(t.hi) + ' (2) · accettabile da ' + f(t.lo) + ' a ' + f(t.id) + ' (1) · da evitare sotto ' + f(t.lo) + ' (0) · troppo alto oltre ' + f(t.hi) + ' (0)' +
+          '\nFonte: ' + z.src + '.';
+      } else if (z && pc.fmt === 'vadC') {
+        txt = fmtN(z.v) + '% · ' + ptTxt(z.pt); col = colPt(z.pt);
+        tip = 'Calo dal massimo 52 settimane = (prezzo − massimo 52S) ÷ massimo 52S × 100' +
+          '\n(' + tpEur(z.P) + ' − ' + tpEur(z.H) + ') ÷ ' + tpEur(z.H) + ' × 100 = ' + fmtN(z.v) + '%' +
+          '\nPer tornare al massimo serve ' + fmtN(z.rec) + '%.' +
+          '\nGiudizio: ' + z.giud + ' (' + z.ori + ') → ' + ptTxt(z.pt) +
+          '\nTabella: oltre −5% vicino ai massimi (1) · da −5% a −20% correzione (2) · sotto −20% rischio alto (0)' +
+          (isEtfRow(row) ? '' : '\nPer le azioni si usa la stessa tabella degli ETF (non ne è stata data una per le azioni).') +
+          '\nFonte: ' + z.src + '.';
+      } else if (z) {
+        txt = z.v + ' su 4'; col = z.v >= 3 ? '#138a43' : z.v === 2 ? '#b86e00' : '#d32f2f';
+        tip = 'Punti dalle tue tabelle: prezzo vs SMA 200G ' + ptTxt(z.a.pt) + ' (' + fmtN(z.a.v) + '%, ' + z.a.giud + ') + calo dal massimo 52S ' + ptTxt(z.b.pt) + ' (' + fmtN(z.b.v) + '%, ' + z.b.giud.split(':')[0] + ') = ' + z.v + ' su 4' +
+          '\nNon cambia il Punteggio né la Convenienza: è un indicatore a parte. Dato del passato, non un consiglio.';
       }
     } else {
       const x = sfUt(row, pc.hs);
@@ -2912,6 +2983,9 @@
     { id: 'raTgtD', calc: (r) => tpVal(r, -1), fmt: 'tp', diff: true, size: 200, label: 'Prezzo live − Target price (€ · %)' },
     { id: 'raTgtM', calc: (r) => tpVal(r, 1), fmt: 'marg', size: 170, label: 'Margine verso il prezzo obiettivo (%)' },
     { id: 'raTgtR', calc: (r) => gp52Val(r), fmt: 'gp', size: 190, label: 'Rapporto guadagno/perdita 52 settimane' },
+    { id: 'raVadS', calc: vadVal(smaVad), fmt: 'vadS', size: 190, label: 'Prezzo vs SMA 200G (% · punti)' },
+    { id: 'raVadC', calc: vadVal(caloVad), fmt: 'vadC', size: 190, label: 'Calo dal massimo 52S (% · punti)' },
+    { id: 'raVadP', calc: vadVal(ptVad), fmt: 'vadP', size: 170, label: 'Punti SMA 200G + calo dal massimo (0-4)' },
     ...[1, 3, 5].map((n) => ({ id: 'raSf' + n, calc: (r) => sfUtVal(r, n), hs: n, fmt: 'sf', size: 210, label: 'Netto atteso − volatilità ' + (n === 1 ? '1 anno' : n + ' anni') + ' (%)' })),
     { id: 'ra1w', calc: (r) => raVal(r, 1 / 52), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 settimana (%)' },
     { id: 'ra1m', calc: (r) => raVal(r, 1 / 12), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 mese (%)' },
@@ -3928,7 +4002,7 @@
     if (pc.fmt === 'm2' || pc.fmt === 'm2s') { paintM2(c, pc, row); return; }
     if (pc.fmt === 'tp') { paintTp(c, pc, row); return; }
     if (pc.fmt === 'intra') { paintIntra(c, pc, row); return; }
-    if (pc.fmt === 'marg' || pc.fmt === 'gp' || pc.fmt === 'sf') { paintInd(c, pc, row); return; }
+    if (pc.fmt === 'marg' || pc.fmt === 'gp' || pc.fmt === 'sf' || /^vad/.test(pc.fmt)) { paintInd(c, pc, row); return; }
     if (pc.fmt === 'raN') {
       const z = raAnni(row, pc.anni);
       let s6 = c.querySelector('.trsort-pv');

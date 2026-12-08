@@ -1735,27 +1735,15 @@
     return { v: r2((pe / ref - 1) * 100), etf: false, P: z ? P : null, pma: z ? z.pma : null, eps: z ? P / pe : null, pe, ref, sec: String(r[SECK] || '') };
   }
   const pmaVal = (r) => { const z = pmaDati(r); return z === undefined ? undefined : z.v; };
-  // Netto atteso − ADR 20G (utente 8/12/2026 sera, al posto della volatilita): stesso numero per 1, 3 e 5 anni.
-  // ADR 20G = escursione media giornaliera degli ultimi 20 giorni (massimo ÷ minimo − 1). Azioni: dato Trade Republic
-  // (technical.adrPct20d, letto come nel resto dell'app); ETF: dai prezzi giornalieri TR, TR non lo da nello screener.
-  function adr20(r) {
-    const etf = isEtfRow(r), isin = String(r.isin || r.id || ''), e = etfH[isin];
-    let adr = etf ? (e && !e.f ? e.adr : null) : SN(r, 'technical.adrPct20d');
-    if (adr !== null && adr !== undefined && !etf && adr < 1) adr *= 100;
-    if (adr > 0) return { adr, etf };
-    if (etf && !e) return undefined; // storico giornaliero non ancora scaricato
-    return { adr: null, etf };
-  }
+  // CAGR del netto atteso (utente 8/12/2026 notte, al posto di netto − ADR 20G): crescita composta annua che,
+  // ripetuta per N anni, da il netto atteso di N anni: (1 + netto)^(1/N) − 1. Con 1 anno coincide col netto.
   function sfUt(r, h) {
     if (!r) return undefined;
     const net = m2Val(r, h);
     if (net === undefined) return undefined;
     if (net === null) return { v: null, net, why: 'netto atteso non calcolabile per questo strumento' };
-    const x = adr20(r);
-    if (x === undefined) return undefined;
-    if (x.adr === null) return { v: null, net, why: x.etf ? 'ADR 20G non disponibile: storico giornaliero Trade Republic troppo corto o assente' : 'ADR 20G non fornito da Trade Republic per questa azione' };
-    const v = r2(net - x.adr);
-    return { v: Math.max(-100, v), net, adr: x.adr, etf: x.etf, lim: v < -100 ? v : null };
+    const v = net <= -100 ? -100 : r2((Math.pow(1 + net / 100, 1 / h) - 1) * 100);
+    return { v, net, h };
   }
   const sfUtVal = (r, h) => { const x = sfUt(r, h); return x === undefined ? undefined : x.v; };
   function paintInd(c, pc, row) {
@@ -1842,12 +1830,12 @@
       if (x && x.v === null) { txt = 'n.d.'; tip = 'Non calcolabile: ' + x.why; }
       else if (x) {
         const uno = (n) => (n > 0 ? '+' : '') + n.toFixed(1).replace('.', ',');
-        txt = uno(x.v) + '% · ' + uno(x.net) + ' − ' + x.adr.toFixed(1).replace('.', ',');
+        txt = uno(x.v) + '% · ' + euroTxt(x.v) + '/anno';
         col = x.v >= 0 ? '#138a43' : '#d32f2f';
-        tip = 'Netto atteso − ADR 20G (formula tua), ' + anniTxt(pc.hs) +
-          '\nNetto atteso ' + fmtN(x.net) + '% − ADR 20G ' + due(x.adr) + '% = ' + fmtN(x.v) + '% (' + euroTxt(x.v) + ' su 10.000 €)' +
-          (x.lim !== null ? '\nLimitato a −100%: non si può perdere più del capitale (il conto darebbe ' + fmtN(x.lim) + '%).' : '') +
-          '\nADR 20G = escursione media giornaliera degli ultimi 20 giorni (massimo ÷ minimo − 1), ' + (x.etf ? 'dai prezzi giornalieri Trade Republic (TR non la dà per gli ETF)' : 'dato Trade Republic') + '. Stessa ADR per 1, 3 e 5 anni.' +
+        tip = 'CAGR netto atteso, ' + anniTxt(pc.hs) + ' (crescita composta annua)' +
+          '\n(1 + netto atteso ' + fmtN(x.net) + '%)^(1/' + pc.hs + ') − 1 = ' + fmtN(x.v) + '% all\'anno' +
+          '\nIn euro su 10.000 €: ' + euroTxt(x.v) + ' all\'anno (primo anno); ' + euroTxt(x.net) + ' in totale in ' + anniTxt(pc.hs) + ', dopo tasse e costi' +
+          (pc.hs === 1 ? '\nCon 1 anno coincide con il netto atteso.' : '\nOgni anno il guadagno si somma al capitale: per questo il totale è più di ' + pc.hs + ' volte il primo anno.') +
           '\nPiù alto = meglio.' +
           '\nIl netto atteso è lo stesso della colonna «Netto atteso ' + anniTxt(pc.hs) + '» (prezzo live compreso).' +
           '\nStima, non garanzia: si può perdere di più.';
@@ -3093,7 +3081,7 @@
     { id: 'raVadC', calc: vadVal(caloVad), fmt: 'vadC', size: 190, label: 'Calo dal massimo 52S (% · punti)' },
     { id: 'raVadP', calc: vadVal(ptVad), fmt: 'vadP', size: 170, label: 'Punti SMA 200G + calo dal massimo (0-4)' },
     { id: 'raPma', calc: pmaVal, fmt: 'pma', size: 200, label: 'Differenza dal PMA (%)' },
-    ...[1, 3, 5].map((n) => ({ id: 'raSf' + n, calc: (r) => sfUtVal(r, n), hs: n, fmt: 'sf', size: 210, label: 'Netto atteso − ADR 20G ' + (n === 1 ? '1 anno' : n + ' anni') + ' (%)' })),
+    ...[1, 3, 5].map((n) => ({ id: 'raSf' + n, calc: (r) => sfUtVal(r, n), hs: n, fmt: 'sf', size: 210, label: 'CAGR netto atteso ' + (n === 1 ? '1 anno' : n + ' anni') + ' (% e € all\'anno)' })),
     { id: 'ra1w', calc: (r) => raVal(r, 1 / 52), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 settimana (%)' },
     { id: 'ra1m', calc: (r) => raVal(r, 1 / 12), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 mese (%)' },
     { id: 'ra3m', calc: (r) => raVal(r, 0.25), fmt: 'ra', size: 176, label: 'Rialzo atteso 3 mesi (%)' },

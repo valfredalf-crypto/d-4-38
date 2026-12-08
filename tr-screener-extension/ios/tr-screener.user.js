@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612080941
+// @version      5.1.202612080956
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -1896,6 +1896,11 @@
     for (const ast of astCache) if (isSelEtf(ast) || isSelStockAst(ast)) for (const r of (state.get(ast) && state.get(ast).view) || baseRows(ast)) add(String(r.isin || r.id || ''), 0);
     // per ultimi e senza ripassare i grafici brevi: serve solo lo storico lungo (ogni 12 ore)
     for (const ast of astCache) if (serveStorico(ast)) for (const r of baseRows(ast)) add(String(r.isin || r.id || ''), 0, true);
+    // dopo la pulizia degli storici si rileggono una volta anche gli strumenti esclusi dai criteri della scheda
+    for (const ast of astCache) if (isSelEtf(ast) || isSelStockAst(ast)) for (const r of baseRows(ast)) {
+      const i = String(r.isin || r.id || ''), e = trC[i];
+      if (e && e.tl && e.pv !== e.tl) add(i, 0, true);
+    }
     if (!want.length) return;
     want.sort((a, b) => b[2] - a[2]);
     trBusy = true;
@@ -4197,6 +4202,8 @@
           (contra.length ? ' (es. ' + contra.slice(0, 3).join(', ') + ')' : ''));
         add('Volatilita ultimo anno / lungo periodo', 'ok', L.length + ' con entrambe; mediane ' + m('sig') + '%/' + m('sigL') + '%; ultimo anno oltre 1,4 volte il lungo: ' +
           L.filter((e) => e.sig > e.sigL * 1.4).length + '; Core MSCI EM ' + p(em) + ', Core MSCI World ' + p(wo));
+        const re = (tutti.get('IE00BKM4GZ66') || [])[0];
+        if (re) add('Sfavorevole Core MSCI EM 1, 3 e 5 anni', 'ok', [1, 3, 5].map((h) => { const z = scenari(re, h); return z ? fmtN(z.sfav) + '% (col solo ultimo anno ' + fmtN(z.sfav1) + '%), moderato ' + fmtN(z.mod) + '%' : 'n.d.'; }).join('; '));
       }
       const have = ids.filter((i) => trC[i] && trC[i].d && trC[i].w), fresh = have.filter((i) => !open || now - trC[i].ts < 90 * 60e3);
       const quanti = (d, w) => have.filter((i) => trC[i].d.v >= d && trC[i].w.v >= w).length;

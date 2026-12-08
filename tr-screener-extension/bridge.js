@@ -77,6 +77,14 @@
     try { chrome.runtime.sendMessage({ test: Object.assign({}, t, { checks: t.checks.slice(0, 40) }) }, () => { void chrome.runtime.lastError; }); } catch (e) { /* estensione ricaricata */ }
   });
 
+  // Dati ETF per la verifica a parte (content.js) -> bg.js -> host locale: file dati-etf.json solo sul PC
+  addEventListener('message', (ev) => {
+    if (ev.source !== window || ev.origin !== location.origin) return;
+    const d = ev.data && ev.data.__trsortDati;
+    if (!d || !Array.isArray(d.righe)) return;
+    try { chrome.runtime.sendMessage({ dati: d }, () => { void chrome.runtime.lastError; }); } catch (e) { /* estensione ricaricata */ }
+  });
+
   // App desktop (finestra PWA): all'apertura torna all'ultima pagina usata (bacheca e scheda), anche dopo l'accesso.
   // Vale solo per la prima pagina raggiunta in una nuova finestra: F5 e navigazione normale non vengono toccati.
   const isApp = matchMedia('(display-mode: standalone), (display-mode: window-controls-overlay), (display-mode: minimal-ui)').matches;

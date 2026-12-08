@@ -10,6 +10,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     chrome.runtime.sendNativeMessage('it.trsort.push', { test: msg.test }, (r) => { const e = chrome.runtime.lastError; reply(e ? { ok: false, err: e.message } : r || { ok: false }); });
     return true;
   }
+  if (msg && msg.dati && sender && String(sender.url || '').startsWith('https://app.traderepublic.com/')) {
+    chrome.runtime.sendNativeMessage('it.trsort.push', { dati: msg.dati }, (r) => { const e = chrome.runtime.lastError; reply(e ? { ok: false, err: e.message } : r || { ok: false }); });
+    return true;
+  }
   if (!msg || !msg.push || !sender || !String(sender.url || '').startsWith('https://app.traderepublic.com/')) return false;
   const p = msg.push;
   if (typeof p.title !== 'string' || typeof p.body !== 'string') return false;

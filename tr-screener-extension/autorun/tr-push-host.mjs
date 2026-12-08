@@ -30,13 +30,14 @@ function onTest(t) {
   const line = d.toLocaleString('it-IT') + '  ' + (rep.ok ? 'OK' : 'ERRORI ' + rep.err) + (rep.warn ? ', avvisi ' + rep.warn : '') + '\n' +
     checks.map((c) => '   [' + c[1].toUpperCase() + '] ' + c[0] + ': ' + c[2]).join('\n') + '\n';
   const json = JSON.stringify(rep, null, 1);
+  const jsonDrive = JSON.stringify({ ...rep, classifica: rep.classifica.filter((c) => c && !['Preferiti', 'Portafoglio'].includes(c.scheda)) }, null, 1);
   for (const base of [dir, DRIVE]) {
     try {
       if (base === DRIVE && !fs.existsSync(DRIVE)) continue;
       const vd = path.join(base, 'verifiche');
       fs.mkdirSync(vd, { recursive: true });
       fs.appendFileSync(path.join(vd, day + '.log'), 'APP  ' + line);
-      fs.writeFileSync(path.join(base === dir ? dir : vd, base === dir ? 'ultima-verifica.json' : 'ultima-verifica-app.json'), json);
+      fs.writeFileSync(path.join(base === dir ? dir : vd, base === dir ? 'ultima-verifica.json' : 'ultima-verifica-app.json'), base === dir ? json : jsonDrive);
     } catch (e) { log('verifica: scrittura ' + base + ' fallita: ' + e.message); }
   }
   // notifica solo se ci sono errori: al massimo ogni 3 ore, subito se l'elenco degli errori cambia
@@ -58,7 +59,7 @@ process.stdin.on('data', (d) => {
   buf = Buffer.concat([buf, d]);
   if (buf.length < 4) return;
   const n = buf.readUInt32LE(0);
-  if (n > 262144) { log('messaggio troppo grande'); return reply({ ok: false, err: 'troppo grande' }); }
+  if (n > 32e6) { log('messaggio troppo grande'); return reply({ ok: false, err: 'troppo grande' }); }
   if (buf.length < 4 + n) return;
   process.stdin.pause();
   let m = null;
@@ -66,6 +67,10 @@ process.stdin.on('data', (d) => {
   if (m && typeof m.stato === 'string') { // stato della finestra TR per il watchdog (accesso richiesto, dati aggiornati)
     try { fs.writeFileSync(path.join(dir, 'app-stato.json'), JSON.stringify({ t: Date.now(), titolo: m.stato.slice(0, 200) })); } catch (e) { /* disco */ }
     return reply({ ok: true });
+  }
+  if (m && m.dati && Array.isArray(m.dati.righe)) { // dati ETF per la verifica a parte: solo su questo PC
+    try { fs.writeFileSync(path.join(dir, 'dati-etf.json'), JSON.stringify(m.dati)); return reply({ ok: true, righe: m.dati.righe.length }); }
+    catch (e) { log('dati ETF: ' + e.message); return reply({ ok: false, err: e.message }); }
   }
   if (m && m.test && typeof m.test === 'object') {
     let r; try { r = onTest(m.test); } catch (e) { log('verifica: ' + e.message); r = { ok: false, err: e.message }; }

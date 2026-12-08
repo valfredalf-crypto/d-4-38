@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612081647
+// @version      5.1.202612081714
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -812,6 +812,8 @@
   //    obbligazionari e leva); prezzo vs SMA 200G > +5% 2, 0..+5% 1, < 0 0; posizione nel range 52S > 50% 2, 25-50% 1,
   //    < 25% 0. Giudizio: >= 5 molto conveniente, 3-4 conveniente, <= 2 caro. Parametro senza dato: totale riportato in
   //    proporzione sul massimo (servono azioni 3 parametri su 4, ETF 2 su 3).
+  // ETF DALL'8/12/2026: valgono solo la scala a 3 parametri e la % di etfPct (vedi convScore). Il margine
+  // pesato e la regola "evitare" qui sotto non si applicano piu agli ETF.
   // 2) MARGINE PESATO (sezione 3 differenze + tabella "Parametri classificati per impatto sul guadagno netto"): ogni
   //    elemento 2/1/0 punti (soglie della sezione 4 dove il documento le da, altrimenti regola di lettura: favorevole 2,
   //    sfavorevole 0). Il peso del parametro d'impatto per l'orizzonte scelto (6 mesi-1 anno / 3 anni / 5 anni) va alla
@@ -912,7 +914,6 @@
   const terPts = (pe, t) => (pe === null ? null : pe <= 0 ? 0 : !t ? null : pe < t[0] ? 2 : pe < t[1] ? 1 : 0);
   // pesi % per orizzonte [6 mesi-1 anno, 3 anni, 5 anni] (tabella utente "Parametri classificati per impatto sul guadagno netto")
   const CONV_W = {"s":{"att":[40,40,40],"val":[24,18,12],"eps":[12,18,21],"vol":[12,9,6],"qual":[6,9,12],"div":[6,6,9]},"e":{"att":[40,40,40],"val":[21,21,21],"trend":[18,15,12],"vol":[15,12,9],"ter":[6,12,18]}};
-  const CONV_GN = { att: 'Rialzo atteso', val: 'Valutazione', eps: 'Crescita EPS', vol: 'Volatilita', qual: 'Qualita', div: 'Dividendo', trend: 'Trend', ter: 'TER' };
   // elementi: { n, d: 'su'|'giu', f: formula con i valori, v: valore, pt: 2/1/0/null (null = dato mancante, escluso),
   //   s4: parametro della scala a punti (sezione 4), g: parametro della tabella d'impatto (null = peso 0) }
   const oraFmt = new Intl.DateTimeFormat('it-IT', { hour: '2-digit', minute: '2-digit' });
@@ -1001,6 +1002,9 @@
   }
   const CONV_J = { s: [[7, 'molto conveniente', '#0a6b2f'], [5, 'conveniente', '#138a43'], [3, 'nella media', '#b86e00'], [-1, 'caro', '#d32f2f']],
     e: [[5, 'molto conveniente', '#0a6b2f'], [3, 'conveniente', '#138a43'], [-1, 'caro', '#d32f2f']] };
+  // % degli ETF: [punti da, punti a, % da, % a] per ogni giudizio della scala
+  const ETF_FASCE = [[5, 6, 75, 100], [3, 5, 40, 75], [0, 3, 0, 40]];
+  const etfPct = (sc, marg) => { const f = ETF_FASCE.find((x) => sc >= x[0]); return Math.round((f[2] + (f[3] - f[2]) * (Math.min(1, (sc - f[0]) / (f[1] - f[0])) + marg) / 2) * 100) / 100; };
   // somma della scala a punti: parametri con il dato; per le azioni prezzo obiettivo e range mancanti valgono 0 punti
   function tabSomma(L, etf) {
     const s4 = L.filter((x) => x.s4 && x.pt !== null), full = etf ? 6 : 8;
@@ -1008,36 +1012,34 @@
     const pts = s4.reduce((a, x) => a + x.pt, 0), maxA = (s4.length + manca) * 2;
     return { full, pts, maxA, sc: s4.length >= (etf ? 2 : 3) ? Math.round(pts / maxA * full * 10) / 10 : null };
   }
-  // { L, sc: punteggio sezione 4 (riportato sul massimo), full, pts, maxA, giud, col, wpct: margine pesato % (azioni: la tabella in %), G, evita, key }
+  // { L, sc: punteggio della scala (riportato sul massimo), full, pts, maxA, giud, col, wpct: % (azioni: la tabella in %; ETF: fascia, punti e margine), marg, evita, key }
   function convScore(r, orizz) {
     const L = convParams(r);
     if (!L) return null;
     const etf = isEtfRow(r), { full, pts, maxA, sc } = tabSomma(L, etf);
     const j = sc === null ? null : CONV_J[etf ? 'e' : 's'].find((x) => sc >= x[0]);
-    const hh = orizz === undefined ? selH : orizz, hc = hh <= 1 ? 0 : hh === 2 ? 1 : 2, W = CONV_W[etf ? 'e' : 's'];
+    // ETF (utente 8/12/2026, «SOLO PER ETF»): la convenienza si stabilisce con i 3 parametri della scala e basta (P/E a
+    // terzili, range 52 settimane, rialzo atteso 12 mesi). La % sta nella fascia del giudizio (caro 0-40, conveniente 40-75,
+    // molto conveniente 75-100); dentro la fascia salgono i punti e il margine, in parti uguali. Il margine va da 0 (rialzo
+    // atteso -10% o meno) a 1 (+30% o piu), cosi a parita di punti chi ha piu spazio per salire ha la % piu alta
+    const att = etf ? L.find((x) => x.n === 'Rialzo atteso 12 mesi') : null;
+    const marg = att && att.v !== null ? clamp((att.v + 10) / 40, 0, 1) : null;
+    const wpct = !etf ? (sc === null ? null : Math.round(pts / maxA * 1000) / 10)
+      : sc === null || marg === null ? null : etfPct(sc, marg);
     const G = [];
-    let P = 0, M = 0, nW = 0;
-    for (const g of etf ? Object.keys(W) : []) {
-      const el = L.filter((x) => x.g === g && x.pt !== null);
-      const w = W[g][hc];
-      if (!el.length) { G.push({ g, w, m: null }); continue; }
-      const mp = el.reduce((a, x) => a + x.pt, 0) / el.length;
-      G.push({ g, w, m: mp });
-      P += w * mp / 2; M += w; nW += el.length;
-    }
-    const wpct = !etf ? (sc === null ? null : Math.round(pts / maxA * 1000) / 10) : M > 0 && nW >= 3 ? Math.round(P / M * 1000) / 10 : null;
-    if (sc === null && wpct === null && etf) return null; // azioni: senza tabella resta n.d. (nel punteggio la parte senza dati vale la meta)
+    // senza almeno 2 dei 3 parametri anche l'ETF resta n.d. (nel punteggio la parte senza dati vale la meta)
+    if (etf && sc === null && !perf[String(r.isin || r.id)]) return null; // dati non ancora arrivati: «…», non «n.d.»
     const pn = L.find((x) => x.n === 'Premio netto');
-    const evita = !!pn && pn.v !== null && pn.v < 0;
-    const key = (sc === null ? -1 : sc) * 1000 + (wpct === null ? 0 : wpct) - (evita ? 1e6 : 0);
-    // quota del peso coperta da dati (obbligazionari: la valutazione col P/E non si applica) e premio netto: servono al punteggio
+    const evita = !etf && !!pn && pn.v !== null && pn.v < 0;
+    // ordine: azioni per punti e poi %; ETF per la % (100% = 6.000), chi non ha la % sta sotto tutti quelli che l'hanno
+    const key = etf ? (wpct !== null ? wpct * 60 : sc === null ? 0 : sc - 10) : (sc === null ? -1 : sc) * 1000 + (wpct === null ? 0 : wpct) - (evita ? 1e6 : 0);
+    // quota dei parametri con il dato (obbligazionari: il P/E non si applica) e premio netto: servono al punteggio
     const bondE = etf && isBondEtf(r);
-    const tot = Object.keys(W).reduce((a, g) => a + (bondE && g === 'val' ? 0 : W[g][hc]), 0);
     const porta = etf ? null : azPorta(r);
-    return { L, sc, full, pts, maxA, giud: j ? j[1] : null, col: j ? j[2] : '', wpct, G, hc, evita, etf, key, pct: key, porta,
-      cov: !etf ? Math.min(1, maxA / full) : tot > 0 ? Math.min(1, M / tot) : 1, prem: pn && pn.v !== null ? pn.v : null };
+    return { L, sc, full, pts, maxA, giud: j ? j[1] : null, col: j ? j[2] : '', wpct, marg, G, evita, etf, key, pct: key, porta,
+      cov: Math.min(1, maxA / (bondE ? 4 : full)), prem: pn && pn.v !== null ? pn.v : null };
   }
-  // valore della colonna (ordinamento): punteggio, a parita margine pesato; "evitare" sotto tutti
+  // valore della colonna (ordinamento): azioni punti e poi %, "evitare" sotto tutti; ETF la %
   const convCalc = (c) => !!c && (c.sc !== null || c.wpct !== null || c.evita);
   const convPct = (r) => { const c = convScore(r); return c ? (convCalc(c) ? c.key : null) : (r && perf[String(r.isin || r.id)] ? null : undefined); };
   window.__trsortConv = (r) => ({ s: convScore(r), man: convMan, peTerS, peTerE: terPeers().pe });
@@ -1057,17 +1059,26 @@
     if (cs.porta && !cs.porta.ok) o.push('NON ad alto rendimento: ' + cs.porta.no.join(', '));
     if (cs.evita) o.push('EVITARE: premio netto negativo, rende meno di un titolo di Stato dopo le tasse (sezione 5).');
     o.push('(↑ meglio alto, ↓ meglio basso, → punti da 0 a 2)');
-    o.push('SCALA DEL PREZZO (sezione 4): ' + (cs.sc === null ? 'n.d. (dati insufficienti)' : convNum(cs.pts) + ' su ' + cs.maxA + (cs.maxA !== cs.full ? ', cioè ' + convNum(cs.sc) + ' su ' + cs.full : '')));
+    o.push((cs.etf ? 'PREZZO LIVE, 3 parametri: ' : 'SCALA DEL PREZZO (sezione 4): ') + (cs.sc === null ? 'n.d. (dati insufficienti)' : convNum(cs.pts) + ' su ' + cs.maxA + (cs.maxA !== cs.full ? ', cioè ' + convNum(cs.sc) + ' su ' + cs.full : '')));
     for (const x of L) if (x.s4) o.push(' ' + (x.n === 'P/E (terzili)' ? '↓' + x.f.replace(' ETF confrontati', ' ETF').replace(' azioni confrontate', ' azioni') + (x.pt === null ? '' : ' →' + x.pt) : convBreve(x)));
-    if (cs.etf) o.push('MARGINE PESATO ' + ['6 mesi', '1 anno', '3 anni', '5 anni'][selH] + ': ' + (cs.wpct === null ? 'n.d.' : convNum(cs.wpct) + '%') + ' (peso nella classifica d\'impatto)');
-    for (const gr of cs.G) o.push(' ' + CONV_GN[gr.g] + ' ' + gr.w + '%: ' + (gr.m === null ? 'n.d. (escluso)' : L.filter((x) => x.g === gr.g).map(convBreve).join(', ')));
-    const oth = L.filter((x) => (cs.etf ? !x.g : true) && !x.s4);
-    if (oth.length) o.push((cs.etf ? 'Senza peso: ' : 'Altri dati (fuori dalla tabella): ') + oth.map(convBreve).join(', '));
+    if (cs.etf) {
+      o.push('5-6 molto conveniente, 3-4 conveniente, sotto 3 caro.');
+      if (cs.wpct === null) o.push(cs.sc === null ? 'n.d.: servono almeno 2 dei 3 parametri.' : 'Percentuale n.d.: rialzo atteso non calcolabile.');
+      else {
+        o.push('PERCENTUALE ' + convNum(cs.wpct) + '%: fascia del giudizio (caro 0-40, conveniente 40-75, molto conveniente 75-100).');
+        o.push('Dentro la fascia contano i punti e il margine ' + convNum(cs.marg) + ' (rialzo atteso 12 mesi: 0 se -10% o meno, 1 se +30% o più).');
+        o.push('A parità di punti, più spazio per salire = % più alta.');
+      }
+      if (cs.prem !== null && cs.prem < 0) o.push('Netto a 1 anno sotto un titolo di Stato: nel Punteggio la convenienza pesa poco o nulla.');
+    } else {
+      const oth = L.filter((x) => !x.s4);
+      if (oth.length) o.push('Altri dati (fuori dalla tabella): ' + oth.map(convBreve).join(', '));
+    }
     o.push('Spread ' + (L.sp === null ? 'n.d.' : convNum(L.sp) + '%') + ' · titoli di Stato ' + convNum(convMan.btp) + '% · inflazione ' + convNum(convMan.infl) + '% (clic destro per cambiarli)');
     o.push(L.src + ' · soglie indicative, non garanzie');
     // oltre 1020 si tolgono le parti ripetute, mai la riga con fonte e ora del prezzo
     let t = o.join('\n');
-    for (const [a, b] of [[' (peso nella classifica d\'impatto)', ''], ['EVITARE: premio netto negativo, ', 'EVITARE: '], ['(↑ meglio alto, ↓ meglio basso, → punti da 0 a 2)\n', ''], ['scenario sfavorevole (formula del documento)', 'scenario sfavorevole'], [', range 52S dello screener', ', range screener'], [' (clic destro per cambiarli)', ''], [' · soglie indicative, non garanzie', ' · indicativo']]) if (t.length > 1020) t = t.replace(a, b);
+    for (const [a, b] of [['EVITARE: premio netto negativo, ', 'EVITARE: '], ['(↑ meglio alto, ↓ meglio basso, → punti da 0 a 2)\n', ''], ['scenario sfavorevole (formula del documento)', 'scenario sfavorevole'], [', range 52S dello screener', ', range screener'], [' (clic destro per cambiarli)', ''], [' · soglie indicative, non garanzie', ' · indicativo']]) if (t.length > 1020) t = t.replace(a, b);
     return entro(t);
   }
   // NETTO ATTESO (vademecum utente, 7/12/2026): azioni F5 = dividendo % + crescita EPS media (F3, max 15%) +
@@ -1532,7 +1543,7 @@
   }
   /* PUNTEGGIO 1-10 (utente 7/12/2026, orizzonte 3 anni; in ordine di importanza):
      1) rendimento netto annuo atteso 45% (0% o meno = zero, 15% annuo o piu = tutto; al netto di tasse, spread e
-     correzione per il rischio)  2) convenienza del prezzo 30% (ETF: margine pesato; azioni: la tabella; premio netto negativo = zero)
+     correzione per il rischio)  2) convenienza del prezzo 30% (ETF: punti e margine; azioni: la tabella; premio netto negativo = zero)
      3) rialzo ATTESO a 12 mesi 15% (prezzo + dividendi: -5% = zero, +25% = tutto)  4) altri criteri della scheda 10%.
      1 + 9 x somma. */
   const PUNT_H = 2, ANNUO_MAX = 15; // indice orizzonte "3 anni"; rendimento annuo che vale il massimo
@@ -1551,7 +1562,7 @@
       const A = an === null ? 0 : clamp(an / ANNUO_MAX, 0, 1);
       // convenienza: la parte di peso senza dati vale la meta (prima chi non aveva dati veniva premiato);
       // premio netto negativo ("evitare") = zero, con un passaggio graduale di un punto attorno alla soglia
-      let C = !cs ? 0.5 : cs.wpct !== null ? cs.wpct / 100 * cs.cov + 0.5 * (1 - cs.cov) : cs.sc !== null ? cs.sc / cs.full : cs.etf ? 0 : cs.maxA ? cs.pts / cs.maxA * cs.cov + 0.5 * (1 - cs.cov) : 0.5;
+      let C = !cs ? 0.5 : cs.wpct !== null ? cs.wpct / 100 * cs.cov + 0.5 * (1 - cs.cov) : cs.sc !== null ? cs.sc / cs.full : cs.etf ? 0.5 : cs.maxA ? cs.pts / cs.maxA * cs.cov + 0.5 * (1 - cs.cov) : 0.5;
       const n1 = cs ? null : m2Val(r, 1), prem = cs ? cs.prem : typeof n1 === 'number' ? n1 - convMan.btp * 0.875 : null;
       if (prem !== null) C *= clamp(prem + 0.5, 0, 1);
       if (!es || es.Tot === null) C = 0; // rialzo non calcolabile: non deve superare chi ha un netto calcolato
@@ -1676,7 +1687,7 @@
   const puntTesto = (x, criteri, r) => 'Punteggio ' + String(x.score).replace('.', ',') + '/10\n' +
     (r ? '\n' + schedaTip(r) + '\n\nCome si forma il punteggio:\n' : '') +
     '1) 45% Netto annuo atteso (3 anni, tolti rischio, tasse, spread): ' + (x.an === null ? 'n.d.' : fmtN(x.an) + '% = ' + euroTxt(x.an) + ' l\'anno su 10.000 €') + '\n' +
-    '2) 30% Convenienza prezzo: ' + (x.cs ? convTxt(x.cs) : 'n.d.') + '\n' +
+    '2) 30% Convenienza prezzo: ' + (x.cs ? convTxt(x.cs) + (x.cs.etf && x.cs.prem !== null && x.cs.prem < 0 ? ' (qui ridotta: rende meno di un titolo di Stato)' : '') : 'n.d.') + '\n' +
     '3) 15% Rialzo atteso: ' + (x.ra ? raRiga(x.ra) + ' (12 mesi con dividendi ' + fmtN(x.tot) + '%)' : 'n.d.') + '\n4) 10% ' + criteri;
   // base della selezione 2 (0..1): ETF criteri della tabella, azioni percentile dei parametri; null = non valutabile
   function baseM2(r) {
@@ -2925,7 +2936,7 @@
   // convenienza del prezzo di ogni strumento in portafoglio, dal giudizio del documento utente (sezione 4) in 3 livelli:
   // azioni: molto conveniente/conveniente = CONVENIENTE, nella media = MEDIAMENTE CONVENIENTE, caro = SCONVENIENTE;
   // ETF: molto conveniente = CONVENIENTE, conveniente = MEDIAMENTE CONVENIENTE, caro = SCONVENIENTE;
-  // premio netto negativo (regola "evitare" del documento) = SCONVENIENTE in ogni caso.
+  // azioni: premio netto negativo (regola "evitare" del documento) = SCONVENIENTE. ETF: contano solo i 3 parametri.
   const PF_LV = ['SCONVENIENTE', 'MEDIAMENTE CONVENIENTE', 'CONVENIENTE'];
   const PF_EM = ['❌', '🟡', '✅'];
   // motivi in parole semplici: [a favore (punti 2), contro (punti 0)] per ogni parametro del documento
@@ -2948,7 +2959,7 @@
     'Rialzo atteso 12 mesi': ['buon rialzo atteso', 'rialzo atteso scarso']
   };
   // punti anche decimali: a favore da 1,5 in su, contro da 0,5 in giu
-  const pfWhy = (cs, k) => cs.L.filter((x) => x.pt !== null && (k ? x.pt <= 0.5 : x.pt >= 1.5) && PF_WHY[x.n]).sort((a, b) => (a.n === 'Rialzo atteso 12 mesi' ? -1 : b.n === 'Rialzo atteso 12 mesi' ? 1 : 0)).map((x) => (!cs.etf && x.n === 'Posizione nel range 52 settimane' ? ['vicino al minimo di 52 settimane', 'lontano dal minimo di 52 settimane'] : PF_WHY[x.n])[k]);
+  const pfWhy = (cs, k) => cs.L.filter((x) => (!cs.etf || x.s4) && x.pt !== null && (k ? x.pt <= 0.5 : x.pt >= 1.5) && PF_WHY[x.n]).sort((a, b) => (a.n === 'Rialzo atteso 12 mesi' ? -1 : b.n === 'Rialzo atteso 12 mesi' ? 1 : 0)).map((x) => (!cs.etf && x.n === 'Posizione nel range 52 settimane' ? ['vicino al minimo di 52 settimane', 'lontano dal minimo di 52 settimane'] : PF_WHY[x.n])[k]);
   function pfConv(r) {
     let cs = null;
     try { cs = convScore(r); } catch (e) { cs = null; }
@@ -2984,7 +2995,9 @@
       // an = stima degli analisti presente per questo strumento: se cambia, i riferimenti si ripartono (come per il modello)
       const an = (etf ? etfLtC[id] && raUmE !== null : fwdC[id]) ? 1 : 0;
       if (prev && (prev.v !== PF_VER || prev.an !== an)) prev = Object.assign({}, prev, { n1: null, n5: null, cv: null });
-      const e = { an, v: PF_VER, n1: a1 === undefined ? null : a1, n5: a5 === undefined ? null : a5, rk };
+      // cvv 2 = regola ETF a 3 parametri: il livello salvato con la regola vecchia non si confronta (niente avvisi falsi)
+      if (etf && prev && prev.cvv !== 2) prev = Object.assign({}, prev, { cv: null });
+      const e = { an, v: PF_VER, cvv: 2, n1: a1 === undefined ? null : a1, n5: a5 === undefined ? null : a5, rk };
       const cv = pfConv(r);
       e.cv = cv ? cv.lv : null;
       if (cv && prev && prev.cv !== undefined && prev.cv !== null && prev.cv !== cv.lv) { chg.push(PF_EM[cv.lv] + ' ' + nm(r) + ': da ' + PF_LV[prev.cv].toLowerCase() + ' a ' + PF_LV[cv.lv].toLowerCase()); rinvii.push([id, 'cv', prev.cv]); }
@@ -3030,7 +3043,7 @@
       const pro = cs ? pfWhy(cs, 0) : [], contro = cs ? pfWhy(cs, 1) : [];
       const es = raStima(r) || {};
       const out = [(i + 1) + '. ' + nm(r) + (held.has(String(r.isin)) ? ' (ce l’hai)' : ''),
-        '   ' + r.isin + ' · ' + (cs && cs.sc !== null ? convNum(cs.sc) + '/' + cs.full + ' ' + cs.giud + (cs.wpct === null ? '' : ' · ' + (cs.etf ? 'margine ' : '') + convNum(cs.wpct) + '%') + (cs.evita ? ' · rende meno di un titolo di Stato' : '') : 'convenienza n.d.'),
+        '   ' + r.isin + ' · ' + (cs && cs.sc !== null ? convNum(cs.sc) + '/' + cs.full + ' ' + cs.giud + (cs.wpct === null ? '' : ' · ' + convNum(cs.wpct) + '%') + (cs.evita ? ' · rende meno di un titolo di Stato' : '') : 'convenienza n.d.'),
         '   📈 atteso: ' + raRiga([1 / 52, 1 / 12, 0.25, 1].map((h) => raVal(r, h))) + (es.dpaid > 0 ? ' (con cedole ' + pfPct(es.Tot) + ')' : ''),
         '   su 10.000 €: ' + (SEL_Y[selH] === 0.5 ? '6 mesi ' + pfNet(m2Val(r, 0.5)) + ' · ' : '') + '1a ' + pfNet(v1(r)) + ' · 3a ' + pfNet(m2Val(r, 3)) + ' · 5a ' + pfNet(v5(r))];
       if (det > 0 && pro.length) out.push('   ✓ ' + pro.slice(0, det > 1 ? 3 : 2).join(', '));

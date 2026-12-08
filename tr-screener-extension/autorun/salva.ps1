@@ -71,6 +71,14 @@ $code = [IO.File]::ReadAllText((Join-Path $ext 'content.js')).Replace("`r`n", "`
 if ($old.Substring($cut).Trim() -ne $code.Trim()) { $head = $head -replace '(// @version\s+)\S+', ('${1}5.1.' + (Get-Date -Format 'yyyyMMddHHmm')) }
 [IO.File]::WriteAllText($usPath, $head + "`n`n" + $code, $utf8)
 Copy-Item $usPath (Join-Path $D 'tr-screener.user.js') -Force
+# iPhone (utente 8/12/2026): a ogni aggiornamento lo userscript va anche nella cartella «User scripts» di iCloud Drive,
+# quella che l'app Userscripts su iPhone legge da File
+$ic = Join-Path $env:USERPROFILE 'iCloudDrive\User scripts'
+try {
+  if (-not (Test-Path -LiteralPath $ic)) { New-Item -ItemType Directory -Path $ic -Force | Out-Null }
+  Copy-Item $usPath (Join-Path $ic 'tr-screener.user.js') -Force
+  "userscript copiato in iCloud Drive\User scripts"
+} catch { Write-Warning "iCloud Drive non disponibile, userscript non copiato su iPhone: $($_.Exception.Message)" }
 
 # installer a file unico (.exe autoestraente di Windows)
 $work = Join-Path $env:TEMP 'trexe'

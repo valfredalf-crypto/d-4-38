@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612081754
+// @version      5.1.202612081832
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -299,8 +299,75 @@
     'fundamental.priceToFreeCashFlow': 2, 'fundamental.marketCap': 2, 'fundamental.dividendYield': 3, yield: 3,
     'technical.highLowFraction52w': 4, 'technical.highPrice52w': 5, 'technical.lowPrice52w': 6 };
   const LIVE_T0 = (window.performance && performance.timeOrigin) || Date.now(); // solo prezzi TR arrivati in questa sessione
+  // P/E E P/B DEGLI ETF (utente 8/12/2026 «Correggi»). Molti swap riportano in Trade Republic il P/E del paniere di titoli
+  // in garanzia, non quello dell'indice: Amundi 54 su 72 fuori di oltre il 10% dai fisici sullo stesso indice, iShares 4 su
+  // 20. Quindi: swap fuori di oltre il 10% dai fisici sullo stesso indice = mediana dei fisici; swap senza fisico gemello di un
+  // emittente che sbaglia nella maggior parte dei casi controllabili = P/E non usabile; materie prime, VIX e simili = nessun
+  // P/E. La regola si ricalcola dai dati a ogni nuova lista. undefined = dato TR tenuto.
+  const IDX_VIA = /^(nr|tr|gr|cr|net|gross|total|return|index|eur|usd|gbp|chf|jpy|cny|hedged|hdg|eurh|ucits|price|pr|ntr|dtr|euro|currency|daily|tax|monthly)$/;
+  const idxNorm = (r) => String(r.underlyingIndex || '').toLowerCase().replace(/emerging markets?/g, 'em').replace(/health ?care/g, 'healthcare').replace(/\(.*?\)/g, ' ').replace(/[^a-z0-9&]+/g, ' ').split(' ').filter((w) => w && !IDX_VIA.test(w)).join(' ');
+  const COMM_RE = /commodit|metal|futures|carry|enhanced roll|optimi[sz]ed roll|steepen|cmci|bcom/i;
+  const pTxt = (v) => String(r2(v)).replace('.', ',');
+  const medi = (a) => { a = a.slice().sort((x, y) => x - y); const n = a.length; return n % 2 ? a[n >> 1] : (a[n / 2 - 1] + a[n / 2]) / 2; };
+  // niente gemello per ETF con opzioni (buffer, covered call: P/E e range non sono quelli dell'indice) o con un nome che
+  // contraddice l'indice dichiarato da TR (es. «MSCI ACWI» con indice «MSCI World»)
+  const GEM_NO = /buffer|covered call|buy ?write|premium income|option|protect|floor|defined outcome|autocall/i, ACWI = /acwi|all country/i;
+  const gemOk = (r) => !GEM_NO.test(String(r.name || '') + ' ' + String(r.underlyingIndex || '')) && !(ACWI.test(String(r.name || '')) && !ACWI.test(String(r.underlyingIndex || '')));
+  let gem = { src: undefined, pe: new Map(), all: new Map(), iss: new Map(), fix: new Map(), byI: new Map() };
+  // fuori = oltre il 10% dalla mediana dei fisici e oltre il 3% da ognuno di loro
+  const peFuori = (p, g) => Math.abs(p / g.pe - 1) > 0.1 && !g.tutti.some((q) => Math.abs(p / q - 1) <= 0.03);
+  function gemelli() {
+    const src = etfC && etfC.rows;
+    if (gem.src === src) return gem;
+    const pe = new Map(), all = new Map(), iss = new Map(), byI = new Map();
+    for (const r of src || []) {
+      const k = idxNorm(r);
+      if (!k || !gemOk(r)) continue;
+      if (!all.has(k)) all.set(k, []);
+      all.get(k).push(String(r.isin || r.id));
+      byI.set(String(r.isin || r.id), r);
+      if (r.replication === 'Swap' || isBondEtf(r) || isLev(r)) continue;
+      const p = SN0(r, 'peRatio'), b = SN0(r, 'pbRatio');
+      if (!(p >= 3 && p <= 150)) continue;
+      if (!pe.has(k)) pe.set(k, { pe: [], pb: [] });
+      pe.get(k).pe.push(p);
+      if (b > 0) pe.get(k).pb.push(b);
+    }
+    for (const [k, v] of pe) pe.set(k, { pe: medi(v.pe), pb: v.pb.length ? medi(v.pb) : null, n: v.pe.length, tutti: v.pe });
+    for (const r of src || []) {
+      const p = SN0(r, 'peRatio'), g = r.replication === 'Swap' && !isBondEtf(r) && p > 0 && gemOk(r) ? pe.get(idxNorm(r)) : null;
+      if (!g) continue;
+      const I = String(r.issuer || '?'), x = iss.get(I) || { n: 0, off: 0 };
+      x.n++;
+      if (peFuori(p, g)) x.off++;
+      iss.set(I, x);
+    }
+    gem = { src, pe, all, iss, fix: new Map(), byI };
+    return gem;
+  }
+  function peFix(r) {
+    if (!r || !(r.ter !== undefined || r.etfType !== undefined || r.distribution !== undefined)) return undefined;
+    const G = gemelli(), i = String(r.isin || r.id || '');
+    if (G.fix.has(i)) return G.fix.get(i);
+    let out;
+    const p = SN0(r, 'peRatio'), txt = String(r.name || '') + ' ' + String(r.underlyingIndex || '');
+    if (p > 0 && ((!/^(equit|azion)/i.test(String(r.etfType || '')) && COMM_RE.test(txt)) || /\bvix\b/i.test(txt))) {
+      out = { pe: null, pb: null, why: 'materie prime o derivati: il P/E di Trade Republic (' + pTxt(p) + ') non è quello dell\'indice' };
+    } else if (r.replication === 'Swap' && p > 0 && !isBondEtf(r) && gemOk(r)) {
+      const g = G.pe.get(idxNorm(r));
+      if (g && peFuori(p, g)) out = { pe: g.pe, pb: g.pb, why: 'P/E di ' + g.n + ' ETF fisici sullo stesso indice; quello TR dello swap (' + pTxt(p) + ') è del paniere in garanzia' };
+      else if (!g) {
+        const x = G.iss.get(String(r.issuer || '?'));
+        if (x && x.n >= 5 && x.off > x.n / 2) out = { pe: null, pb: null, why: 'swap ' + r.issuer + ' senza ETF fisico sullo stesso indice: il P/E TR (' + pTxt(p) + ') è con ogni probabilità del paniere in garanzia (sbagliato in ' + x.off + ' casi su ' + x.n + ' controllabili)' };
+      }
+    }
+    G.fix.set(i, out);
+    return out;
+  }
   const SN = (r, k) => {
-    const n = SN0(r, k), t = LIVE_K[k];
+    let n = SN0(r, k);
+    const t = LIVE_K[k];
+    if ((k === 'peRatio' || k === 'pbRatio') && n !== null) { const fx = peFix(r); if (fx) { n = k === 'peRatio' ? fx.pe : fx.pb; if (n === null) return null; } }
     if (!t || n === null) return n;
     try {
       const p = perf[String(r.isin || r.id || '')];
@@ -313,7 +380,7 @@
       if (t === 1) return p.px;
       if (t === 2) return n * f;
       if (t === 3) return n / f;
-      if (!(p.nh > 0 && p.rng >= 1)) return n;
+      if (!rngSano(p, String(r.isin || r.id || ''))) return n;
       const H = p.px / p.nh, L = H / p.rng;
       if (t === 5) return H;
       if (t === 6) return L;
@@ -380,7 +447,7 @@
   }
   const etfCPronto = etfLeggi();
   function etfStatic(r) {
-    return !LEV_RE.test(String(r.name || '')); // leva e short: modelli non applicabili
+    return !isLev(r); // leva e short: modelli non applicabili
   }
   // ETF che l'app ha consegnato a ogni scheda (serve a sapere se l'elenco e arrivato tutto: contando tutta la pagina,
   // una scheda riaperta con le sole prime righe risultava completa)
@@ -415,9 +482,41 @@
     return [...m.values()];
   }
   const SEL_Y = [0.5, 1, 3, 5];
+  // RANGE 52 SETTIMANE (utente 8/12/2026 «Correggi»): quello di Trade Republic e rotto se il massimo e oltre 30 volte il
+  // minimo, se il prezzo sta oltre il 25% sopra il massimo, o se risulta sotto il massimo molto piu di quanto lo strumento
+  // sia mai sceso nell'anno (S&P 500 IE00B3YCGJ38: massimo 87 volte il prezzo). Allora vale quello di un ETF sullo stesso
+  // indice con un range sano (la posizione nel range e la stessa); senza gemello, nessun range.
+  function rngSano(p, isin) {
+    if (!p || p.f || !(p.nh > 0) || !(p.rng >= 1) || p.rng > 30 || p.nh > 1.25) return false;
+    const e = trC[isin], dd = e && e.y && typeof e.y.dd === 'number' ? Math.abs(e.y.dd) : null;
+    return !(dd !== null && (1 - p.nh) * 100 > dd + 25);
+  }
+  // classe coperta in una valuta / non coperta: il range 52 settimane cambia (S&P 500: ~77% non coperto, ~55% coperto EUR).
+  // null = gestione attiva o «enhanced»: nessun gemello affidabile
+  function rngTag(r) {
+    const t = (String(r.name || '') + ' ' + String(r.underlyingIndex || '')).toLowerCase();
+    if (/\bactive\b|enhanced|premium|equal weight/.test(t)) return null;
+    if (!/hedg|\bhdg\b|\b(eur|usd|chf|gbp|jpy)h\b/.test(t)) return 'U';
+    const c = t.match(/\b(eur|usd|chf|gbp|jpy|sek|mxn|cad|aud)h?\b/g);
+    return 'H' + (c ? [...new Set(c.map((x) => x.slice(0, 3)))].sort().join('') : '?');
+  }
+  function rngDi(isin, r) {
+    const p = perf[isin];
+    if (!p || p.f || !(p.nh > 0) || !(p.rng >= 1)) return null;
+    if (rngSano(p, isin)) return { nh: p.nh, rng: p.rng, da: null };
+    if (!r || !(r.ter !== undefined || r.etfType !== undefined || r.distribution !== undefined) || !gemOk(r)) return null;
+    const tag = rngTag(r), G = gemelli(), ok = [];
+    if (tag === null || isLev(r)) return null;
+    for (const j of G.all.get(idxNorm(r)) || []) {
+      const g = G.byI.get(j);
+      if (j !== isin && g && rngSano(perf[j], j) && !isLev(g) && rngTag(g) === tag) ok.push(j);
+    }
+    if (!ok.length) return null;
+    return { nh: medi(ok.map((j) => perf[j].nh)), rng: medi(ok.map((j) => perf[j].rng)), da: ok[0], n: ok.length };
+  }
   function etfRangePos(r) {
-    const e = perf[String(r.isin || r.id)];
-    if (!e || e.f || !(e.nh > 0) || !(e.rng > 1)) return null;
+    const e = rngDi(String(r.isin || r.id), r);
+    if (!e || !(e.rng > 1)) return null;
     const lo = 1 / e.rng;
     return clamp((e.nh - lo) / (1 - lo), 0, 1) * 100;
   }
@@ -480,7 +579,7 @@
   const THEME_RE = /cyber|robot|automation|artificial|\bai\b|blockchain|crypto|bitcoin|metaverse|gaming|esport|cloud|clean|hydrogen|battery|lithium|uranium|nuclear|space|defen[cs]|cannabis|genom|electric|mobility|digital|innovation|fintech|water|acqua|disrupt|quantum|\b5g\b|internet of things|\biot\b|smart|ageing|aging|millennial|kensho|thematic|megatrend|future|e-commerce|ecommerce|security|semiconductor|biotech|renewable|solar|wind/i;
   function etfKind(r) {
     const txt = [r.name, r.underlyingIndex, r.index, r.sector].filter(Boolean).join(' | ');
-    if (LEV_RE.test(String(r.name || '')) || THEME_RE.test(txt)) return 0;
+    if (isLev(r) || THEME_RE.test(txt)) return 0;
     const sec = String(r.sector || ''), reg = String(r.region || '');
     if (BROAD_RE.test(String(r.underlyingIndex || r.index || r.name || '')) && !NARROW_RE.test(txt)) return 2;
     if (reg === 'Globale' && /tra i diversi settori/i.test(sec) && !/small/i.test(sec)) return 2;
@@ -782,6 +881,9 @@
   //  - tassa sul guadagno finale: 26%, titoli di Stato 12,5%, cripto 33% (dal 2026)
   //  Orizzonti: 3 mesi, 6 mesi, 1 anno, 3 anni, 5 anni. Stima statistica, non una previsione certa.
   const LEV_RE = /(\d(?:[.,]\d)?x\b|\blev\b|leverag|(?<!ultra[- ])\bshort\b(?![- ]?(?:term|termin|duration|maturity|dated|income))|\bdaily\b|inverse|\bultra\b(?![- ]short)|\bbear\b|\bbull\b)/i;
+  // leva scritta solo nell'indice (LevDAX, «2.5 Leveraged», «Daily (x7)»): nell'indice «Daily» e «Short Treasury» non sono leva
+  const LEV_X = /levdax|\blev\b|leverag|\(x\d+\)|\bx\d+\b|\b\d(?:[.,]\d)?x\b|inverse|\bbear\b|\bbull\b|(?<!ultra[- ])\bshort\b(?![- ]?(?:term|termin|bond|treasur|duration|maturity|dated|income|government|gov))/i;
+  const isLev = (r) => !!r && (LEV_RE.test(String(r.name || '')) || LEV_X.test(String(r.name || '') + ' ' + String(r.underlyingIndex || '')));
   const GOV_RE = /(gov|treasur|bund|\bbtp|sovereign|staatsanl|t-bill|gilt|oat\b)/i;
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
   const F = (row, ...keys) => { for (const k of keys) { const v = row[k]; if (v !== null && v !== undefined && v !== '') return v; } return null; };
@@ -879,7 +981,7 @@
     if (terPeer.src === src) return terPeer;
     const m = new Map(), pes = [];
     for (const r of src || []) {
-      if (LEV_RE.test(String(r.name || ''))) continue;
+      if (isLev(r)) continue;
       const pe = SN(r, 'peRatio');
       if (pe >= 3 && pe <= 150 && !isBondEtf(r)) pes.push(pe);
       const k = idxKey(r), t = SN(r, 'ter');
@@ -903,11 +1005,12 @@
     const p = perf[String(r.isin || r.id || '')];
     const sp = etf ? SN(r, 'price') : PX(r);
     const lv = p && !p.f && p.px > 0 && p.t > LIVE_T0 && (!(sp > 0) || Math.abs(p.px / sp - 1) <= 0.15) ? p : null;
-    if (lv && lv.nh > 0 && lv.rng >= 1) { const H = lv.px / lv.nh; return { P: lv.px, H, L: H / lv.rng, src: 'prezzo TR delle ' + oraTxt(lv.t), t: lv.t }; }
+    const rg = rngDi(String(r.isin || r.id || ''), r), daG = rg && rg.da ? ', range 52S ' + (rg.n > 1 ? 'mediano di ' + rg.n + ' ETF gemelli (es. ' + rg.da + ')' : 'dell\'ETF gemello ' + rg.da) + ' (quello Trade Republic di questo ETF è sbagliato)' : '';
+    if (lv && rg) { const H = lv.px / rg.nh; return { P: lv.px, H, L: H / rg.rng, src: 'prezzo TR delle ' + oraTxt(lv.t) + daG, t: lv.t }; }
     const H = etf ? SN(r, 'week52High') : SN(r, 'technical.highPrice52w'), L = etf ? SN(r, 'week52Low') : SN(r, 'technical.lowPrice52w');
     const P = lv ? lv.px : sp;
-    const c = p && !p.f && p.px > 0 && p.nh > 0 && p.rng >= 1 && Date.now() - p.t < 864e5 && (!(sp > 0) || Math.abs(p.px / sp - 1) <= 0.15) ? p : null;
-    if (!(H > 0 && L > 0) && c) { const h2 = c.px / c.nh; return { P: lv ? lv.px : c.px, H: h2, L: h2 / c.rng, src: 'dati TR delle ' + oraTxt(c.t), t: c.t }; }
+    const c = p && !p.f && p.px > 0 && rg && Date.now() - p.t < 864e5 && (!(sp > 0) || Math.abs(p.px / sp - 1) <= 0.15) ? p : null;
+    if (!(H > 0 && L > 0) && c) { const h2 = c.px / rg.nh; return { P: lv ? lv.px : c.px, H: h2, L: h2 / rg.rng, src: 'dati TR delle ' + oraTxt(c.t) + daG, t: c.t }; }
     return { P: P > 0 ? P : null, H: H > 0 ? H : null, L: L > 0 ? L : null, src: lv ? 'prezzo TR delle ' + oraTxt(lv.t) + ', range 52S dello screener' : 'colonne dello screener', t: lv ? lv.t : 0 };
   }
   const pts3 = (v, two, one) => (v === null || v === undefined || !isFinite(v) ? null : two(v) ? 2 : one(v) ? 1 : 0);
@@ -933,7 +1036,8 @@
     if (bond) add('P/E (terzili)', 'giu', 'P/E non significativo per un ETF obbligazionario', null, null, 'val', true);
     else {
       const t = etf ? terPeers().pe : peTerS;
-      add('P/E (terzili)', 'giu', 'P/E ' + fx(pe) + (pe !== null && pe <= 0 ? ' negativo' : '') + (t ? ' - terzili ' + fx(t[0]) + ' / ' + fx(t[1]) + ' su ' + t[2] + (etf ? ' ETF confrontati' : ' azioni confrontate') : ' - terzili non ancora calcolati'), pe, terPts(pe, t), 'val', true);
+      const pf = etf ? peFix(r) : undefined;
+      add('P/E (terzili)', 'giu', 'P/E ' + fx(pe) + (pe !== null && pe <= 0 ? ' negativo' : '') + (pf ? ' (' + pf.why + ')' : '') + (t ? ' - terzili ' + fx(t[0]) + ' / ' + fx(t[1]) + ' su ' + t[2] + (etf ? ' ETF confrontati' : ' azioni confrontate') : ' - terzili non ancora calcolati'), pe, terPts(pe, t), 'val', true);
     }
     if (bond) add('Scarto di valutazione', 'giu', 'P/E non significativo per un ETF obbligazionario', null, null, 'val');
     else if (pe !== null && pe <= 0) add('Scarto di valutazione', 'giu', 'P/E ' + fx(pe) + ': utili negativi', null, 0, 'val');
@@ -1289,7 +1393,9 @@
     const p = perf[isin];
     if (!p || p.f) return null;
     const n = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
-    const w = n(p.w), m = n(p.m), m3 = n(p.m3), y = n(p.y);
+    const st = trC[isin], span = st && st.span > 0 ? st.span : null, giovane = p.y3 === p.y5;
+    // meno di un anno di storia: anche «1 anno» di Trade Republic e il rendimento dalla prima quotazione, non un anno vero
+    const w = n(p.w), m = n(p.m), m3 = n(p.m3), y = (span !== null ? span < 330 : giovane && p.y === p.y3) ? null : n(p.y);
     // salto da raggruppamento di azioni o dato errato: un rialzo non puo superare il rapporto massimo/minimo dell'anno
     const impossibile = (v) => v !== null && p.rng > 1 && 1 + v / 100 > p.rng * 1.15;
     if (w > 150 || m > 400 || m3 > 900 || [w, m, m3].some(impossibile)) return null;
@@ -1300,9 +1406,8 @@
     const G1 = CR.k1 * s / wt;
     // A chi non ha tanta storia Trade Republic mette in «3 anni» e «5 anni» il rendimento dalla prima quotazione (a volte
     // assurdo, +3000%): non sono 3 o 5 anni veri. Uguali fra loro = storia sotto i 3 anni; poi decide la durata dello storico.
-    const st = trC[isin], span = st && st.span > 0 ? st.span : null, giovane = p.y3 === p.y5;
     const y3 = giovane || (span !== null && span < 1050) ? null : p.y3, y5 = giovane || (span !== null && span < 1750) ? null : p.y5;
-    const lunghi = [[p.y, 1], [y3, 3], [y5, 5]].filter(([v]) => n(v) !== null).map(([v, a]) => crSat((Math.pow(1 + Math.max(v, -99) / 100, 1 / a) - 1) * 100));
+    const lunghi = [[y, 1], [y3, 3], [y5, 5]].filter(([v]) => n(v) !== null).map(([v, a]) => crSat((Math.pow(1 + Math.max(v, -99) / 100, 1 / a) - 1) * 100));
     let G2 = lunghi.length ? CR.k2 * lunghi.reduce((a, b) => a + b, 0) / lunghi.length : 0;
     if (G1 < 0 && G2 > 0) G2 *= clamp(1 + G1 / 8, 0, 1);
     if (m3 < 0 && G2 > 0) G2 *= clamp(1 + m3 / 20, 0, 1);
@@ -1328,7 +1433,7 @@
   function raRaw(r) {
     if (!r) return undefined;
     const name = String(F(r, 'name', 'core.shortName') || '');
-    if (isEtfR(r) && LEV_RE.test(name)) return { P: null, Tot: null, leva: true, why: 'Leva/short: modello non applicabile' };
+    if (isEtfR(r) && isLev(r)) return { P: null, Tot: null, leva: true, why: 'Leva/short: modello non applicabile' };
     const x = m2In(r), no = (why) => ({ P: null, Tot: null, why });
     const dist = /distrib/i.test(String(r.distribution || ''));
     if (x.bond) {
@@ -1340,7 +1445,8 @@
         voci: [['Rendimento cedolare', y], ['TER' + (x.ter === null ? ' (stimato)' : ''), -ter]] };
     }
     const cr = raCrescita(String(r.isin || r.id || ''));
-    const senza = x.bad ? 'dato Trade Republic dubbio: ' + x.bad : x.pe === null ? (x.peRaw !== null && x.peRaw <= 0 ? 'utili negativi (P/E < 0)' : 'P/E non disponibile') : null;
+    const pfx = x.etf ? peFix(r) : undefined;
+    const senza = x.bad ? 'dato Trade Republic dubbio: ' + x.bad : x.pe === null ? pfx && pfx.pe === null ? pfx.why : (x.peRaw !== null && x.peRaw <= 0 ? 'utili negativi (P/E < 0)' : 'P/E non disponibile') : null;
     if (senza) {
       // ETF senza P/E o con un dato fuori scala: se il prezzo si conosce, si stima dalla crescita reale (base prudente 3%)
       if (!x.etf || !cr) return no(senza);
@@ -1397,7 +1503,7 @@
     if (G1 > 0 && an.A < 0) { an.A *= clamp(1 - G1 / 12, 0, 1); ridotto = true; }
     const dpaid = x.etf ? (dist ? dy : 0) : dy;
     let P = T(1) - dpaid + an.A + G1;
-    const voci = [['Dividendo' + (x.dy !== null ? '' : x.etf ? ' (stimato)' : ' (nessuno)'), dy], ['Crescita utili' + (!x.etf && epsMean(r) !== null ? ' (EPS medio ' + fmtN(epsMean(r)) + '%)' : '') + (!roeBad ? '' : x.etf ? ' - P/B incoerente, usato 4%' : epsMean(r) === null ? ' - ROE fuori scala, usato 4%' : ' - ROE fuori scala: solo EPS'), g(1)], ['P/E ' + r2(pe) + ' verso equo ' + r2(fair), v]];
+    const voci = [['Dividendo' + (x.dy !== null ? '' : x.etf ? ' (stimato)' : ' (nessuno)'), dy], ['Crescita utili' + (!x.etf && epsMean(r) !== null ? ' (EPS medio ' + fmtN(epsMean(r)) + '%)' : '') + (!roeBad ? '' : x.etf ? ' - P/B incoerente, usato 4%' : epsMean(r) === null ? ' - ROE fuori scala, usato 4%' : ' - ROE fuori scala: solo EPS'), g(1)], ['P/E ' + r2(pe) + (pfx ? ' (ETF fisici sullo stesso indice)' : '') + ' verso equo ' + r2(fair), v]];
     if (x.etf) voci.push(['TER' + (x.ter === null ? ' (stimato)' : ''), -ter]);
     voci.push(...qv, ['Prudenza (lambda ' + String(lam).replace('.', ',') + ' verso 6%)', T(1) - raw(1)]);
     if (an.up !== null) voci.push([(x.etf ? 'Titoli contenuti: ' : 'Analisti' + (an.n ? ' (' + an.n + ')' : '') + ': ') + 'obiettivo ' + fmtN(an.up) + '% (' + (x.etf ? 'ETF tipico ' : 'mediana ') + fmtN(an.um) + '%), peso ' + virg(r2(an.w)) + (ridotto ? ' (ridotto: prezzo in salita)' : ''), an.A]);
@@ -1427,7 +1533,7 @@
     // prezzo live = prezzo Trade Republic in euro (anche se quello della riga dello screener e vecchio o diverso)
     const tr = p && !p.f && p.px > 0 && p.t > LIVE_T0 ? p : null;
     const fresco = k && (!tr || k.t >= tr.t) ? k : null;
-    const px = fresco ? fresco.px : tr ? tr.px : X.P, ora = fresco ? fresco.t : tr ? tr.t : X.t;
+    const px = fresco ? fresco.px : tr ? tr.px : X.P, ora = fresco ? fresco.tt || fresco.t : tr ? tr.t : X.t;
     const no = (why) => ({ t: null, why, etf, px, ora });
     let t = null, e = null, n = null;
     if (etf) {
@@ -1440,7 +1546,7 @@
       t = rif * (1 + e.P / 100);
     } else {
       const tg = SN(r, 'fundamental.targetPrice');
-      if (!(tg > 0)) return 'fundamental.targetPrice' in r ? no('Trade Republic non ha un prezzo obiettivo degli analisti per questa azione') : undefined;
+      if (!(tg > 0)) return 'fundamental.targetPrice' in r ? no('Trade Republic non ha un prezzo obiettivo degli analisti per questa azione') : perf[isin] ? no('dati dello strumento incompleti in Trade Republic') : undefined;
       if (!(px > 0)) return no('prezzo Trade Republic non disponibile');
       // prezzo della riga molto diverso da quello TR (ne oggi ne alla chiusura di ieri): altra valuta, obiettivo in proporzione
       const ieri = tr && typeof tr.d === 'number' && tr.d > -90 ? tr.px / (1 + tr.d / 100) : null;
@@ -1456,6 +1562,7 @@
   }
   const tpFmt2 = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const tpFmt4 = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR', minimumFractionDigits: 4, maximumFractionDigits: 4 });
+  const tpGiorno = new Intl.DateTimeFormat('it-IT', { weekday: 'long', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const tpEur = (v) => (Math.abs(v) < 1 ? tpFmt4 : tpFmt2).format(v);
   const tpVal = (r, segno) => { const z = tpDati(r); return z === undefined ? undefined : z.t === null ? null : r2(segno * z.marg); };
   function paintTp(c, pc, row) {
@@ -1465,7 +1572,7 @@
     let txt = '…', col = '', tip = '';
     if (z && z.t === null) { txt = 'n.d.'; tip = 'Target price non disponibile: ' + z.why; }
     else if (z) {
-      const quando = z.ora ? ' (alle ' + oraTxt(z.ora) + ')' : '';
+      const quando = z.ora ? ' (' + (new Date(z.ora).toDateString() === new Date().toDateString() ? 'alle ' + oraTxt(z.ora) : 'ultimo prezzo: ' + tpGiorno.format(z.ora)) + ')' : '';
       col = z.marg > 0 ? '#138a43' : z.marg < 0 ? '#d32f2f' : '';
       if (pc.diff) {
         txt = (z.diff > 0 ? '+' : '') + tpEur(z.diff) + ' · ' + fmtN(-z.marg) + '%';
@@ -1520,7 +1627,8 @@
     const z = net === null ? null : scenari(r, h);
     if (!z) return { v: null, net };
     const vol = z.sig * Math.sqrt(h) * 100;
-    return { v: r2(net - vol), net, vol, z };
+    const v = r2(net - vol);
+    return { v: Math.max(-100, v), net, vol, z, lim: v < -100 ? v : null };
   }
   const sfUtVal = (r, h) => { const x = sfUt(r, h); return x === undefined ? undefined : x.v; };
   function paintInd(c, pc, row) {
@@ -1559,11 +1667,12 @@
         const uno = (n) => (n > 0 ? '+' : '') + n.toFixed(1).replace('.', ',');
         txt = uno(x.v) + '% · ' + uno(x.net) + ' − ' + x.vol.toFixed(1).replace('.', ',');
         col = x.v >= 0 ? '#138a43' : '#d32f2f';
-        tip = 'Scenario sfavorevole (formula tua) = netto atteso − volatilità, ' + anniTxt(pc.hs) +
-          '\nNetto atteso ' + fmtN(x.net) + '% − volatilità ' + due(x.vol) + '% = ' + fmtN(x.v) + '% (' + euroTxt(x.v) + ' su 10.000 €)' +
+        tip = 'Netto atteso − volatilità (formula tua), ' + anniTxt(pc.hs) +
+          '\nNetto atteso (scenario moderato) ' + fmtN(x.net) + '% − volatilità ' + due(x.vol) + '% = ' + fmtN(x.v) + '% (' + euroTxt(x.v) + ' su 10.000 €)' +
+          (x.lim !== null ? '\nLimitato a −100%: non si può perdere più del capitale (il conto darebbe ' + fmtN(x.lim) + '%).' : '') +
           (pc.hs > 1 ? '\nVolatilità del periodo = annua ' + Math.round(x.z.sig * 100) + '% × radice di ' + pc.hs + ' (il netto è di tutti i ' + pc.hs + ' anni).' : '\nVolatilità annua usata dall\'app: ' + Math.round(x.z.sig * 100) + '%.') +
           '\nPiù alto = meglio.' +
-          '\nNon è lo «sfavorevole» delle colonne Sfavorevole / moderato (1 caso su 10): lì ' + fmtN(x.z.sfav) + '%.' +
+          '\nIl netto è quello dello scenario MODERATO, non dello sfavorevole (che sarebbe ' + fmtN(x.z.sfav) + '%).' +
           '\nStima, non garanzia: si può perdere di più.';
       }
     }
@@ -1573,14 +1682,14 @@
     if (c.title !== tip) c.title = tip;
   }
   // prezzo live: per le righe a schermo con le colonne Target price si richiede il ticker TR (a mercato chiuso ogni 10 minuti)
-  const tkEx = new Map();
+  const tkEx = new Map(), tkKo = new Map();
   let tkBusy = false;
   async function tpTicker() {
     if (tkBusy || !ws || ws.readyState !== 1 || document.hidden) return 0;
     const now = Date.now(), eta = marketOpen(now) ? TP_SEC : 600e3, voglio = new Set();
     document.querySelectorAll('[role="gridcell"][data-column-id^="raTgt"]').forEach((c) => {
       const r = c.closest('[data-row-id]'), i = r && r.getAttribute('data-row-id');
-      if (i && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) && !(liveTk.get(i) && now - liveTk.get(i).t < eta)) voglio.add(i);
+      if (i && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) && !(liveTk.get(i) && now - liveTk.get(i).t < eta) && !(tkKo.get(i) && now - tkKo.get(i) < Math.max(eta, 90e3))) voglio.add(i);
     });
     const lista = [...voglio].slice(0, 80);
     if (!lista.length) return 0;
@@ -1595,7 +1704,8 @@
           if (ex) { tkEx.set(i, ex); if (ex !== 'TIB') tk = await q({ type: 'ticker', id: i + '.' + ex }, 4000); }
         }
         const px = tk && tk.last ? parseFloat(tk.last.price) : NaN;
-        if (px > 0) { liveTk.set(i, { px, t: Date.now() }); presi++; }
+        const tt = tk && tk.last ? Number(tk.last.time) : NaN;
+        if (px > 0) { liveTk.set(i, { px, t: Date.now(), tt: tt > 1e12 && tt <= Date.now() + 6e4 ? tt : null }); tkKo.delete(i); presi++; } else tkKo.set(i, Date.now());
       }
     };
     try { await Promise.all([uno(), uno(), uno(), uno()]); } finally { tkBusy = false; }
@@ -2464,7 +2574,7 @@
           const k = raChiave(r), c = raComp.get(k);
           // composizione gia nota: l'upside si ricalcola senza richieste
           if (c && now - c.t < RA_COMP) { if (!etfLtC[i]) raFondo(i, c.c); continue; }
-          if (presi.has(k) || m2In(r).bond || LEV_RE.test(String(r.name || ''))) continue;
+          if (presi.has(k) || m2In(r).bond || isLev(r)) continue;
           presi.add(k);
         }
         out.push([tipo, i, r, pri]);
@@ -2637,7 +2747,7 @@
     { id: 'raTgtD', calc: (r) => tpVal(r, -1), fmt: 'tp', diff: true, size: 200, label: 'Prezzo live − Target price (€ · %)' },
     { id: 'raTgtM', calc: (r) => tpVal(r, 1), fmt: 'marg', size: 170, label: 'Margine verso il prezzo obiettivo (%)' },
     { id: 'raTgtR', calc: (r) => gp52Val(r), fmt: 'gp', size: 190, label: 'Rapporto guadagno/perdita 52 settimane' },
-    ...[1, 3, 5].map((n) => ({ id: 'raSf' + n, calc: (r) => sfUtVal(r, n), hs: n, fmt: 'sf', size: 210, label: 'Scenario sfavorevole ' + (n === 1 ? '1 anno' : n + ' anni') + ': netto − volatilità (%)' })),
+    ...[1, 3, 5].map((n) => ({ id: 'raSf' + n, calc: (r) => sfUtVal(r, n), hs: n, fmt: 'sf', size: 210, label: 'Netto moderato − volatilità ' + (n === 1 ? '1 anno' : n + ' anni') + ' (%)' })),
     { id: 'ra1w', calc: (r) => raVal(r, 1 / 52), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 settimana (%)' },
     { id: 'ra1m', calc: (r) => raVal(r, 1 / 12), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 mese (%)' },
     { id: 'ra3m', calc: (r) => raVal(r, 0.25), fmt: 'ra', size: 176, label: 'Rialzo atteso 3 mesi (%)' },
@@ -5037,7 +5147,7 @@
     if (etf.length && etf.length >= etfSecN) m2EtfSec(etf);
     const az = await prefAzioni(), cr = await prefCripto();
     const classi = [
-      ['ETF', etf.filter((r) => !LEV_RE.test(String(r.name || ''))).map((r) => [String(r.isin || r.id), r]), false, 1000],
+      ['ETF', etf.filter((r) => !isLev(r)).map((r) => [String(r.isin || r.id), r]), false, 1000],
       ['Azioni', az.map((r) => [String(r.isin || r.id), r]), false, 300],
       ['Cripto', cr.map(([i, nome]) => [i, { isin: i, name: nome }]), true, 10]
     ];

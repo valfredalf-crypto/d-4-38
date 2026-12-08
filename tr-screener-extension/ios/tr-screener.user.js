@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612080858
+// @version      5.1.202612080909
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -2824,7 +2824,7 @@
       if (sid(ast) !== m[1]) continue;
       const st = state.get(ast);
       if (!st) continue;
-      st.key = chiaveOk(o.key); st.dir = o.dir || -1; st.filters = filtriVecchi(o.filters || {}); st.box = null;
+      Object.assign(st, statoSalvato(o)); st.box = null;
       applyView(ast, true);
       try { syncServer(ast); } catch (e) { /* al prossimo giro */ }
       try { updateButton(); } catch (e) { /* idem */ }
@@ -3117,12 +3117,13 @@
       const z = typeof v === 'number' ? scenari(row, pc.hz) : null;
       const uno = (n, segno) => (segno && n > 0 ? '+' : '') + n.toFixed(1).replace('.', ',');
       const t7 = z ? uno(v, 1) + ' · ' + uno(z.mod, 1) + ' / ' + uno(z.sfav, 1) : v === null ? '-' : '…';
+      const due = (n) => n.toFixed(2).replace('.', ',');
       const tip7 = z ? 'Netto atteso a ' + (pc.hz === 1 ? '1 anno' : pc.hz + ' anni') +
         '\nModerato: ' + fmtN(z.mod) + '% = ' + euroTxt(z.mod) +
         '\nSfavorevole: ' + fmtN(z.sfav) + '% = ' + euroTxt(z.sfav) +
-        '\nΔ = ' + uno(z.mod) + ' − ' + uno(Math.abs(z.sfav)) + ' = ' + virg(v) + ' punti = ' + euroTxt(v) +
+        '\nΔ = ' + due(z.mod) + ' − ' + due(Math.abs(z.sfav)) + ' = ' + due(v) + ' punti = ' + euroTxt(v) +
         '\nNella cella: Δ · moderato / sfavorevole (%). Δ = moderato meno lo sfavorevole senza il segno.' +
-        (z.sfav < 0 ? '\nPiù è alto, più il guadagno atteso supera la perdita possibile; negativo = la perdita possibile è maggiore.' : '\nQui anche lo scenario sfavorevole è un guadagno.') +
+        (z.sfav < 0 ? '\nPiù è alto, più il guadagno atteso supera la perdita possibile; negativo = la perdita possibile è maggiore.' : '\nQui anche lo sfavorevole è un guadagno: il Δ è la differenza tra due guadagni (piccolo = scenari vicini).') +
         '\n' + NOTA_SCEN : v === null ? 'Netto atteso non calcolabile per questo strumento' : '';
       if (s7.textContent !== t7) { s7.textContent = t7; s7.style.color = z && z.sfav >= 0 ? '#138a43' : ''; }
       if (c.title !== tip7) c.title = tip7;
@@ -3386,6 +3387,17 @@
     }
     return fl;
   }
+  // stato salvato senza dv: il Δ voleva dire "piu piccolo = meglio". Ora piu alto = meglio: l'ordine su Δ riparte dal piu
+  // alto e le soglie min/max sul vecchio Δ si tolgono. Una volta sola: save() scrive dv.
+  function statoSalvato(o) {
+    const key = chiaveOk(o.key), filters = filtriVecchi(o.filters || {});
+    let dir = o.dir || -1;
+    if (o.dv !== 2) {
+      if (/^expDelta/.test(key || '')) dir = -1;
+      for (const h of [1, 3, 5]) delete filters['expDelta' + h];
+    }
+    return { key, dir, filters };
+  }
   function applyView(ast, force) {
     const st = state.get(ast);
     if (!st) return;
@@ -3449,7 +3461,7 @@
   function save(ast, st) {
     const id = sid(ast);
     if (!id) return;
-    try { localStorage.setItem('trsort.' + id, JSON.stringify({ key: st.key, dir: st.dir, filters: st.filters })); } catch (e) { /* spazio pieno */ }
+    try { localStorage.setItem('trsort.' + id, JSON.stringify({ key: st.key, dir: st.dir, filters: st.filters, dv: 2 })); } catch (e) { /* spazio pieno */ }
   }
 
   function restore(ast) {
@@ -3472,7 +3484,7 @@
     let st = state.get(ast);
     if (st) return st;
     const saved = restore(ast) || {};
-    st = { key: chiaveOk(saved.key), dir: saved.dir || -1, filters: filtriVecchi(saved.filters || {}), orig: null, view: null, box: null, liveDone: false };
+    st = Object.assign(statoSalvato(saved), { orig: null, view: null, box: null, liveDone: false });
     state.set(ast, st);
     registerLive(ast, st);
     if (st.key || activeFilters(st).length) applyView(ast, true);
@@ -4120,7 +4132,10 @@
       const h = SEL_Y[selH];
       // richiesta utente 8/12: in cima non devono esserci solo gli strumenti meno volatili (1, 3 e 5 anni)
       try {
-        const base = ast.props.rows.map((r) => ({ r, s: m2In(r).sig })).filter((z) => z.s > 0);
+        // sulla lista della scheda senza i filtri dell utente: con pochi risultati il controllo non deve saltare
+        let tutte = baseRows(ast);
+        if (isSelEtf(ast)) tutte = tutte.filter((r) => (selVar(ast) === 2 ? m2EtfOk(r, selH) : evalEtf(r, selH).ok));
+        const base = tutte.map((r) => ({ r, s: m2In(r).sig })).filter((z) => z.s > 0);
         if (base.length >= 60) {
           const sg = base.map((z) => z.s).sort((p1, p2) => p1 - p2), terzo = sg[Math.floor(sg.length / 3)];
           let allarme = false;

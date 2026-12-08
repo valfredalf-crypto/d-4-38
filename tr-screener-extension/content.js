@@ -546,6 +546,7 @@
     return n;
   }
   function saveEtfH() { etfHSaved = Date.now(); try { mergeEtfH(); localStorage.setItem('trsort.etfh', JSON.stringify(etfH)); } catch (e) { /* spazio pieno */ } }
+  function senzaMedie(h) { if (h && !h.f) h.s200 = h.sma = h.rsi = h.adr = null; }
   async function fetchHist(isin) {
     const one = (ex) => q({ type: 'aggregateHistoryLight', range: '1y', id: isin + '.' + ex }, 10000);
     let a = await one('TIB');
@@ -554,7 +555,7 @@
       const ex = he && he.exchangeId;
       if (ex && ex !== 'TIB') a = await one(ex);
     }
-    const ag = ((a && a.aggregates) || []).map((x) => ({ h: parseFloat(x.high), l: parseFloat(x.low), c: parseFloat(x.close) })).filter((x) => x.c > 0);
+    const ag = pulisci(((a && a.aggregates) || []).map((x) => ({ h: parseFloat(x.high), l: parseFloat(x.low), c: parseFloat(x.close) })).filter((x) => x.c > 0));
     if (ag.length < 30) {
       const old = etfH[isin];
       // nessuna risposta (rete, riconnessione): lo storico buono resta e si riprova (2 min, dal terzo fallimento 1 ora)
@@ -577,6 +578,7 @@
       rsi: Math.round((l === 0 ? 100 : 100 - 100 / (1 + g / l)) * 100) / 100,
       adr: a20.length >= 10 ? Math.round(a20.reduce((s, x) => s + (x.h / x.l - 1), 0) / a20.length * 1e4) / 100 : null
     };
+    if (trC[isin] && trC[isin].sporco) senzaMedie(etfH[isin]);
   }
   async function etfHistRun() {
     if (etfHBusy || !ws || ws.readyState !== 1 || (!isLeader && (document.visibilityState !== 'visible' || performance.now() < 90e3))) return;
@@ -1321,7 +1323,7 @@
     V *= 1 - costo / 100;
     const gain = V - B;
     const net = r2((V - (gain > 0 ? gain * tGain : 0) - 1) * 100);
-    return { net, b: r2(b), mom: 0, sig, div: r2(e.dpaid), P, band: r2(sig * Math.sqrt(h) * 100 * (1 - tGain)), tDiv, tGain, V, B };
+    return { net, b: r2(b), mom: 0, sig, div: r2(e.dpaid), P, band: r2(sigScen(r, sig, h) * Math.sqrt(h) * 100 * (1 - tGain)), tDiv, tGain, V, B };
   }
   function m2Up(r) { const u = SP(SN(r, 'fundamental.targetPrice'), PX(r)); return u !== null && Math.abs(u) <= 80 ? u : null; }
   function m2Val(r, h) { const n = m2Net(r, h); return n === undefined ? undefined : n && n.net !== null ? n.net : null; }
@@ -1411,12 +1413,30 @@
   const NOTA_BREVE = 'Sfavorevole: in media 1 caso su 10 va peggio. Stime, non garanzie.';
   // Chrome taglia i riquadri oltre 1024 caratteri: si accorcia a fine riga
   const entro = (t) => (t.length <= 1020 ? t : t.slice(0, t.lastIndexOf('\n', 1018)) + '\n…');
+  // La volatilita dell'ultimo anno non resta uguale per anni: dopo un anno agitato (o calmo) torna verso quella di lungo
+  // periodo. Peso dell'ultimo anno sull'orizzonte: 79% a 6 mesi, 63% a 1 anno, 32% a 3, 20% a 5. Senza storico: ultimo anno
+  const sigLunga = (r) => { const e = trC[String(r.isin || r.id || '')]; return e && e.sigL > 0 ? e.sigL : null; };
+  const storiaPiena = (r) => { const e = trC[String(r.isin || r.id || '')]; return !!e && e.span >= 1650; };
+  function sigScen(r, sig, h) {
+    const sl = sigLunga(r);
+    if (sl === null) return sig;
+    const w = (1 - Math.exp(-h)) / h;
+    let s = Math.sqrt(sl * sl + (sig * sig - sl * sl) * w);
+    // con meno di circa 5 anni il "lungo periodo" non contiene abbastanza anni diversi: puo solo alzare il rischio
+    if (!storiaPiena(r)) s = Math.max(sig, s);
+    return isEtfR(r) ? s : Math.max(0.15, s);
+  }
   function scenari(r, h) {
     const n = m2Net(r, h);
     if (!n || n.net === null) return null;
-    const v = n.V * Math.exp(-Z10 * n.sig * Math.sqrt(h));
-    return { mod: n.net, sfav: r2((v - (v > n.B ? (v - n.B) * n.tGain : 0) - 1) * 100) };
+    const con = (s) => { const v = n.V * Math.exp(-Z10 * s * Math.sqrt(h)); return r2((v - (v > n.B ? (v - n.B) * n.tGain : 0) - 1) * 100); };
+    const s = sigScen(r, n.sig, h);
+    const x = m2In(r);
+    return { mod: n.net, sfav: con(s), sig: s, sig1: n.sig, sigL: sigLunga(r), sfav1: con(n.sig), vera: x.sig, fonte: x.sigSrc, breve: !storiaPiena(r) };
   }
+  const volTxt = (z) => 'Volatilità usata: ' + Math.round(z.sig * 100) + '% (' + (z.fonte === 'storico 1 anno' ? 'ultimo anno' : z.fonte) + ' ' + Math.round(z.vera * 100) +
+    '%, lungo periodo ' + (z.sigL === null ? 'n.d.' : Math.round(z.sigL * 100) + '%' + (z.breve ? ' su storia breve' : '')) + (z.sig1 > z.vera + 1e-9 ? ', minimo 15% azioni' : '') + ')' +
+    (Math.abs(z.sfav1 - z.sfav) >= 1 ? '; col solo ultimo anno: ' + fmtN(z.sfav1) + '%' : '');
   // Δ scenari (utente 8/12/2026): guadagno meno perdita = netto moderato meno lo sfavorevole senza segno, in punti
   // (44,5 e -22,0 -> 22,5). Piu alto = meglio. undefined = in caricamento; null = non c'e
   const deltaScen = (r, h) => {
@@ -1476,7 +1496,7 @@
     const x = m2In(r), t = trendTot(r);
     const n1 = m2Net(r, 1), sg = n1 && n1.net !== null ? n1.sig : x.sig;
     const righe = [
-      'Volatilità annua: ' + Math.round(sg * 100) + '% (' + (sg > x.sig + 1e-9 ? 'minimo usato per le azioni; ' + x.sigSrc + ' ' + Math.round(x.sig * 100) + '%' : x.sigSrc) + ')',
+      'Volatilità annua: ' + Math.round(sg * 100) + '% (' + (sg > x.sig + 1e-9 ? 'minimo usato per le azioni; ' + x.sigSrc + ' ' + Math.round(x.sig * 100) + '%' : x.sigSrc) + (sigLunga(r) === null ? '' : '; lungo periodo ' + Math.round(sigLunga(r) * 100) + '%') + ')',
       'Massimo ribasso: ' + ribassoTxt(r, x)
     ];
     righe.push(...scenariRighe(r));
@@ -1615,7 +1635,7 @@
   let trC = {};
   try { trC = JSON.parse(localStorage.getItem('trsort.trend') || '{}') || {}; } catch (e) { trC = {}; }
   const TR_LONG = 12 * 3600e3;
-  const trStale = (e) => { if (e.tl && (e.span === undefined || (e.span < 1750 && e.dda === undefined))) e.tl = Math.min(e.tl, Date.now() - TR_LONG - 1); };
+  const trStale = (e) => { if (e.tl && (e.span === undefined || (e.span < 1750 && e.dda === undefined) || e.pv !== e.tl)) e.tl = Math.min(e.tl, Date.now() - TR_LONG - 1); };
   for (const k of Object.keys(trC)) if (!trC[k] || !/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(k) || Date.now() - (trC[k].tl || 0) > 3 * 86400e3) delete trC[k];
   for (const k of Object.keys(trC)) { const e = trC[k]; trStale(e); if (e.d === null || e.w === null) e.retry = 1; }
   let trChg = false, trBusy = false;
@@ -1645,6 +1665,53 @@
     if (!a) return null;
     return ((a && a.aggregates) || []).map((x) => ({ x: Number(x.time), c: parseFloat(x.close) })).filter((x) => x.c > 0 && x.x > 0).sort((p, q2) => p.x - q2.x);
   }
+  // Punti anomali nello storico TR: un salto grande che rientra con un salto uguale e contrario (es. +20% e ritorno su un
+  // titolo di Stato a 1-3 anni) non e un movimento vero e gonfiava volatilita e ribassi. Si tolgono solo i blocchi in cui
+  // uscita e rientro sono salti singoli speculari e in mezzo il prezzo resta sul livello sbagliato: crolli e rimbalzi veri,
+  // che si muovono per gradi, restano. Soglia: 10 volte il passo mediano dello strumento, almeno 4% (5% settimanale)
+  function pulisci(a) {
+    if (!a || a.length < 10) return a;
+    const passi = [];
+    for (let i = 1; i < a.length; i++) passi.push(Math.abs(Math.log(a[i].c / a[i - 1].c)));
+    const m = passi.sort((p, q2) => p - q2)[Math.floor(passi.length / 2)];
+    const settimanale = (a[a.length - 1].x - a[0].x) / (a.length - 1) > 4 * 864e5;
+    const soglia = Math.max(settimanale ? 0.05 : 0.04, 10 * m);
+    const salto = (x, y) => Math.log(x.c / y.c);
+    let out = [a[0]];
+    for (let i = 1; i < a.length; i++) {
+      const base = out[out.length - 1], J = salto(a[i], base);
+      if (Math.abs(J) > soglia) {
+        // i primi punti sbagliati: il livello nuovo resta, quello iniziale era l'errore
+        if (out.length <= 3 && a.length > i + 8 && a.slice(i + 1, i + 9).every((p) => Math.abs(salto(p, a[i])) < soglia / 2)) { out = [a[i]]; continue; }
+        let rientro = 0;
+        for (let j = i + 1; j < a.length && j <= i + 40; j++) {
+          const R = salto(a[j], a[j - 1]);
+          if (R * J < 0 && Math.abs(R) > 0.75 * Math.abs(J) && Math.abs(salto(a[j], base)) < Math.max(0.15 * Math.abs(J), Math.min(0.35 * Math.abs(J), 2 * m * Math.sqrt(j - i + 1)))) { rientro = j; break; }
+          if (Math.abs(salto(a[j], a[i])) > 0.35 * Math.abs(J)) break;
+        }
+        if (rientro) { out.push(a[rientro]); i = rientro; continue; }
+      }
+      out.push(a[i]);
+    }
+    return out;
+  }
+  // volatilita annua di lungo periodo dallo storico a 5 anni: scarti al quadrato divisi per gli anni coperti (vale con
+  // punti giornalieri o settimanali). I crolli veri contano; si saltano solo i frazionamenti (rapporto intero) e l'assurdo
+  const frazionamento = (lr) => Math.abs(lr) > 1.6 || [2, 3, 4, 5, 8, 10, 20].some((k) => Math.abs(Math.exp(Math.abs(lr)) / k - 1) < 0.02);
+  function sigLungo(a, anni, punti) {
+    if (!a || a.length < (punti || 50)) return null;
+    const anno = 365.25 * 864e5, T = (a[a.length - 1].x - a[0].x) / anno;
+    if (!(T >= (anni || 2.5))) return null;
+    const passi = [];
+    let somma = 0, t = 0;
+    for (let j = 1; j < a.length; j++) {
+      const lr = Math.log(a[j].c / a[j - 1].c), dt = (a[j].x - a[j - 1].x) / anno;
+      if (!frazionamento(lr)) { passi.push([lr, dt]); somma += lr; t += dt; }
+    }
+    if (!(t > T * 0.8)) return null;
+    const mu = somma / t;
+    return Math.round(Math.sqrt(passi.reduce((s9, [lr, dt]) => s9 + (lr - mu * dt) * (lr - mu * dt), 0) / t) * 1e4) / 1e4;
+  }
   async function fetchTrend(isin, long) {
     const o = Object.assign({}, trC[isin] || {});
     const [d1, d5] = await Promise.all([aggr(isin, '1d'), aggr(isin, '5d')]);
@@ -1653,7 +1720,8 @@
     if (d5) o.w = trendOf(d5);
     let ok = !!(d1 && d5);
     if (long) {
-      const [y1, y5] = await Promise.all([aggr(isin, '1y'), aggr(isin, '5y')]);
+      const [y1r, y5r] = await Promise.all([aggr(isin, '1y'), aggr(isin, '5y')]);
+      const y1 = y1r && pulisci(y1r), y5 = y5r && pulisci(y5r);
       const cut = (a, days) => { if (!a || !a.length) return null; const t = a[a.length - 1].x - days * 864e5; return a.filter((p) => p.x >= t); };
       const y1ok = !!y1 && (y1.length >= 8 || !(o.span >= 60));
       if (y1ok) { o.m1 = trendOf(cut(y1, 31)); o.m3 = trendOf(cut(y1, 91)); o.m6 = trendOf(cut(y1, 183)); }
@@ -1673,14 +1741,25 @@
         o.span = y5.length ? Math.round((y5[y5.length - 1].x - y5[0].x) / 864e5) : 0;
         o.y5 = o.span >= 1750 ? trendOf(y5) : null;
         o.dda = tutta ? tutta.dd : null;
-      } else if (y5 && o.dda === undefined) o.dda = null;
-      if (y1 && y5) o.tl = Date.now(); else ok = false;
+        o.sigL = sigLungo(y5);
+      } else if (y5) { if (o.dda === undefined) o.dda = null; if (o.sigL === undefined) o.sigL = null; }
+      // se il giornaliero dice ancora un ribasso a 1 anno impossibile (ben oltre quello di tutto il periodo), volatilita e
+      // andamenti dell'ultimo anno si leggono dallo storico a 5 anni (settimanale)
+      if (y1 && y5) {
+        o.pul = y1r.length - y1.length + (y5r.length - y5.length);
+        o.sporco = 0;
+        if (o.y && typeof o.dda === 'number' && o.y.dd > o.dda * 1.2 + 3) {
+          const a = cut(y5, 366), sw = sigLungo(a, 0.8, 40);
+          if (sw !== null) { o.sig = sw; o.y = trendOf(a); o.m6 = trendOf(cut(y5, 183)); o.m3 = trendOf(cut(y5, 91)); o.m1 = trendOf(cut(y5, 31), 4); o.sporco = 1; senzaMedie(etfH[isin]); }
+        }
+        o.tl = Date.now(); o.pv = o.tl;
+      } else ok = false;
     }
     if (ok) { o.ts = Date.now(); delete o.retry; delete o.fail; }
     else if ((o.fail = (o.fail || 0) + 1) >= 3) { // tre tentativi a vuoto: per questo strumento il grafico non c'e
       if (!d1 && o.d === undefined) o.d = null;
       if (!d5 && o.w === undefined) o.w = null;
-      if (long) { if (o.span === undefined) o.span = 0; if (o.dda === undefined) o.dda = null; o.tl = Date.now() - TR_LONG + 1800e3; } // storico lungo: riprova fra 30 min
+      if (long) { if (o.span === undefined) o.span = 0; if (o.dda === undefined) o.dda = null; if (o.sigL === undefined) o.sigL = null; o.tl = Date.now() - TR_LONG + 1800e3; o.pv = o.tl; } // storico lungo: riprova fra 30 min
       o.ts = Date.now(); delete o.retry; delete o.fail;
     } else o.retry = Date.now() + 120e3;
     trC[isin] = o;
@@ -3108,6 +3187,7 @@
       const tip7 = z ? 'Netto atteso a ' + (pc.hz === 1 ? '1 anno' : pc.hz + ' anni') +
         '\nModerato: ' + fmtN(z.mod) + '% = ' + euroTxt(z.mod) +
         '\nSfavorevole: ' + fmtN(z.sfav) + '% = ' + euroTxt(z.sfav) +
+        '\n' + volTxt(z) +
         '\nΔ = ' + due(z.mod) + ' − ' + due(Math.abs(z.sfav)) + ' = ' + due(v) + ' punti = ' + euroTxt(v) +
         '\nNella cella: Δ · moderato / sfavorevole (%). Δ = moderato meno lo sfavorevole senza il segno.' +
         (z.sfav < 0 ? '\nPiù è alto, più il guadagno atteso supera la perdita possibile; negativo = la perdita possibile è maggiore.' : '\nQui anche lo sfavorevole è un guadagno: il Δ è la differenza tra due guadagni (piccolo = scenari vicini).') +
@@ -4093,6 +4173,18 @@
       add('Celle e riquadri', celle.length ? 'err' : 'ok', celle.length ? celle.length + ' strumenti con problemi: ' + es([...voci].sort((a, b) => b[1] - a[1]).map(([v, q2]) => v + ' x' + q2), 5) + ' (es. ' + es(celle, 3) + ')' : colsFor(0).length + '+ colonne disegnate senza errori per ' + n + ' strumenti');
       add('Netto atteso: convenienza live e massimo ribasso', nc > (n - nb) * 0.7 && nm >= ne * 0.8 ? 'ok' : 'warn', 'convenienza su ' + nc + '/' + (n - nb) + ' non obbligazionari, massimo ribasso dallo storico su ' + nm + '/' + ne + ' ETF');
       const open = marketOpen(Date.now()), ids = [...tutti.keys()], now = Date.now();
+      {
+        const L = ids.map((i) => trC[i]).filter((e) => e && e.sig > 0 && e.sigL > 0);
+        const m = (k) => { const a = L.map((e) => e[k]).sort((p1, p2) => p1 - p2); return a.length ? Math.round(a[Math.floor(a.length / 2)] * 100) : 0; };
+        const em = trC.IE00BKM4GZ66, wo = trC.IE00B4L5Y983, p = (e) => (e && e.sig > 0 ? Math.round(e.sig * 100) + '%/' + (e.sigL > 0 ? Math.round(e.sigL * 100) + '%' : '-') : '-');
+        const Lp = ids.filter((i) => trC[i] && trC[i].pv > 0), quali = (f) => Lp.filter((i) => f(trC[i]));
+        const puliti = quali((e) => e.pul > 0), sett = quali((e) => e.sporco), contra = quali((e) => e.y && typeof e.dda === 'number' && e.y.dd > e.dda * 1.2 + 3);
+        add('Congruita degli storici (1 anno contro 5 anni)', contra.length > ids.length * 0.02 ? 'warn' : 'ok', Lp.length + ' riletti su ' + ids.length + '; punti anomali tolti in ' + puliti.length +
+          (puliti.length ? ' (es. ' + puliti.slice(0, 3).join(', ') + ')' : '') + '; ultimo anno preso dal settimanale: ' + sett.length + '; ancora contraddittori: ' + contra.length +
+          (contra.length ? ' (es. ' + contra.slice(0, 3).join(', ') + ')' : ''));
+        add('Volatilita ultimo anno / lungo periodo', 'ok', L.length + ' con entrambe; mediane ' + m('sig') + '%/' + m('sigL') + '%; ultimo anno oltre 1,4 volte il lungo: ' +
+          L.filter((e) => e.sig > e.sigL * 1.4).length + '; Core MSCI EM ' + p(em) + ', Core MSCI World ' + p(wo));
+      }
       const have = ids.filter((i) => trC[i] && trC[i].d && trC[i].w), fresh = have.filter((i) => !open || now - trC[i].ts < 90 * 60e3);
       const quanti = (d, w) => have.filter((i) => trC[i].d.v >= d && trC[i].w.v >= w).length;
       add('Andamenti 1 giorno e 1 settimana', fresh.length / n >= 0.7 ? 'ok' : 'warn', have.length + ' calcolati su ' + n + ', ' + fresh.length + ' aggiornati; con 1G>=1 e 1S>=0: ' + quanti(1, 0) + '; con 1G>=0 e 1S>=0: ' + quanti(0, 0));

@@ -3523,9 +3523,10 @@
   /* SENTINELLA CALI (utente 8/12/2026): ogni minuto, a mercato aperto, il prezzo live degli strumenti in portafoglio.
      Avviso appena scende dell'1% dal massimo recente (criptovalute 3%), poi ai gradini successivi. Il massimo di
      riferimento riparte quando il prezzo lo supera o risale dell'1,5% dal minimo: ogni nuovo calo viene segnalato. */
-  const CALO_LIV = [1, 2, 3, 5, 7, 10, 15, 20, 30, 40, 50];
+  // utente 8/12/2026 sera: avviso appena inizia a calare, anche se oggi e ancora in rialzo: primo gradino −0,5% (cripto −1%)
+  const CALO_LIV = [0.5, 1, 1.5, 2, 3, 5, 7, 10, 15, 20, 30, 40, 50];
   function caloPasso(prima, px, pre, ora, crypto) {
-    const liv0 = crypto ? 3 : CALO_LIV[0];
+    const liv0 = crypto ? 1 : CALO_LIV[0];
     let s = prima && prima.top > 0 && ora - prima.t < 7 * 864e5 ? Object.assign({}, prima) : { top: Math.max(px, pre || 0), topT: ora, min: px, liv: 0 };
     if (px > s.top || (s.liv && px >= s.min * (crypto ? 1.04 : 1.015))) s = { top: px, topT: ora, min: px, liv: 0 };
     s.min = Math.min(s.min, px);
@@ -3568,19 +3569,19 @@
       }
       if (!visti.length) return;
       const quota = (v) => virg(Math.round(v * 1000) / 1000) + ' €';
-      const riga = (z) => z.nome + ': ' + fmtN(-z.giu) + '% dal massimo (' + quota(z.top) + ' alle ' + caloOra(z.topT, ora) + ') · ora ' + quota(z.px) + (z.oggi === null ? '' : ' · oggi ' + fmtN(z.oggi) + '%');
+      const riga = (z) => z.nome + ': ' + fmtN(-z.giu) + '% dal massimo (' + quota(z.top) + ' alle ' + caloOra(z.topT, ora) + ') · ora ' + quota(z.px) + (z.oggi === null ? '' : ' · oggi ' + fmtN(z.oggi) + '%' + (z.oggi > 0 ? ' (ancora in rialzo sulla chiusura di ieri)' : ''));
       const coda = '\nDati Trade Republic. Non è un consiglio di vendita o acquisto.';
       avvisi.sort((a, b) => b.giu - a.giu);
       if (avvisi.length > 2) pfPush('🔻 ' + avvisi.length + ' strumenti in portafoglio in calo', avvisi.map(riga).join('\n') + coda, 'tr-portafoglio-calo-g' + ora);
-      else for (const z of avvisi) pfPush('🔻 In calo: ' + z.nome, riga(z) + '\nSu 10.000 € investiti: ' + euroTxt(-z.giu) + ' dal massimo\nISIN ' + z.isin + coda, 'tr-portafoglio-calo-' + z.isin);
+      else for (const z of avvisi) pfPush((z.oggi > 0 ? '🔻 Inizia a calare: ' : '🔻 In calo: ') + z.nome, riga(z) + '\nSu 10.000 € investiti: ' + euroTxt(-z.giu) + ' dal massimo\nISIN ' + z.isin + coda, 'tr-portafoglio-calo-' + z.isin);
       if (!nst.attiva) {
         nst.attiva = ora;
-        if (!avvisi.length) pfPush('🛎 Sentinella cali attiva', visti.length + " strumenti in portafoglio controllati ogni minuto. Avviso appena uno scende dell'1% dal massimo recente.\n" + visti.map((z) => z.nome + (z.oggi === null ? '' : ': oggi ' + fmtN(z.oggi) + '%')).join('\n'), 'tr-portafoglio-calo-on');
+        if (!avvisi.length) pfPush('🛎 Sentinella cali attiva', visti.length + " strumenti in portafoglio controllati ogni minuto. Avviso appena uno inizia a calare (−0,5% dal massimo recente), anche se oggi è in rialzo.\n" + visti.map((z) => z.nome + (z.oggi === null ? '' : ': oggi ' + fmtN(z.oggi) + '%')).join('\n'), 'tr-portafoglio-calo-on');
       }
       try { localStorage.setItem('trsort.calo', JSON.stringify(nst)); } catch (e) { /* spazio pieno */ }
     } finally { caloBusy = false; }
   }
-  setInterval(() => { caloControlla().catch(() => { /* al prossimo giro */ }); }, 60e3);
+  setInterval(() => { caloControlla().catch(() => { /* al prossimo giro */ }); }, 30e3);
   setTimeout(() => { caloControlla().catch(() => { /* al prossimo giro */ }); }, 45e3);
   /* NOTIFICHE «BEST PRICE» (utente 8/12/2026 sera): «notifiche immediate quando gli strumenti con variazioni giornaliere
      maggiori del 2% e alto valore di rialzo atteso a breve e lungo termine raggiungono il best price». Scelte dell'utente:

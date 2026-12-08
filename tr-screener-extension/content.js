@@ -1031,14 +1031,16 @@
       return s4.length >= 2 ? s4.reduce((a, x) => a + x.pt, 0) / (2 * s4.length) : null;
     });
   }
-  // massimo ribasso (%) sul periodo piu lungo disponibile nello storico Trade Republic. Con meno di circa 5 anni di
-  // storia vale il piu grande fra quello visto e la stima 2 x volatilita (un fondo giovane non ha ancora visto un calo)
-  function mddOf(r, sig) {
+  // massimo ribasso (%) su tutta la storia disponibile in Trade Republic (al massimo 5 anni). Con meno di circa 5 anni
+  // vale il piu grande fra quello visto e la stima k x volatilita: un fondo giovane non ha ancora visto un calo.
+  // k misurato l'8/12/2026 su 1.700 ETF con 5 anni di storia (mediana ribasso / volatilita): azioni 1,35, obbligazioni 3,5
+  function mddOf(r, sig, bond) {
     const e = trC[String(r.isin || r.id || '')];
     const c = e && ((e.y5 && e.y5.dd !== undefined && e.y5) || (e.y3 && e.y3.dd !== undefined && e.y3) || (e.y && e.y.dd !== undefined && e.y));
-    const oss = c ? Math.abs(c.dd) : 0, storico = !!c && e.span >= 330;
-    if (c && e.span >= 1750) return { v: oss, stima: false, storico };
-    const est = clamp(200 * sig, 5, 60);
+    const tutta = e && typeof e.dda === 'number' ? e.dda : null;
+    const oss = Math.max(c ? Math.abs(c.dd) : 0, tutta === null ? 0 : tutta), storico = (!!c || tutta !== null) && e.span >= 330;
+    if (storico && e.span >= 1750) return { v: oss, stima: false, storico };
+    const est = clamp((bond ? 350 : 135) * sig, 3, 60);
     return oss >= est ? { v: oss, stima: false, storico } : { v: est, stima: true, storico };
   }
   function m2In(r) { return m2Cached(r, 'in', () => m2InRaw(r)); }
@@ -1095,7 +1097,7 @@
     // volatilita: "variance drag" sigma^2/2, al massimo 6% annuo (rendimento corretto per il rischio, richiesta utente)
     const sig = x.etf ? x.sig : Math.max(0.15, x.sig), drag = Math.min(6, sig * sig / 2 * 100);
     // massimo ribasso (solo ETF): 1 punto annuo ogni 20% di ribasso, al massimo 3
-    const mdd = x.etf ? mddOf(r, sig) : null, mddPen = mdd ? Math.min(3, 0.05 * mdd.v) : 0;
+    const mdd = x.etf ? mddOf(r, sig, x.bond) : null, mddPen = mdd ? Math.min(3, 0.05 * mdd.v) : 0;
     const mddRiga = mdd ? ['Massimo ribasso ' + Math.round(mdd.v) + '%' + (mdd.stima ? ' (stimato)' : ''), -mddPen] : null;
     // CIO CHE E TEMPORANEO NON SI RIPETE OGNI ANNO (revisione 8/12/2026). Andamento, convenienza del prezzo e crescita EPS
     // recente: 1° anno intero, 2° meta, 3° un quarto, poi nulla. Prezzo obiettivo, tendenza e prezzo di un ETF
@@ -1422,7 +1424,7 @@
   let trC = {};
   try { trC = JSON.parse(localStorage.getItem('trsort.trend') || '{}') || {}; } catch (e) { trC = {}; }
   for (const k of Object.keys(trC)) if (!trC[k] || !/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(k) || Date.now() - (trC[k].tl || 0) > 3 * 86400e3) delete trC[k];
-  for (const k of Object.keys(trC)) { const e = trC[k]; if (e.span === undefined) delete e.tl; if (e.d === null || e.w === null) delete e.ts; }
+  for (const k of Object.keys(trC)) { const e = trC[k]; if (e.span === undefined || (e.span < 1750 && e.dda === undefined)) delete e.tl; if (e.d === null || e.w === null) delete e.ts; }
   let trChg = false, trBusy = false;
   const TR_LONG = 12 * 3600e3;
   function trendOf(pts, minN) {
@@ -1473,7 +1475,7 @@
       // 3 anni: serve storia di almeno ~3 anni, altrimenti n.d.
       const y3 = cut(y5, 1096);
       if (y5) o.y3 = y3 && y3.length && y5[0].x <= y5[y5.length - 1].x - 1050 * 864e5 ? trendOf(y3) : null;
-      if (y5) { o.span = y5.length ? Math.round((y5[y5.length - 1].x - y5[0].x) / 864e5) : 0; o.y5 = o.span >= 1750 ? trendOf(y5) : null; }
+      if (y5) { o.span = y5.length ? Math.round((y5[y5.length - 1].x - y5[0].x) / 864e5) : 0; o.y5 = o.span >= 1750 ? trendOf(y5) : null; const tutta = trendOf(y5); o.dda = tutta ? tutta.dd : null; }
       if (y1 && y5) o.tl = Date.now(); else ok = false;
     }
     if (ok) { o.ts = Date.now(); delete o.retry; delete o.fail; }

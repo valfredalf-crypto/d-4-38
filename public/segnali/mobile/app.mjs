@@ -86,6 +86,7 @@ function showTargetPerformance(card,scenario,historical=false){
       (Number.isFinite(scenario.buyQty)?units(scenario.buyQty)+' unità di ':'')+buyLabel+' per '+euro(capital)+' complessivi.'));
   }
   box.append(node('p','Importi dopo costi e imposte. Le percentuali tra parentesi si riferiscono al valore delle quote da vendere'+(gross>0?' ('+euro(gross)+').':'.'),'meta'));
+  box.append(node('p','Stima di prezzo. Dividendi monetari e interessi sulla liquidità esclusi.','meta'));
   if(scenario.taxBasisKnown===false)box.append(node('p','Costo fiscale sconosciuto: la stima ipotizza zero plusvalenza sulla vendita.','meta'));
   const scroll=node('div',undefined,'forecast-scroll');scroll.tabIndex=0;scroll.setAttribute('role','region');scroll.setAttribute('aria-label','Guadagni netti a cinque orizzonti');
   const table=node('table',undefined,'primary-net-table'),head=table.createTHead().insertRow(),first=node('th','Scenario');first.scope='col';head.append(first);
@@ -135,7 +136,6 @@ function showTargetPerformance(card,scenario,historical=false){
   details.append(node('h4','Solo titolo acquistato'),node('p','Guadagno netto sul capitale reinvestito'+(capital>0?' di '+euro(capital):'')+', commissione di acquisto inclusa.','meta'));
   for(const [label,result] of targetRows)details.append(node('p',label+' · '+result,'meta'));
   for(const map of [notes,sourceNotes])for(const [message,periods] of map)details.append(node('p',periods.join(', ')+' · '+message,'meta'));
-  if(records.some(entry=>entry?.incomeBasis==='price_only'))details.append(node('p','Le stime escludono i dividendi monetari.','meta'));
   box.append(details);card.append(box);return details;
 }
 
@@ -236,7 +236,7 @@ function switchCards(parent,rows,opened,historical,ranking){
         populated=true;
         const now=Date.now(),old=historical||!usableBook(r,now);
         const decision=old?'Simulazione storica. Per una nuova valutazione occorrono prezzi aggiornati.':
-          r.decision==='conditional_review' && r.saleVenueConfirmed!==false?'Cambio da valutare nelle condizioni simulate.':'Il mantenimento supera il cambio nei controlli del modello.';
+          r.decision==='conditional_review' && r.saleVenueConfirmed!==false?'Cambio da valutare nelle condizioni simulate.':'Il modello non ha confermato un vantaggio del cambio.';
         body.append(node('p',decision,'meta'));
         addSwitchDetail(body,r,key,opened,now,old);
       }
@@ -263,7 +263,7 @@ function renderPositionAlternatives(root,plan,days,opened){
     if(live.length){
       for(const r of live)nextScenarioExpiry=Math.min(nextScenarioExpiry,r.quoteAt+120000);
       const worthReview=group.decision!=='keep' && live.some(r=>r.decision==='conditional_review' && r.saleVenueConfirmed!==false && r.incrementalEUR>0);
-      section.append(node('p',worthReview?'Valuta le alternative che superano i controlli su netto e rischio.':'Mantieni nelle ipotesi del modello. Le alternative sotto non superano tutti i controlli.'));
+      section.append(node('p',worthReview?'Valuta le alternative che superano i controlli su netto e rischio.':'Mantieni. Il modello non ha confermato un vantaggio del cambio.'));
       switchCards(section,live,opened,false,usesCommonLot(group)?rows:null);
     }else if(!rows.length){
       section.append(node('p',group.reason||'Nessuna vendita simulata ha un acquisto finanziabile e due stime confrontabili.'));

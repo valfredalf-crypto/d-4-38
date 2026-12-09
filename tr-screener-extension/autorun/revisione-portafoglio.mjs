@@ -6,6 +6,7 @@ const nativeRoot = path.dirname(fileURLToPath(import.meta.url));
 const HALF_HOUR = 1800000;
 const names = ['ETF selezione 2','Azioni selezione 2'];
 const euro = n => new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR'}).format(n);
+const timeRome=t=>new Intl.DateTimeFormat('it-IT',{timeZone:'Europe/Rome',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).format(t);
 const pct = n => new Intl.NumberFormat('it-IT',{maximumFractionDigits:1}).format(n)+'%';
 const finite=Number.isFinite;
 const tidy=s=>String(s||'').replace(/[\r\n\t]+/g,' ').trim();
@@ -99,6 +100,12 @@ export async function buildReview({source,refs,market,markets,context,asOf,root,
   if(candidate && finite(candidate.netEUR) && finite(candidate.p10EUR)){
    detail+=' Scenario su 5.000 € nuovi a 1 anno: media '+euro(candidate.netEUR)+', 10° percentile '+euro(candidate.p10EUR)+'.';
   }
+  const venue=(context?.observations||[]).find(x=>x.kind==='venue_reference' && x.isin===p.id &&
+    x.corroboration?.matchingPrice===true && x.currency==='EUR' && finite(x.value) && x.value>0);
+  const observedAt=typeof venue?.observedAt==='number'?venue.observedAt:Date.parse(venue?.observedAt);
+  if(venue && fresh(observedAt,asOf,7*86400000)){
+   detail+=' Riferimento Milano '+euro(venue.value)+' del '+timeRome(observedAt)+'; sede diversa da TIB.';
+  }
   positions.push({isin:p.id,name:tidy(p.name||p.id),action,detail,alternative,marketValueEUR:p.marketValueEUR,weightPct:weight*100,sourceScenario:candidate});
  }
  const news=(Array.isArray(context?.items)?context.items:[]).filter(item=>{
@@ -108,7 +115,7 @@ export async function buildReview({source,refs,market,markets,context,asOf,root,
  const bookCoverage=allowedRows.filter(r=>fresh(r.quoteAt,asOf,120000)).length;
  const summary=!panelOK||!valid?'Portafoglio da aggiornare dal PC.':(recent?'Portafoglio letto dal PC. ':'Ultimo portafoglio disponibile. ')+
   held.length+' posizioni, titoli '+euro(total)+'. '+(cash===null?'Liquidità non rilevata.':'Saldo '+euro(cash)+', spendibile '+euro(Math.max(cash,0))+'.');
- const coverage=bookCoverage+' alternative delle due schede con book recente nel confronto. '+
+ const coverage='Classifica limitata alle alternative rivalutate con book recente ('+bookCoverage+' a 1 anno). '+
   (held.some(p=>p.costBasisKnown!==true)?'Costo fiscale mancante per una o più vendite. ':'')+
   (news.length?'Notizie con fonte e data.':'Nessuna notizia recente verificata in questo ciclo.');
  return {slotAt,asOf,sourceAt:stamped?sourceAt:null,positions,summary,coverage,news,screenCoverage,opportunities,marketContext:context||null,portfolioFresh:recent};

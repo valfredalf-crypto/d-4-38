@@ -263,7 +263,7 @@ process.stdin.on('data', (d) => {
   try { m = JSON.parse(buf.subarray(4, 4 + n).toString('utf8')); } catch (e) { m = null; }
   if(m?.mobileCompanion){
     const {role,phase}=m.mobileCompanion;
-    const allowed={board:['requested'],worker:['created','reused','create_failed'],companion:['loaded','waiting_header','opening_investimenti','opening_widget','opening_conto_titoli','portfolio_visible','reconciliation_pending','captured','unmanaged']};
+    const allowed={board:['requested'],worker:['created','reused','create_failed','waiting_login','login_recovered'],companion:['loaded','waiting_header','opening_investimenti','opening_widget','opening_conto_titoli','portfolio_visible','reconciliation_pending','captured','unmanaged']};
     if(!Object.hasOwn(allowed,role) || !allowed[role].includes(phase))return reply({ok:false,err:'fase non riconosciuta'});
     try{
       const folder=path.join(dir,'mobile','private');

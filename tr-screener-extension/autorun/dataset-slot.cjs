@@ -29,4 +29,23 @@ function beginDatasetSlot(directory,at=Date.now()){
  const completed=lastCompleted(logs,at);if(completed){release();return {at,slotAt,existing:completed,status:'already_verified'};}
  return {at,slotAt,status:'claimed',release};
 }
-module.exports={beginDatasetSlot};
+function recordDatasetComparison(directory,report){
+ const logs=path.join(directory,'verifiche-codex'),at=Date.parse(report.checkedAt);
+ const older=fs.readdirSync(logs).filter(n=>/^verifica-\d+\.json$/.test(n)&&Number(n.slice(9,-5))<at).sort().reverse();
+ const prior=older.length?json(path.join(logs,older[0])):null;
+ const keys=new Set([...Object.keys(prior?.anomalies||{}),...Object.keys(report.anomalies||{})]),changes=[];
+ for(const anomaly of keys){const before=prior?.anomalies?.[anomaly]??0,after=report.anomalies?.[anomaly]??0;if(before!==after)changes.push({anomaly,before,after});}
+ const entry={status:'completed',slotAt:report.slotAt,checkedAt:report.checkedAt,previousCheckedAt:prior?.checkedAt??null,exportId:report.exportId,
+  exportAsOf:report.exportAsOf,exportUnchanged:prior?prior.exportId===report.exportId&&prior.sha256===report.sha256:null,rows:report.rows,byType:report.byType,
+  numericComparisons:report.comparisons,anomalies:report.anomalies,changes,sourceErrors:report.sourceErrors,quoteTimeMissing:report.quoteTimeMissing,
+  oldQuotes:report.quoteAgeAbove15m,cryptoForecast:report.forecast?.['crypto.1y']??null,wholeCatalog:report.globalCatalogComplete,
+  quotePricesIndependentlyValidated:false,outcomesValidated:false};
+ fs.writeFileSync(path.join(logs,'confronto-slot-'+at+'.json'),JSON.stringify(entry,null,2),{flag:'wx',mode:0o600});
+}
+function failureReceipt(directory,execution){
+ process.once('uncaughtExceptionMonitor',error=>{try{
+  const value={status:'not_executed',slotAt:execution.slotAt,attemptedAt:execution.at,failedAt:Date.now(),reason:String(error?.message??'Verifica interrotta').slice(0,260)};
+  fs.writeFileSync(path.join(directory,'verifiche-codex','non-eseguita-'+execution.at+'-'+process.pid+'.json'),JSON.stringify(value,null,2),{flag:'wx',mode:0o600});
+ }catch{}});
+}
+module.exports={beginDatasetSlot,recordDatasetComparison,failureReceipt};

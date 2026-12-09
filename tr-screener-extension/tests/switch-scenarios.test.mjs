@@ -10,7 +10,7 @@ function setup(){
  const report={schema:1,asOf:now,held:{asOf:now},examined:4,rows:[],rankingRows:[],screenCoverage:[{name,membershipAsOf:now-10000}]};
  const heldData={asOf:now,rows:{}},candidateData={asOf:now,rows:{}};
  for(const [i,id] of sourceIds.entries())heldData.rows[id]={scenarios:Object.fromEntries(days.map(h=>[h,path(id,h,1+i/100,i!==2)]))};
- for(const [i,id] of targets.entries()){candidateData.rows[id]={};for(const h of days){const p=path(id,h,1.02+i/100);candidateData.rows[id][h]=p;report.rankingRows.push({isin:id,name:id,sourceScreen:name,membershipAsOf:now-10000,horizonDays:h,assetType:'etf',fitAt:p.fitAt,quoteAt:p.quoteAt,bid:p.book.bid,ask:p.book.ask,venueVerified:true,validation:'scenario_only',incomeBasis:'price_only'});}}
+ for(const [i,id] of targets.entries()){candidateData.rows[id]={};for(const h of days){const p=path(id,h,1.02+i/100);candidateData.rows[id][h]=p;report.rankingRows.push({isin:id,name:id,sourceScreen:name,membershipAsOf:now-10000,horizonDays:h,assetType:'etf',fitAt:p.fitAt,quoteAt:p.quoteAt,bid:p.book.bid,ask:p.book.ask,venueVerified:true,validation:'scenario_only',balancedEligible:true,incomeBasis:'price_only'});}}
  return {source,heldData,candidateData,now,report};
 }
 test('each holding has three mutually exclusive, independently funded choices per horizon, including route-unconfirmed cases',()=>{
@@ -131,4 +131,41 @@ test('the source stock closing fee is common to both whole portfolios, including
  const result=switchTargetPerformance(row,a)[1].comparison;
  assert.equal(result.exitFeeBasis,'partial_sale_common_source_exit');assert.ok(Math.abs(result.holdNetEUR-expected)<.0051);
  assert.equal(result.deltaMinEUR,result.deltaMaxEUR);
+});
+
+test('each holding has a fixed personal lot across its three alternatives, while structured products never enter',()=>{
+ const a=setup();a.source.positions[0].quantity=8.4;a.source.positions[1].quantity=15;
+ const ignored=targets[3];for(const row of a.report.rankingRows)if(row.isin===ignored)row.balancedEligible=false;
+ const result=calculateSwitchScenarios(a);
+ for(const [i,p] of result.byPosition.entries())for(const g of p.horizons){
+  const expected=i===0?8:i===1?14:24;
+  assert.equal(g.saleBasis.sellQty,expected);assert.equal(g.saleBasis.baseEUR,99*expected);
+  assert.equal(g.objective,'max_switch_net_same_sale');assert.equal(g.coverage.eligibleCandidates,3);assert.equal(g.coverage.evaluatedCandidates,3);
+  assert.ok(g.scenarios.every(s=>s.sellQty===expected&&s.toId!==ignored&&s.saleProceedsEUR===g.saleBasis.saleProceedsEUR));
+  assert.deepEqual(g.scenarios.map(s=>s.switchNetEUR),g.scenarios.map(s=>s.switchNetEUR).sort((x,y)=>y-x));
+  assert.ok(g.scenarios.every(s=>s.cashReserveTargetMet)||g.reserveFallback);
+ }
+});
+
+test('increasing another held position requires both book and known tax lots and credits only marginal terminal tax and fees',()=>{
+ const a=setup(),existing=a.source.positions[1],source=a.source.positions[0],oldTargets=a.candidateData.rows[targets[0]];
+ existing.quantity=2;existing.unitCostBasisEUR=130;existing.costBasisKnown=true;existing.marketValueEUR=200;
+ const replacing=structuredClone(a.report.rankingRows.filter(r=>r.isin===targets[0]));
+ a.candidateData.rows[existing.id]={};
+ for(const r of replacing){
+  const days=r.horizonDays;r.isin=existing.id;r.name='Already in portfolio';
+  const leg={...oldTargets[days],isin:existing.id,gross:{...oldTargets[days].gross,factors:Array(48).fill(1.2)}};
+  a.candidateData.rows[existing.id][days]=leg;a.heldData.rows[existing.id].scenarios[days]=leg;
+ }
+ a.report.rankingRows=replacing;
+ const z=calculateSwitchScenarios(a),g=z.byPosition.find(p=>p.fromId===source.id).horizons.find(g=>g.horizonDays===365);
+ assert.equal(g.scenarios.length,1);const r=g.scenarios[0],comparison=r.targetPerformance.find(t=>t.horizonDays===365).comparison;
+ assert.equal(r.targetAlreadyHeld,true);assert.equal(comparison.targetExitFeeBasis,'shared_existing_holding');
+ const gross=r.buyQty*99*1.2,prior=existing.quantity*99*1.2,priorBasis=existing.quantity*130;
+ const marginalTax=.26*(Math.max(0,prior+gross-priorBasis-r.buyQty*100)-Math.max(0,prior-priorBasis));
+ const pnl=gross-marginalTax-r.buyQty*99.5*1.2*.002+r.residualCashEUR-r.amountEUR;
+ assert.ok(Math.abs(pnl-comparison.switchNetEUR)<.012);
+ existing.costBasisKnown=false;
+ const unknown=calculateSwitchScenarios(a).byPosition[0].horizons[2];
+ assert.equal(unknown.scenarios.length,0);assert.equal(unknown.coverage.existingHoldingsUnconfirmed,1);
 });

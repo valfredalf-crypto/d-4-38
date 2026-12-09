@@ -1,4 +1,6 @@
-# Trade Republic Screener 5.3.5
+# Trade Republic Screener 5.3.6
+
+The “Rialzo atteso” indicator estimates a price change from the current asking price over 7 days, 1 month, 3 months or 1 year. The forecast period has its own selector. The percentage excludes cash distributions, trading fees and taxes. Missing or stale quotes and insufficient model inputs show n.d. The model’s predictive accuracy has yet to be demonstrated.
 
 The existing stock and ETF “Rialzi recenti” tabs show percentage price returns for the selected 15, 20, 60, 90 or 120 minute window. Select an interval to rank the observations from highest to lowest. Missing observations show n.d.
 

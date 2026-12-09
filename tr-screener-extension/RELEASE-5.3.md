@@ -1,5 +1,9 @@
 # Note di rilascio
 
+## 5.3.6 — Rialzo atteso
+
+Nelle due schede Rialzi recenti si può scegliere il periodo prospettico fra 7 giorni, 1 mese, 3 mesi e 1 anno. La stima misura la variazione cumulata del prezzo rispetto alla lettera corrente in euro. La finestra del rialzo già osservato si seleziona separatamente.
+
 ## 5.3.5 — Rialzi recenti
 
 Le schede ETF e Azioni rialzi recenti permettono di scegliere 15, 20, 60, 90 e 120 minuti. La classifica usa la variazione percentuale osservata rispetto al prezzo iniziale dell’intervallo. Lo userscript si aggiorna attraverso lo stesso URL delle versioni precedenti.

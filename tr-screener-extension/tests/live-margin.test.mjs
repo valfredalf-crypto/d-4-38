@@ -61,7 +61,7 @@ test('price-only path excludes paid cash dividends and compounds horizon-specifi
  clamp:(x,a,b)=>Math.max(a,Math.min(b,x)),RA:{sm:.15,phi:[1,.4,.15,0,0],pen:{e:{cap:1},s:{cap:2.5}}},
  sigAnno:()=>.2,sigScen:()=>.2,modelLiveQuote:()=>({sp:0}),azLim:x=>x,r2:x=>Math.round(x*100)/100,virg:String};
  vm.createContext(ctx);vm.runInContext(code,ctx);
- for(const h of [1/12,.25,1,3]){const n=ctx.m2NetRaw({isin:'XX'},h);const expected=h<=1?1.09**h:1.09*1.05*1.03;assert.ok(Math.abs(n.pgPriceOnlyMean-expected)<1e-12);assert.ok(n.pgGrossMean>n.pgPriceOnlyMean);}
+ for(const h of [7/365.25,1/12,.25,1,3]){const n=ctx.m2NetRaw({isin:'XX'},h);const expected=h<=1?1.09**h:1.09*1.05*1.03;assert.ok(Math.abs(n.pgPriceOnlyMean-expected)<1e-12);assert.ok(n.pgGrossMean>n.pgPriceOnlyMean);}
  assert.notEqual(ctx.m2NetRaw({isin:'XX'},3).pgPriceOnlyMean,1.09**3);
 });
 test('observed risk never fills missing history with typical volatility or estimated drawdown',()=>{
@@ -92,4 +92,45 @@ test('standard probability also vetoes a positive return invented from a fixed p
  const f=fixture();f.ctx.raStima=()=>({P:2.9,src:'base prudente (P/E non disponibile)'});
  vm.runInContext(part('  function probGuad(', '  // Ordinamento per la media netta'),f.ctx);
  const result=f.ctx.probGuad(f.row,1);assert.equal(result.v,null);assert.match(result.why,/ripiego/);
+});
+
+test('four live upside horizons use the future modeled price relative to the ask and share a quote', () => {
+  const f = fixture();
+  const horizons = [7 / 365.25, 1 / 12, 0.25, 1];
+  const calculate = f.ctx.m2Net;
+  const evaluated = [];
+  f.ctx.m2Net = (row, h) => {
+    evaluated.push(row);
+    return { ...calculate(row, h), pgPriceOnlyMean: 1.12 ** h, pgGrossMean: 1.19 ** h };
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    for (const h of horizons) {
+      const expected = (100 * 1.12 ** h / 101 - 1) * 100;
+      assert.ok(Math.abs(f.api.pgLivePrice(f.row, h, f.now) - expected) < 1e-12);
+      assert.equal(f.api.pgLiveScenario(f.row, h, f.now).model.calibrated, false);
+    }
+  }
+  assert.equal(evaluated.length, horizons.length);
+  assert.equal(new Set(evaluated).size, 1);
+  assert.ok(f.api.pgLivePrice(f.row, horizons[0], f.now) < 0);
+  assert.ok(f.api.pgLivePrice(f.row, 1, f.now) > 0);
+
+  f.api.quotes.set(f.row.isin, f.quote({ bid: 100, ask: 102 }));
+  for (const h of horizons) {
+    const expected = (101 * 1.12 ** h / 102 - 1) * 100;
+    assert.ok(Math.abs(f.api.pgLivePrice(f.row, h, f.now) - expected) < 1e-12);
+    assert.equal(f.api.pgLivePrice(f.row, h, f.now + 121000), null);
+  }
+  assert.equal(evaluated.length, 2 * horizons.length);
+  assert.equal(new Set(evaluated).size, 2);
+});
+
+test('a different exchange never inherits forecast attribution from an equal quote on another venue', () => {
+  const f = fixture();
+  const old = f.api.pgLiveScenario(f.row, 1, f.now);
+  f.api.quotes.set(f.row.isin, f.quote({ exchange: 'TEST' }));
+  const fresh = f.api.pgLiveScenario(f.row, 1, f.now);
+  assert.equal(old.quote.exchange, 'TIB');
+  assert.equal(fresh.quote.exchange, 'TEST');
+  assert.equal(fresh.pricePerformancePct, old.pricePerformancePct);
 });

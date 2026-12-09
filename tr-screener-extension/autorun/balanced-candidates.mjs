@@ -110,7 +110,7 @@ async function one(item,{wire,model,routes,stored,today}){
     const fit=fits[days];if(!fit||Math.abs((quote.bid+quote.ask)/2/fit.referenceCloseEUR-1)>.15)continue;
     const z=model.price(fit,{asOf:now,assetType,capital:CAPITAL,marketOpen:true,quote});
     if(z.status!=='available'||!number(z.meanNetEUR)||z.meanNetEUR<=0||!number(z.p10NetEUR)||z.p10NetEUR<-.15*CAPITAL||z.probabilityProfitPct<=50)continue;
-    values.push({...item,name:identity.shortName||item.name,capitalEUR:CAPITAL,horizonDays:days,exchange:'TIB',bid:quote.bid,ask:quote.ask,bidSize:quote.bidSize,askSize:quote.askSize,quoteAt:z.quoteAt,fitAt:fit.fitAt,
+    values.push({...item,name:identity.shortName||item.name,capitalEUR:CAPITAL,horizonDays:days,exchange:'TIB',currency:'EUR',bid:quote.bid,ask:quote.ask,bidSize:quote.bidSize,askSize:quote.askSize,quoteAt:z.quoteAt,fitAt:fit.fitAt,
       netEUR:z.meanNetEUR,p10EUR:z.p10NetEUR,probability:z.probabilityProfitPct/100,probabilityPct:z.probabilityProfitPct,priceGrowthPct:z.priceReturnPct,validation:'scenario_only',incomeBasis:'price_only',
       spreadBps,maxDrawdownPct:risk*100,historyCount:fit.historyCount,venueVerified:true});
   }

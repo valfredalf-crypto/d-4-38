@@ -25,6 +25,7 @@ export function formatProposalTerms(scenario,{compact=false}={}){
    Math.abs(c.switchNetEUR-c.holdNetEUR-c.deltaEUR)<=.031;
   let line=label;
   if(hasPair){
+   if(Number.isFinite(c.baseEUR))line+=' · capitale totale netto previsto '+eur(c.baseEUR+c.switchNetEUR);
    line+=' · guadagno netto con il cambio '+estimate(c.switchNetEUR,c.switchNetPct)+
     ' · mantenendo '+estimate(c.holdNetEUR,c.holdNetPct)+
     ' · in più/in meno '+signedEUR(c.deltaEUR)+(Number.isFinite(c.deltaPct)?' ('+pct(c.deltaPct/100)+')':'');
@@ -84,6 +85,7 @@ export function formatPortfolioReport(snapshot,review){
       add('   Capitale liberato dalla vendita '+eur(r.saleProceedsEUR)+' dopo '+eur(r.saleFeeEUR)+' di commissione e '+eur(r.saleTaxEUR)+' di imposta stimata. Reinvestiti '+eur(r.buyCapitalEUR)+' inclusa commissione di acquisto. Residuo della vendita '+eur(r.residualCashEUR)+'.');
       if(!r.taxBasisKnown && [r.saleProceedsMinEUR,r.saleProceedsMaxEUR].every(Number.isFinite))add('   In base al costo fiscale, il ricavo netto della vendita può variare da '+eur(r.saleProceedsMinEUR)+' a '+eur(r.saleProceedsMaxEUR)+'.');
      }
+     add('   Il capitale totale netto previsto comprende il valore finale dell’investimento e la liquidità residua del ricavo della vendita. Ogni proposta è un’alternativa indipendente.');
      add('   Guadagni netti dopo imposte e costi di vendita e acquisto, compresa la liquidità residua. Tutte le percentuali tra parentesi sono sul valore delle quote del titolo da vendere.');
      const pair=r.targetPerformance?.find(item=>item?.comparison?.status==='available')?.comparison;
      if(pair) add('   Base di confronto '+eur(pair.baseEUR)+'. Prezzo del titolo attuale del '+when(pair.fromQuoteAt)+' e del nuovo titolo del '+when(pair.toQuoteAt)+' (Roma).');

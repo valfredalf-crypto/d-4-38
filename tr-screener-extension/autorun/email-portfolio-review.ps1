@@ -151,9 +151,15 @@ try{
   Start-Sleep -Milliseconds 250
  }
  if($recipients.Count -ne 1 -or $recipients[0].Current.Name -ne $cfg.recipient){throw 'Single recipient unconfirmed'}
- $sub.GetCurrentPattern($vp).SetValue($subject)
- $editor.GetCurrentPattern($vp).SetValue($body)
- if((Val $sub) -cne $subject -or (Norm (Val $editor)) -cne (Norm $body)){throw 'Full draft text verification failed'}
+ if((Val $sub) -cne $subject){$sub.GetCurrentPattern($vp).SetValue($subject)}
+ $expected=Norm $body
+ if((Norm (Val $editor)) -cne $expected){$editor.GetCurrentPattern($vp).SetValue($body)}
+ $complete=$false
+ for($i=0;$i -lt 18;$i++){
+  if((Val $sub) -ceq $subject -and (Norm (Val $editor)) -ceq $expected){$complete=$true;break}
+  Start-Sleep -Milliseconds 300
+ }
+ if(!$complete){throw 'Full draft text verification failed'}
  $buttons=@((OfType $draft $kind::Button)|Where-Object {$_.Current.ClassName -match '(^| )aoO( |$)' -and $_.Current.Name -match '^(Invia|Send)(\b|\s)'})
  if($buttons.Count -ne 1){throw 'Send control ambiguous'}
  SaveState 'send_requested' 'Verified a single recipient, official sender and complete report.'

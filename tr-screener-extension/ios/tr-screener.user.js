@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612091155
+// @version      5.1.202612091159
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -2417,6 +2417,8 @@
     });
   }
   const pgVal = (r, h) => { const x = probGuad(r, h); return x === undefined ? undefined : x.v; };
+  // cella (utente 9/12/2026): probabilita + il netto atteso che contiene, in % e in euro su 10.000 investiti
+  const pgTxt = (z) => fmtN(z.v) + '% · netto ' + fmtN(z.net) + '% · ' + euroTxt(z.net);
   function paintInd(c, pc, row) {
     let s = c.querySelector('.trsort-pv');
     if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
@@ -2450,11 +2452,12 @@
       const z = probGuad(row, pc.h);
       if (z && z.v === null) { txt = 'n.d.'; tip = 'Probabilità non calcolabile: ' + z.why; }
       else if (z) {
-        txt = fmtN(z.v) + '%';
+        txt = pgTxt(z);
         col = z.v > 50 ? '#138a43' : '#d32f2f';
         const es = raStima(row);
         tip = 'Probabilità di guadagno netto in ' + pc.lbl + ': ' + fmtN(z.v) + '%' +
-          '\nNetto atteso (caso mediano): ' + fmtN(z.net) + '% dopo spread, commissioni, bollo e tasse' +
+          '\nNetto atteso in ' + pc.lbl + ' (caso mediano): ' + fmtN(z.net) + '% = ' + euroTxt(z.net) + ' su 10.000 € investiti, dopo spread, commissioni, bollo e tasse' +
+          '\nNella cella: probabilità · netto atteso in % · netto atteso in euro. La colonna si ordina e si filtra per la probabilità.' +
           '\nVolatilità ' + Math.round(z.s * 100) + '% all\'anno + incertezza del modello ' + virg(r2(z.e * 100)) + '% all\'anno' +
           '\nP = Φ(ln V ÷ ' + fmtN(z.den * 100) + '%) con V = ' + fmtN(z.V) + ' (valore finale mediano per 1 € investito)' +
           '\nDentro V: rialzo atteso (' + (es ? es.src : '') + '), convenienza del prezzo / PMA, dividendi, volatilità, costi e tasse.' +
@@ -4320,7 +4323,7 @@
     { id: 'ra1m', calc: (r) => raVal(r, 1 / 12), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 mese (%)' },
     { id: 'ra3m', calc: (r) => raVal(r, 0.25), fmt: 'ra', size: 176, label: 'Rialzo atteso 3 mesi (%)' },
     { id: 'ra1y', calc: (r) => raVal(r, 1), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 anno (%)' },
-    ...PG_H.map(([h, lbl], i) => ({ id: 'pg' + ['1w', '1m', '3m', '1y', '3y', '5y'][i], calc: (r) => pgVal(r, h), h, lbl, fmt: 'pg', size: 150, label: 'Probabilità guadagno netto ' + lbl + ' (%)' })),
+    ...PG_H.map(([h, lbl], i) => ({ id: 'pg' + ['1w', '1m', '3m', '1y', '3y', '5y'][i], calc: (r) => pgVal(r, h), h, lbl, fmt: 'pg', size: 250, label: 'Probabilità guadagno netto ' + lbl + ' (% · netto atteso % e €)' })),
     ...[2, 3, 5].map((n) => ({ id: 'ra' + n + 'y', calc: (r) => raAnniVal(r, n), anni: n, fmt: 'raN', size: 210, label: 'Rialzo atteso ' + n + ' anni (%)' })),
     { id: 'tsTR', calc: (r) => crVal(r, 'tr'), g: 'tr', fmt: 'cresc', size: 130, label: 'TR tot 1g-1a (1-10)' },
     { id: 'tsTL', calc: (r) => crVal(r, 'tl'), g: 'tl', fmt: 'cresc', size: 130, label: 'TL tot 1-3a (1-10)' },

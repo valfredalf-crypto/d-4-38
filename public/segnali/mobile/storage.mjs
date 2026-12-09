@@ -1,5 +1,5 @@
 import {sanitizeAlternative} from '../observed-action.mjs';
-import {validateSnapshot,safeNotification} from './snapshot.mjs';
+import {validateSnapshot,safeNotification,checkTransferPart,restoreTransfer} from './snapshot.mjs';
 const DB='tr-segnali-mobile-v1';
 function open(signal) {
   return new Promise((resolve,reject)=>{
@@ -46,4 +46,53 @@ export async function getClassifications(){const db=await open();try{return awai
 export async function setClassification(id,assetClass){
  if(!/^[A-Z0-9._:-]{2,40}$/i.test(id) || !['equity','bond','other','unknown'].includes(assetClass))throw Error('Classificazione non valida');
  const db=await open();try{await new Promise((resolve,reject)=>{const tx=db.transaction('state','readwrite'),st=tx.objectStore('state'),r=st.get('classifications');r.onsuccess=()=>{const current=Object.assign(Object.create(null),r.result || {});if(assetClass==='unknown')delete current[id];else current[id]={assetClass,at:Date.now()};st.put(current,'classifications');};tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});}finally{db.close();}
+}
+
+// Keep one pending transfer private on this device. Only a fully verified snapshot
+// replaces the last complete portfolio, regardless of push order or duplication.
+const pendingKey='private-snapshot-transfer';
+function updateTransfer(fn) {
+  return open().then(db=>new Promise((resolve,reject)=>{
+    const tx=db.transaction('state','readwrite'),store=tx.objectStore('state');
+    const latest=store.get('latest'),pending=store.get(pendingKey);
+    let result,issue;
+    pending.onsuccess=()=>{try{result=fn(store,latest.result,pending.result);}catch(error){issue=error;tx.abort();}};
+    tx.oncomplete=()=>{db.close();resolve(result);};
+    tx.onabort=tx.onerror=()=>{db.close();reject(issue||tx.error||Error('Archivio del trasferimento non disponibile'));};
+  }));
+}
+const order=(sourceAt,at,otherSource,otherAt)=>sourceAt-otherSource||at-otherAt;
+function dominates(latest,m){
+  if(!latest)return false;
+  const diff=order(latest.source.collectedAt,latest.generatedAt,m.sourceAt,m.at);
+  return diff>0 || diff===0 && !(latest.id===m.id && latest.coverage?.transferPending===m.sha256);
+}
+function progress(v){return {received:v.received,total:v.count,generatedAt:v.at,expired:Date.now()-v.at>900000};}
+export async function getTransferProgress(){
+  return updateTransfer((store,latest,pending)=>pending && !dominates(latest,pending)?progress(pending):null);
+}
+export async function receiveTransfer(m,{preview=false}={}){
+  if(!preview)checkTransferPart(m);
+  else checkTransferPart({...m,index:0,data:'AAAA'});
+  const staged=await updateTransfer((store,latest,pending)=>{
+    if(dominates(latest,m))return {ignored:true};
+    if(pending && pending.sha256!==m.sha256 && order(pending.sourceAt,pending.at,m.sourceAt,m.at)>=0)return {ignored:true};
+    let v=pending;
+    if(!v || v.sha256!==m.sha256)v={id:m.id,sha256:m.sha256,sourceAt:m.sourceAt,at:m.at,count:m.count,received:0,parts:Array(m.count).fill(null)};
+    if(v.id!==m.id||v.at!==m.at||v.sourceAt!==m.sourceAt||v.count!==m.count)throw Error('Identità del trasferimento incoerente');
+    if(!preview){
+      const previous=v.parts[m.index];
+      if(previous && previous!==m.data)throw Error('Parte duplicata con dati diversi');
+      if(!previous){v.parts[m.index]=m.data;v.received++;}
+    }
+    store.put(v,pendingKey);
+    return v.received===v.count?{parts:v.parts}:{pending:progress(v)};
+  });
+  if(!staged.parts)return staged;
+  const full=await restoreTransfer(m,staged.parts);
+  return updateTransfer((store,latest,pending)=>{
+    if(pending?.sha256!==m.sha256 || dominates(latest,m))return {ignored:true};
+    store.put(full,'latest');store.delete(pendingKey);
+    return {updated:true};
+  });
 }

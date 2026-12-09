@@ -1,6 +1,6 @@
 import {decorateObservedAlert} from './observed-action.mjs';
-import {SNAPSHOT_KIND,decodeSnapshotMessage,decodeGzipJSON,safeNotification} from './mobile/snapshot.mjs';
-import {saveSnapshot,saveAlert} from './mobile/storage.mjs';
+import {TRANSFER_KIND,SNAPSHOT_KIND,decodeSnapshotMessage,decodeGzipJSON,safeNotification} from './mobile/snapshot.mjs';
+import {saveSnapshot,saveAlert,receiveTransfer} from './mobile/storage.mjs';
 // Scoped routing and signed account balance, 20261209.2.
 // Service worker dell'app «TR Segnali»: riceve le notifiche push spedite dal PC (scripts/segnali.js), le mostra e le
 // conserva in un piccolo archivio locale che la pagina legge per l'elenco dei segnali ricevuti.
@@ -92,11 +92,31 @@ self.addEventListener('push', (e) => {
     const show=trackSystemNotification(title,{body,tag,icon:'icona-192.png',badge:'icona-192.png',data:{at:m.at}});
     e.waitUntil(Promise.all([show,store]));return;
   }
-  if(m.kind===SNAPSHOT_KIND){
-    const notice={title:'TR Segnali · Sincronizzazione portafoglio',body:'Apri l’app per vedere l’ora dei dati ricevuti dal PC.',tag:'tr-mobile-sync',at:m.at || Date.now()};
-    const show=trackSystemNotification(notice.title,{body:notice.body,tag:notice.tag,icon:'icona-192.png',badge:'icona-192.png',data:{kind:'portfolio_snapshot',at:notice.at}});
-    const store=(async()=>{try{const changed=await saveSnapshot(await decodeSnapshotMessage(m));for(const c of await self.clients.matchAll({type:'window',includeUncontrolled:true}))if(c.url.startsWith(self.registration.scope))c.postMessage({type:'snapshot',updated:changed});}catch(error){const issue={title:'Sincronizzazione non completata',body:String(error.message || error),at:Date.now()};await saveAlert(issue).catch(()=>{});for(const c of await self.clients.matchAll({type:'window',includeUncontrolled:true}))if(c.url.startsWith(self.registration.scope))c.postMessage({type:'snapshot-error'});}})();
-    e.waitUntil(Promise.all([show,store.catch(() => {})]));return;
+  if(m.kind===SNAPSHOT_KIND || m.kind===TRANSFER_KIND){
+    const title='TR Segnali · Sincronizzazione portafoglio',tag='tr-mobile-sync';
+    const at=Number.isSafeInteger(m.at)?m.at:Date.now();
+    const show=trackSystemNotification(title,{body:'Apri l’app per consultare i dati ricevuti dal PC.',tag,renotify:false,
+      icon:'icona-192.png',badge:'icona-192.png',data:{kind:'portfolio_snapshot',at}});
+    const notify=async message=>{for(const c of await self.clients.matchAll({type:'window',includeUncontrolled:true}))if(c.url.startsWith(self.registration.scope))c.postMessage(message);};
+    const store=(async()=>{
+      try{
+        let result;
+        if(m.kind===TRANSFER_KIND)result=await receiveTransfer(m);
+        else{
+          const s=await decodeSnapshotMessage(m);
+          if(s.coverage?.transferPending){
+            result=await receiveTransfer({kind:TRANSFER_KIND,id:s.id,at:s.generatedAt,sourceAt:s.source.collectedAt,
+              sha256:s.coverage.transferPending,count:s.coverage.transferExpected},{preview:true});
+          }else result={updated:await saveSnapshot(s)};
+        }
+        if(result.pending)await notify({type:'snapshot-pending',...result.pending});
+        else if(result.updated)await notify({type:'snapshot',updated:true});
+      }catch(error){
+        await saveAlert({title:'Sincronizzazione non completata',body:String(error.message||error),at:Date.now()}).catch(()=>{});
+        await notify({type:'snapshot-error'});
+      }
+    })();
+    e.waitUntil(Promise.all([show,store]));return;
   }
   const original = m.detail && typeof m.detail.title==='string' && typeof m.detail.body==='string' ? {...m,title:m.detail.title,body:m.detail.body,action:m.detail.action,actionVersion:m.detail.actionVersion,alternative:m.detail.alternative} : m;
   const notice=decorateObservedAlert(original);

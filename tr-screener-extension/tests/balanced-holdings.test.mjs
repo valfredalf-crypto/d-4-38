@@ -34,7 +34,18 @@ test('returns labelled public venue scenario for a currently observed UCITS hold
   const a=await readHeldScenario(root,id,now,now-1700);assert.equal(a.netEUR,100);assert.equal(a.venueVerified,false);assert.equal(a.probability,.625);
   assert.equal(await readHeldScenario(root,id,now,now-90000),null);
   assert.equal(await readHeldScenario(root,id,now+130000,now),null);
-  const accountVenues={rows:{[id]:{source:'authenticated_native_ticker_export',asOf:now,exchange:'LSX',currency:'EUR',requestId:id+'.LSX'}}};
+  let calls=0,heldEvidence;
+ const intermittent={get:async req=>{if(req.type==='ticker'&&++calls===1)throw Error('market request timeout');return wire.get(req);}};
+ const recovered=await refreshHeldScenarios({root,wire:intermittent,model:model(),now:()=>now,onCaptured:v=>heldEvidence=v.heldData});
+ assert.equal(recovered.qualified,1);assert.equal(calls,2);
+ assert.equal(heldEvidence.coverage[id].firstFailure.stage,'ticker');assert.equal(heldEvidence.coverage[id].firstFailure.code,'request_timeout');
+ assert.equal(heldEvidence.coverage[id].attempts,2);assert.equal(heldEvidence.coverage[id].bidAt,quote.bid.time);
+ const expired={...quote,bid:{...quote.bid,time:now-121000},ask:{...quote.ask,time:now-121000}};
+ const noRecent={get:req=>req.type==='ticker'?Promise.resolve(expired):wire.get(req)};
+ await refreshHeldScenarios({root,wire:noRecent,model:model(),now:()=>now,onCaptured:v=>heldEvidence=v.heldData});
+ assert.equal(heldEvidence.rows[id],undefined);assert.equal(heldEvidence.coverage[id].code,'quote_time');
+ assert.equal(heldEvidence.coverage[id].bidAt,now-121000);assert.equal(heldEvidence.coverage[id].attempts,2);
+ const accountVenues={rows:{[id]:{source:'authenticated_native_ticker_export',asOf:now,exchange:'LSX',currency:'EUR',requestId:id+'.LSX'}}};
   assert.equal((await refreshHeldScenarios({root,wire,model:model(),accountVenues,now:()=>now})).qualified,0);
  }finally{await fs.rm(dir,{recursive:true,force:true});}
 });

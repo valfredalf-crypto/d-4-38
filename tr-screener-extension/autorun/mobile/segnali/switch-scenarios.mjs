@@ -196,7 +196,12 @@ export function calculateSwitchScenarios({source,report,heldData,heldTargetData,
   const candidates=inputs.get(days),coverage={eligibleCandidates:candidates.size-Number(candidates.has(pos.fromId)),evaluatedCandidates:0,fundedCandidates:0,
    reserveQualifiedCandidates:0,existingHoldingsUnconfirmed:0,scope:'Azioni selezione 2 e ETF selezione 2. Filtri di profilo verificati su 5.000 €, rendimento ricalcolato sulle quote personali.'};
   group.coverage=coverage;group.objective='max_switch_net_same_sale';
-  if(!checkLeg(held,now,false)||held.isin!==position.id||held.horizonDays!==days||!labels[held.assetType])continue;
+  if(!checkLeg(held,now,false)||held.isin!==position.id||held.horizonDays!==days||!labels[held.assetType]){
+   const diagnostic=heldData?.coverage?.[position.id],term=diagnostic?.terms?.[days];
+   const reason=term?.reason??diagnostic?.reason??(held?'Il book o la curva del titolo detenuto non sono più validi per questo confronto.':'Book e curva del titolo detenuto assenti in questo ciclo.');
+   coverage.sourceIssue={code:term?.code??(diagnostic?.status==='unavailable'?diagnostic.code:null)??'held_curve_unavailable',reason,stage:diagnostic?.stage??null,attempts:diagnostic?.attempts??null,checkedAt:diagnostic?.checkedAt??null};
+   group.reason=reason;continue;
+  }
   const knownQ=finite(position.quantity)&&position.quantity>0;
   const partialCap=knownQ?Math.ceil(position.quantity)-1:Math.floor(position.marketValueEUR/held.book.ask)-1;
   const sellQty=Math.floor(Math.min(partialCap,held.book.bidSize,nav*constraints.maxTurnoverWeight/held.book.bid));

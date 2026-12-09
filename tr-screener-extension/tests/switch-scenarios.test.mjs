@@ -169,3 +169,12 @@ test('increasing another held position requires both book and known tax lots and
  const unknown=calculateSwitchScenarios(a).byPosition[0].horizons[2];
  assert.equal(unknown.scenarios.length,0);assert.equal(unknown.coverage.existingHoldingsUnconfirmed,1);
 });
+
+test('a missing holding quote reports the acquisition reason without generating a false sellable lot',()=>{
+ const a=setup(),id=sourceIds[0];delete a.heldData.rows[id];
+ a.heldData.coverage={[id]:{status:'unavailable',code:'quote_time',reason:'Bid o ask scaduti.',stage:'ticker',attempts:2,checkedAt:now-100}};
+ const first=calculateSwitchScenarios(a).byPosition[0];for(const group of first.horizons){
+  assert.equal(group.scenarios.length,0);assert.equal(group.saleBasis,undefined);
+  assert.equal(group.coverage.sourceIssue.code,'quote_time');assert.equal(group.coverage.sourceIssue.attempts,2);assert.equal(group.reason,'Bid o ask scaduti.');
+ }
+});

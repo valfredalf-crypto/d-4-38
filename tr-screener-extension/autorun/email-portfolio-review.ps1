@@ -40,7 +40,12 @@ function Cond($prop,$v){New-Object Windows.Automation.PropertyCondition($prop,$v
 function Named($base,$name){$base.FindFirst($tree::Descendants,(Cond $element::NameProperty $name))}
 function OfType($base,$type){$base.FindAll($tree::Descendants,(Cond $element::ControlTypeProperty $type))}
 function Val($node){$node.GetCurrentPattern($vp).Current.Value}
-function Norm([string]$s){($s -replace "\r\n?","`n").TrimEnd([char]10)}
+function Norm([string]$s){
+ # Gmail's accessible editor collapses visual indentation in otherwise identical lines.
+ # Preserve every line, word, amount and punctuation mark during the readback.
+ $lines=(($s -replace "\r\n?","`n").TrimEnd([char]10)).Split([char]10)
+ return (($lines|ForEach-Object {($_ -replace '[^\S\r\n]+',' ').Trim()}) -join "`n")
+}
 function MailWindow {
  $all=$element::RootElement.FindAll($tree::Children,[Windows.Automation.Condition]::TrueCondition)
  $matches=@($all|Where-Object {$_.Current.ClassName -match 'Chrome_WidgetWin' -and $_.Current.Name -like ('*'+$cfg.sender+'*Gmail')})

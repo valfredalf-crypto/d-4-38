@@ -60,7 +60,7 @@ export function summarize(source,now=Date.now(),screenReport=null,switchInputs=n
   snapshot.observedAllocation={totalObservedEUR:round(observedTotal),denominator:'observed_positions_only',coverageKnown:source.source.portfolioComplete===true,marketValuesComplete:valued.length===positions.length,label:'Pesi rispetto alle sole posizioni osservate; non sono pesi del portafoglio globale.',positions:positions.map(p=>({id:p.id,weightObservedPositionsPct:observedTotal>0&&num(p.marketValueEUR)!==null?Math.round(p.marketValueEUR/observedTotal*10000)/100:null}))};
   includeScreenRankings(snapshot,screenReport,now);
   for(const proposal of snapshot.reallocation.proposals){
-    proposal.targetPerformance=switchTargetPerformance(proposal,{...switchInputs,report:screenReport,now});
+    proposal.targetPerformance=switchTargetPerformance(proposal,{...switchInputs,source,report:screenReport,now});
   }
   if(switchInputs && (screenReport || switchInputs.history || switchInputs.priorSnapshot?.reallocation?.byPosition)){
     Object.assign(snapshot.reallocation,calculateSwitchScenarios({source,report:screenReport,now,...switchInputs}));

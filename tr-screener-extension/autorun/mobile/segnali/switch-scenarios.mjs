@@ -18,19 +18,24 @@ function checkLeg(v,now,requireRoute=true,maxStampYears=1.01){
   Math.abs(b.bidAt-b.askAt)<=60000&&g?.kind==='terminal_mid_ratio'&&g.factors?.length===48&&g.factors.every(x=>finite(x)&&x>0)&&
   finite(g.stampYears)&&g.stampYears>0&&g.stampYears<=maxStampYears;
 }
-function terminal(leg,units,base,type,cache,exitFee=fee){
+function terminal(leg,units,base,type,cache,exitFee=fee,entireQty=null){
  let curves=cache.get(leg);if(!curves){curves=new Map();cache.set(leg,curves);}
- const key=[units,base,type,exitFee].join('|');if(curves.has(key))return curves.get(key);
+ const key=[units,base,type,exitFee,entireQty].join('|');if(curves.has(key))return curves.get(key);
  const {bid,ask}=leg.book,mid=(bid+ask)/2;
  const values=leg.gross.factors.map(f=>{const gross=units*bid*f;
-   return gross-exitFee-terminalTax(gross,base,type,exitFee)-units*mid*f*annualStamp*leg.gross.stampYears;
+   let gainTax=terminalTax(gross,base,type,exitFee);
+   if(type==='stock'&&finite(entireQty)&&entireQty>units){
+    const residual=entireQty-units,unitBasis=base/units;
+    gainTax=terminalTax(entireQty*bid*f,entireQty*unitBasis,type)-terminalTax(residual*bid*f,residual*unitBasis,type);
+   }
+   return gross-exitFee-gainTax-units*mid*f*annualStamp*leg.gross.stampYears;
  }).sort((a,b)=>a-b);
  const result={mean:values.reduce((a,b)=>a+b,0)/values.length,p10:values[Math.ceil(values.length*.1)-1],p90:values[Math.ceil(values.length*.9)-1]};
  curves.set(key,result);return result;
 }
-const performanceHorizons=[['1m',30,1/12],['6m',183,.5],['1y',365,1],['3y',1095,3]];
+const performanceHorizons=[['1m',30,1/12],['3m',91,.25],['6m',183,.5],['1y',365,1],['3y',1095,3]];
 function missingPerformance(horizon,horizonDays,capitalEUR,reason){
- return {horizon,horizonDays,status:'unavailable',capitalEUR,netEUR:null,netPct:null,p10EUR:null,p10Pct:null,quoteAt:null,fitAt:null,reason};
+ return {horizon,horizonDays,status:'unavailable',capitalEUR,netEUR:null,netPct:null,p10EUR:null,p10Pct:null,quoteAt:null,fitAt:null,reason,comparison:{status:'unavailable',reason}};
 }
 function missingPerformanceTable(row,reason){
  const cost=Number.isSafeInteger(row.buyQty)&&row.buyQty>0&&finite(row.buyAskEUR)&&row.buyAskEUR>0?round(row.buyQty*row.buyAskEUR+fee):null;
@@ -40,24 +45,84 @@ function sameBook(leg,anchor){
  if(leg?.isin!==anchor?.isin||leg?.assetType!==anchor?.assetType||leg?.quoteAt!==anchor?.quoteAt)return false;
  return ['bid','ask','bidAt','askAt','currency','exchange'].every(k=>leg.book?.[k]===anchor.book?.[k]);
 }
-export function switchTargetPerformance(row,{candidateData,targetData,report,now,cache=new WeakMap()}){
+function performanceLeg(index,legacy,anchor,horizonDays,years,now,requireRoute){
+ const detailed=index?.[horizonDays],original=([91,365].includes(horizonDays)?legacy?.[horizonDays]:null);
+ const leg=original??detailed;
+ if(!leg || leg.status==='unavailable')return {reason:detailed?.reason?.slice(0,200) || 'Distribuzione storica specifica per questa durata assente nel ciclo.'};
+ if((!original&&leg.curveVersion!=='native-target-terms-v1')||leg.horizonDays!==horizonDays||anchor?.modelId!=='algsto-whs-eur-1.0.0'||leg.modelId!==anchor.modelId||
+    !sameBook(leg,anchor)||leg.venueVerified!==anchor.venueVerified||!checkLeg(leg,now,requireRoute,3.01)||Math.abs(leg.gross.stampYears-years)>1e-7)
+  return {reason:'Il modello o il book di questa durata non corrisponde a quello della proposta.'};
+ const metadata=detailed?.curveVersion==='native-target-terms-v1'&&detailed.fitAt===leg.fitAt&&detailed.modelId===leg.modelId&&sameBook(detailed,leg)?detailed:leg;
+ return {leg,metadata};
+}
+function fundSwitch(from,held,sellQty,buyQty,ask,wealth,cache){
+ const sale=sellQty*held.book.bid,buy=buyQty*ask,fromType=held.assetType;
+ const zeroGainBase=Math.max(0,sale-(fromType==='stock'?fee:0));
+ const known=from.costBasisKnown===true&&finite(from.unitCostBasisEUR)&&from.unitCostBasisEUR>=0;
+ const basis=known?sellQty*from.unitCostBasisEUR:zeroGainBase;
+ const maxBasis=Math.max(zeroGainBase,sale*Math.max(...held.gross.factors));
+ // Both branches retain the unsold shares, so their closing fee is common. Only a new holding adds a closing fee.
+ function atBasis(base,fullQuantity=from.quantity){
+  const soldTax=terminalTax(sale,base,fromType),cash=sale-fee-soldTax-buy-fee;
+  const heldTerminal=terminal(held,sellQty,base,fromType,cache,0,fullQuantity);
+  const hold={mean:heldTerminal.mean-sale,p10:heldTerminal.p10-sale,p90:heldTerminal.p90-sale};
+  return {hold,cash,soldTax,net:wealth.mean+cash-sale,low:wealth.p10+cash-sale,delta:wealth.mean+cash-heldTerminal.mean,prudent:wealth.p10+cash-sale-hold.p90};
+ }
+ const central=atBasis(basis);
+ // The unknown basis reaches the extreme deltas at zero, today's tax threshold, or a basis above all terminal outcomes.
+ const cases=known?[central]:[central,atBasis(0),atBasis(maxBasis)];
+ let bounds=cases;
+ let uncertainty=0;
+ if(fromType==='stock'&&(!known||!finite(from.quantity))){
+  // Marginal tax when closing the old position can differ from tax without the common fee
+  // by at most the deduction on one fixed closing commission, even at a tax breakpoint.
+  bounds=(known?[basis]:[basis,0,maxBasis]).map(base=>atBasis(base,null));
+  uncertainty=fee*tax;
+ }
+ return {sale,buy,known,fromType,central,cases,worst:Math.min(...bounds.map(x=>x.delta))-uncertainty,best:Math.max(...bounds.map(x=>x.delta)),prudent:Math.min(...bounds.map(x=>x.prudent))-uncertainty};
+}
+function releasedCapital(sale,buy,central,cases){
+ const amounts=cases.map(x=>sale-fee-x.soldTax);
+ return {saleFeeEUR:fee,saleTaxEUR:round(central.soldTax),saleProceedsEUR:round(sale-fee-central.soldTax),saleProceedsMinEUR:round(Math.min(...amounts)),
+  saleProceedsMaxEUR:round(Math.max(...amounts)),buyCapitalEUR:round(buy+fee),residualCashEUR:round(central.cash)};
+}
+function comparisonForTerm(row,position,held,to,bought,cache,report){
+ const f=fundSwitch(position,held,row.sellQty,row.buyQty,to.book.ask,bought,cache);
+ const c=f.central,pct=n=>round(100*n/f.sale);
+ const oldest=Math.min(held.quoteAt,to.quoteAt,held.book.bidAt,held.book.askAt,to.book.bidAt,to.book.askAt,report.asOf,report.held.asOf);
+ return {status:'available',baseEUR:round(f.sale),holdNetEUR:round(c.hold.mean),holdNetPct:pct(c.hold.mean),switchNetEUR:round(c.net),switchNetPct:pct(c.net),
+  deltaEUR:round(c.delta),deltaPct:pct(c.delta),deltaMinEUR:round(f.worst),deltaMaxEUR:round(f.best),holdP10EUR:round(c.hold.p10),switchP10EUR:round(c.low),
+  exitFeeBasis:'partial_sale_common_source_exit',taxBasisKnown:f.known,...releasedCapital(f.sale,f.buy,c,f.cases),fromQuoteAt:held.quoteAt,toQuoteAt:to.quoteAt,
+  fromFitAt:held.fitAt,toFitAt:to.fitAt,validUntil:oldest+120000};
+}
+export function switchTargetPerformance(row,{source,heldData,heldTargetData,candidateData,targetData,report,now,cache=new WeakMap()}){
  const anchor=candidateData?.rows?.[row.toId]?.[row.horizonDays];
- if(!anchor||candidateData.asOf!==report?.asOf||!checkLeg(anchor,now)||anchor.isin!==row.toId||anchor.book.ask!==row.buyAskEUR||!Number.isSafeInteger(row.buyQty)||row.buyQty<=0||row.buyQty>anchor.book.askSize){
+ if(!anchor||candidateData.asOf!==report?.asOf||!age(report?.asOf,now,120000)||!checkLeg(anchor,now)||anchor.isin!==row.toId||anchor.book.ask!==row.buyAskEUR||!Number.isSafeInteger(row.buyQty)||row.buyQty<=0||row.buyQty>anchor.book.askSize){
   return missingPerformanceTable(row,'Quantità o book originario di acquisto non verificati.');
  }
  const buy=row.buyQty*row.buyAskEUR,capital=buy+fee,basis=buy+(anchor.assetType==='stock'?fee:0);
- const matchingCycle=targetData?.asOf===report.asOf;
- const perTerm=matchingCycle?targetData?.rows?.[row.toId]:null;
+ const perTerm=targetData?.asOf===report.asOf?targetData.rows?.[row.toId]:null;
+ const position=source?.positions?.find(p=>p.id===row.fromId);
+ const heldLegs=heldData?.rows?.[row.fromId]?.scenarios,heldAnchor=heldLegs?.[row.horizonDays];
+ const sameRun=age(report.held?.asOf,now,120000)&&report.held.asOf<=report.asOf&&heldData?.asOf===report.held.asOf;
+ const heldTerms=sameRun&&heldTargetData?.asOf===heldData.asOf?heldTargetData.rows?.[row.fromId]:null;
+ const hasSource=sameRun&&position&&source.source?.collectedAt===row.portfolioAt&&age(row.portfolioAt,now,900000)&&
+  checkLeg(heldAnchor,now,false)&&heldAnchor.isin===row.fromId&&heldAnchor.modelId===anchor.modelId&&
+  heldAnchor.book.bid===row.sellBidEUR&&Math.abs(heldAnchor.quoteAt-anchor.quoteAt)<=60000&&Number.isSafeInteger(row.sellQty)&&row.sellQty>0&&row.sellQty<=heldAnchor.book.bidSize;
  return performanceHorizons.map(([horizon,horizonDays,years])=>{
-  // Keep the verified annual path already used by this switch; the new file adds coverage and diagnostics.
-  const detailed=perTerm?.[horizonDays],annual=horizon==='1y'?candidateData.rows[row.toId]?.[365]:null;
-  const leg=annual??detailed,unavailable=reason=>missingPerformance(horizon,horizonDays,round(capital),reason);
-  if(!leg || leg.status==='unavailable')return unavailable(typeof detailed?.reason==='string'?detailed.reason.slice(0,200):'Distribuzione storica specifica per questa durata assente nel ciclo.');
-  if((!annual&&leg.curveVersion!=='native-target-terms-v1')||leg.horizonDays!==horizonDays||anchor.modelId!=='algsto-whs-eur-1.0.0'||leg.modelId!==anchor.modelId||!sameBook(leg,anchor)||!checkLeg(leg,now,true,3.01)||Math.abs(leg.gross.stampYears-years)>1e-7)return unavailable('Il modello o il book di questa durata non corrisponde al prezzo lettera della proposta.');
+  const target=performanceLeg(perTerm,candidateData.rows[row.toId],anchor,horizonDays,years,report.asOf,true);
+  const held=hasSource?performanceLeg(heldTerms,heldLegs,heldAnchor,horizonDays,years,report.held.asOf,false):{reason:'Book o posizione di origine non verificati nella stessa revisione.'};
+  if(!target.leg){
+   const missing=missingPerformance(horizon,horizonDays,round(capital),target.reason);
+   missing.comparison.targetReason=target.reason;
+   if(held.reason)missing.comparison.heldReason=held.reason;
+   return missing;
+  }
+  const leg=target.leg,metadata=target.metadata;
   const wealth=terminal(leg,row.buyQty,basis,anchor.assetType,cache),mean=wealth.mean-capital,tail=wealth.p10-capital;
+  const comparison=held.leg?comparisonForTerm(row,position,held.leg,leg,wealth,cache,report):{status:'unavailable',reason:held.reason};
   const result={horizon,horizonDays,status:'available',netEUR:round(mean),netPct:round(100*mean/capital),p10EUR:round(tail),p10Pct:round(100*tail/capital),
-   capitalEUR:round(capital),quoteAt:leg.quoteAt,fitAt:leg.fitAt,quality:horizon==='3y'?'exploratory':'historical_scenario',incomeBasis:'price_only',modelId:leg.modelId};
-  const metadata=detailed?.curveVersion==='native-target-terms-v1'&&detailed.fitAt===leg.fitAt&&detailed.modelId===leg.modelId&&sameBook(detailed,leg)?detailed:leg;
+   capitalEUR:round(capital),quoteAt:leg.quoteAt,fitAt:leg.fitAt,quality:horizon==='3y'?'exploratory':'historical_scenario',incomeBasis:'price_only',modelId:leg.modelId,comparison};
   if(metadata.curveVersion==='native-target-terms-v1'){
    result.curveVersion=metadata.curveVersion;
    if(['limited_single_disjoint','historical_uncalibrated'].includes(metadata.validation))result.validation=metadata.validation;
@@ -69,26 +134,9 @@ export function switchTargetPerformance(row,{candidateData,targetData,report,now
  });
 }
 function evaluate(from,to,held,target,sellQty,buyQty,source,nav,cache){
- const sale=sellQty*held.book.bid,buy=buyQty*to.book.ask,fromType=held.assetType,stock=fromType==='stock';
- const zeroGainBase=Math.max(0,sale-(stock?fee:0));
- const known=from.costBasisKnown===true&&finite(from.unitCostBasisEUR)&&from.unitCostBasisEUR>=0;
- const basis=known?sellQty*from.unitCostBasisEUR:zeroGainBase;
- const maxBasis=Math.max(zeroGainBase,sale*Math.max(...held.gross.factors));
- const destinationBasis=buy+(target.assetType==='stock'?fee:0);
- // The same initial shares and the same two whole-lot quantities are kept in all tax scenarios.
+ const buy=buyQty*to.book.ask,destinationBasis=buy+(target.assetType==='stock'?fee:0);
  const bought=terminal(to,buyQty,destinationBasis,target.assetType,cache);
- function atBasis(base){
-  const soldTax=terminalTax(sale,base,fromType),cash=sale-fee-soldTax-buy-fee;
-  const heldTerminal=terminal(held,sellQty,base,fromType,cache,0);
-  const hold={mean:heldTerminal.mean-sale,p10:heldTerminal.p10-sale,p90:heldTerminal.p90-sale};
-  return {hold,cash,soldTax,net:bought.mean+cash-sale,low:bought.p10+cash-sale,delta:bought.mean+cash-sale-hold.mean,prudent:bought.p10+cash-sale-hold.p90};
- }
- const central=atBasis(basis);
- // As the existing basis increases, the difference rises up to the current sale's zero-gain
- // basis, then falls (the tax rate on each of the two sale dates is the same). Beyond the
- // largest terminal sale all remaining capital-gains tax on these original shares is zero.
- const cases=known?[central]:[central,atBasis(0),atBasis(maxBasis)];
- const worst=Math.min(...cases.map(x=>x.delta)),best=Math.max(...cases.map(x=>x.delta)),prudent=Math.min(...cases.map(x=>x.prudent));
+ const {sale,known,fromType,central,cases,worst,best,prudent}=fundSwitch(from,held,sellQty,buyQty,to.book.ask,bought,cache);
  const hurdle=Math.max(BALANCED_DEFAULTS.minIncrementEUR,sale*BALANCED_DEFAULTS.uncertaintyMarginPct/100);
  const destinationExisting=source.positions.find(x=>x.id===target.isin)?.marketValueEUR??0;
  const minNAV=nav-fee*2-Math.max(...cases.map(x=>x.soldTax))-buyQty*(to.book.ask-to.book.bid);
@@ -100,12 +148,12 @@ function evaluate(from,to,held,target,sellQty,buyQty,source,nav,cache){
  return {horizonDays:target.horizonDays,fromId:from.id,fromName:from.name,toId:target.isin,toName:target.name,sourceScreen:labels[target.assetType],sellQty,buyQty,
   sellBidEUR:held.book.bid,buyAskEUR:to.book.ask,amountEUR:round(sale),buyValueEUR:round(buy),holdNetEUR:round(central.hold.mean),switchNetEUR:round(central.net),incrementalEUR:round(central.delta),
   deltaMinEUR:round(worst),deltaMaxEUR:round(best),holdP10EUR:round(central.hold.p10),switchP10EUR:round(central.low),prudentDeltaEUR:round(prudent),feesNowEUR:2*fee,reserveEUR:round(central.cash),
-  taxBasisKnown:known,saleTaxEUR:round(central.soldTax),taxMaxEUR:round(known?central.soldTax:terminalTax(sale,0,fromType)),quantityKnown:finite(from.quantity)&&from.quantity>0,
+  exitFeeBasis:'partial_sale_common_source_exit',taxBasisKnown:known,...releasedCapital(sale,buy,central,cases),taxMaxEUR:round(known?central.soldTax:terminalTax(sale,0,fromType)),quantityKnown:finite(from.quantity)&&from.quantity>0,
   quoteAt:Math.min(held.quoteAt,to.quoteAt,held.book.bidAt,held.book.askAt,to.book.bidAt,to.book.askAt),portfolioAt:source.source.collectedAt,positionWeightAfterPct:round(100*weightAfter),
   riskProfileConfirmed:profileRisk,saleVenueConfirmed:held.venueVerified===true,cashAfterEUR:round(source.cashEUR+central.cash),cashReserveTargetMet:minimumCashAfter>=minReserve-1e-8,
   decision:profileRisk&&held.venueVerified&&minimumCashAfter>=minReserve-1e-8&&worst>hurdle&&prudent>0?'conditional_review':'keep',executable:false};
 }
-export function calculateSwitchScenarios({source,report,heldData,candidateData,targetData,now}){
+export function calculateSwitchScenarios({source,report,heldData,heldTargetData,candidateData,targetData,now}){
  const reason='Dati insufficienti per confrontare i due strumenti sulla medesima scadenza.';
  const byPosition=(Array.isArray(source?.positions)?source.positions:[]).map(p=>({fromId:p.id,fromName:p.name,horizons:DAYS.map(horizonDays=>({horizonDays,scenarios:[],decision:'keep',reason}))}));
  const output={scenarios:[],byPosition,scenarioCoverage:{asOf:report?.asOf??null,examined:report?.examined??null,totalPositions:source?.positions?.length??0,qualifiedPairs:0,unavailableHorizons:[...DAYS],reason:'Dati del portafoglio, del book o del modello insufficienti.'}};
@@ -169,7 +217,7 @@ export function calculateSwitchScenarios({source,report,heldData,candidateData,t
  }
  output.scenarios=DAYS.map(h=>best.get(h)).filter(Boolean);
  const selected=new Set([...output.scenarios,...byPosition.flatMap(p=>p.horizons.flatMap(group=>group.scenarios))]);
- for(const scenario of selected)scenario.targetPerformance=switchTargetPerformance(scenario,{candidateData,targetData,report,now,cache:curves});
+ for(const scenario of selected)scenario.targetPerformance=switchTargetPerformance(scenario,{source,heldData,heldTargetData,candidateData,targetData,report,now,cache:curves});
  Object.assign(output.scenarioCoverage,{qualifiedPairs:pairResults.size,lotSearch:exhaustive?'all_integer_sales_and_exact_purchase_breakpoints':'sampled_sales_and_exact_purchase_breakpoints',unavailableHorizons:DAYS.filter(h=>!best.has(h)),reason:output.scenarios.length?'Scenari indipendenti su lotti interi. Prezzi dei titoli, dividendi esclusi. Fiscalità italiana ipotizzata al 26%, bollo annuo 0,2%.':'Nessuna coppia con due book verificati entro 120 secondi, stime comparabili e lotti finanziabili coi proventi della vendita.'});
  return output;
 }
@@ -211,19 +259,26 @@ export function collectSwitchHistory(snapshot,inputs,now){
  }
  return {schema:1,signature,groups};
 }
+function archivedPerformance(row){
+ const reason='Lo snapshot storico non contiene questo confronto ai prezzi originari.';
+ return missingPerformanceTable(row,reason).map(missing=>{
+  const saved=row.targetPerformance?.find(term=>term.horizon===missing.horizon&&term.horizonDays===missing.horizonDays);
+  return saved?{...saved,comparison:saved.comparison??missing.comparison}:missing;
+ });
+}
 export function includeLastComparisons(snapshot,inputs,now){
  const archive=collectSwitchHistory(snapshot,inputs,now);
  for(const p of snapshot.reallocation?.byPosition||[])for(const group of p.horizons||[]){
   if(group.scenarios.length)continue;
   const entry=archive.groups[p.fromId+'|'+group.horizonDays];if(!entry)continue;
   group.lastComparison={status:'last_observed',sampledAt:entry.sampledAt,portfolioAt:entry.portfolioAt,validUntil:entry.validUntil,
-   reason:'Ultimo confronto verificato. Aggiorna le quotazioni prima di rivalutare un cambio.',scenarios:entry.scenarios.map(s=>({...s,decision:'keep',executable:false,targetPerformance:s.targetPerformance??missingPerformanceTable(s,'Lo snapshot storico non contiene stime per questa durata al prezzo originario.')}))};
+   reason:'Ultimo confronto verificato. Aggiorna le quotazioni prima di rivalutare un cambio.',scenarios:entry.scenarios.map(s=>({...s,decision:'keep',executable:false,targetPerformance:archivedPerformance(s)}))};
  }
  return archive;
 }
 export async function readSwitchInputs(pushRoot){
  const read=async file=>{try{return JSON.parse(await fs.readFile(file,'utf8'));}catch(e){if(e.code==='ENOENT'||e instanceof SyntaxError)return null;throw e;}};
  const market=path.join(pushRoot,'data','cache','balanced-candidates'),dir=path.join(path.dirname(pushRoot),'mobile','private');
- const [heldData,candidateData,targetData,history,priorSnapshot]=await Promise.all([read(path.join(market,'held-scenarios.json')),read(path.join(market,'screen-gross.json')),read(path.join(market,'screen-target-horizons.json')),read(path.join(dir,'switch-history.json')),read(path.join(dir,'portfolio-snapshot.json'))]);
- return {heldData,candidateData,targetData,history,priorSnapshot};
+ const [heldData,heldTargetData,candidateData,targetData,history,priorSnapshot]=await Promise.all([read(path.join(market,'held-scenarios.json')),read(path.join(market,'held-target-horizons.json')),read(path.join(market,'screen-gross.json')),read(path.join(market,'screen-target-horizons.json')),read(path.join(dir,'switch-history.json')),read(path.join(dir,'portfolio-snapshot.json'))]);
+ return {heldData,heldTargetData,candidateData,targetData,history,priorSnapshot};
 }

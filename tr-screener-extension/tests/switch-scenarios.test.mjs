@@ -7,8 +7,8 @@ function setup(){
  const name='ETF selezione 2';
  const source={source:{kind:'trade-republic-session',collectedAt:now-60000,portfolioWidgetComplete:true},cashEUR:-.03,positions:sourceIds.map(id=>({id,name:id,marketValueEUR:3000,quantity:null,costBasisKnown:false}))};
  const path=(isin,h,f,verified=true)=>({isin,horizonDays:h,modelId:'algsto-whs-eur-1.0.0',assetType:'etf',fitAt:now-1000,quoteAt:now-200,venueVerified:verified,book:{bid:99,ask:100,bidAt:now-200,askAt:now-200,exchange:'TIB',currency:'EUR',bidSize:100,askSize:100},gross:{kind:'terminal_mid_ratio',stampYears:h===365?1:h===91?.25:7/365.25,factors:Array.from({length:48},(_,i)=>f+i/100000)}});
- const report={schema:1,asOf:now,examined:4,rows:[],rankingRows:[],screenCoverage:[{name,membershipAsOf:now-10000}]};
- const heldData={rows:{}},candidateData={asOf:now,rows:{}};
+ const report={schema:1,asOf:now,held:{asOf:now},examined:4,rows:[],rankingRows:[],screenCoverage:[{name,membershipAsOf:now-10000}]};
+ const heldData={asOf:now,rows:{}},candidateData={asOf:now,rows:{}};
  for(const [i,id] of sourceIds.entries())heldData.rows[id]={scenarios:Object.fromEntries(days.map(h=>[h,path(id,h,1+i/100,i!==2)]))};
  for(const [i,id] of targets.entries()){candidateData.rows[id]={};for(const h of days){const p=path(id,h,1.02+i/100);candidateData.rows[id][h]=p;report.rankingRows.push({isin:id,name:id,sourceScreen:name,membershipAsOf:now-10000,horizonDays:h,assetType:'etf',fitAt:p.fitAt,quoteAt:p.quoteAt,bid:p.book.bid,ask:p.book.ask,venueVerified:true,validation:'scenario_only',incomeBasis:'price_only'});}}
  return {source,heldData,candidateData,now,report};
@@ -48,22 +48,22 @@ test('historical groups keep original times, never fill a partial or live group 
  delete fresh.reallocation.byPosition[0].horizons[0].lastComparison;fresh.positions[0].quantity++;includeLastComparisons(fresh,{history:hKnown},fresh.generatedAt);assert.equal(fresh.reallocation.byPosition[0].horizons[0].lastComparison,undefined);
 });
 
-test('four target-only price-performance amounts use bought whole units, both fees, actual bid, tax and cumulative stamp',()=>{
- const a=setup(),id=targets[0],old=a.candidateData.rows[id][365];const years={30:1/12,183:.5,365:1,1095:3};
- const ratios={30:1.04,183:.96,365:1.10,1095:1.30};old.gross.factors=Array(48).fill(ratios[365]);
+test('five target-only price-performance amounts use bought whole units, both fees, actual bid, tax and cumulative stamp',()=>{
+ const a=setup(),id=targets[0],old=a.candidateData.rows[id][365];const years={30:1/12,91:.25,183:.5,365:1,1095:3};
+ const ratios={30:1.04,91:1.06,183:.96,365:1.10,1095:1.30};old.gross.factors=Array(48).fill(ratios[365]);a.candidateData.rows[id][91].gross.factors=Array(48).fill(ratios[91]);
  const terms={};for(const [k,y] of Object.entries(years))terms[k]={...old,curveVersion:'native-target-terms-v1',status:'available',horizonDays:Number(k),historyCount:256,historySpanYears:4.8,nonOverlappingOutcomes:k==='1095'?1:10,gross:{...old.gross,stampYears:y,factors:Array(48).fill(ratios[k])}};
  a.targetData={asOf:a.report.asOf,rows:{[id]:terms}};
  for(const qty of [1,7]){
   const table=switchTargetPerformance({toId:id,horizonDays:365,buyQty:qty,buyAskEUR:100},a);
-  assert.deepEqual(table.map(r=>r.horizonDays),[30,183,365,1095]);assert.equal(table[3].quality,'exploratory');assert.equal(table[3].nonOverlappingOutcomes,1);assert.equal(table[3].historySpanYears,4.8);
+  assert.deepEqual(table.map(r=>r.horizonDays),[30,91,183,365,1095]);assert.equal(table[4].quality,'exploratory');assert.equal(table[4].nonOverlappingOutcomes,1);assert.equal(table[4].historySpanYears,4.8);
   for(const r of table){assert.equal(r.status,'available');const factor=ratios[r.horizonDays],gross=qty*99*factor,capital=qty*100+1;
    const expected=gross-1-.26*Math.max(0,gross-qty*100)-qty*99.5*factor*.002*years[r.horizonDays]-capital;
    assert.equal(r.capitalEUR,capital);assert.ok(Math.abs(r.netEUR-expected)<.0051);assert.ok(Math.abs(r.netPct-100*expected/capital)<.0051);assert.equal(r.p10EUR,r.netEUR);assert.equal(r.p10Pct,r.netPct);
   }
  }
- const annual=switchTargetPerformance({toId:id,horizonDays:365,buyQty:7,buyAskEUR:100},a)[2];
+ const annual=switchTargetPerformance({toId:id,horizonDays:365,buyQty:7,buyAskEUR:100},a)[3];
  const z=calculateSwitchScenarios(a);for(const p of z.byPosition)for(const h of p.horizons)for(const scenario of h.scenarios){
-  assert.equal(scenario.targetPerformance.length,4);
+  assert.equal(scenario.targetPerformance.length,5);
   if(h.horizonDays===365){const t=scenario.targetPerformance.find(x=>x.horizon==='1y');assert.equal(t.status,'available');assert.ok(Math.abs(t.netEUR-scenario.switchNetEUR-1-scenario.saleTaxEUR)<.021);}
  }
  assert.equal(annual.status,'available');
@@ -73,9 +73,58 @@ test('independent horizon required, stale or mismatched multi-term books never s
  const missing={status:'unavailable',reason:'Mancano barre settimanali per tre anni.'};
  const wrong={...leg,horizonDays:30,quoteAt:leg.quoteAt-170,book:{...leg.book,ask:100.01},gross:{...leg.gross,stampYears:1/12}};
  const td={asOf:now,rows:{[id]:{30:wrong,1095:missing}}};const result=switchTargetPerformance(row,{...a,targetData:td});
- assert.deepEqual(result.map(v=>v.status),['unavailable','unavailable','available','unavailable']);assert.equal(result[3].reason,missing.reason);assert.equal(result[3].netEUR,null);
+ assert.deepEqual(result.map(v=>v.status),['unavailable','available','unavailable','available','unavailable']);assert.equal(result[4].reason,missing.reason);assert.equal(result[4].netEUR,null);
  assert.ok(switchTargetPerformance({...row,buyQty:null},{...a,targetData:td}).every(v=>v.netEUR===null&&v.capitalEUR===null));
- const stale=switchTargetPerformance(row,{...a,targetData:{...td,asOf:now-1}});assert.equal(stale[3].status,'unavailable');
+ const stale=switchTargetPerformance(row,{...a,targetData:{...td,asOf:now-1}});assert.equal(stale[4].status,'unavailable');
  const tampered={...leg,modelId:'other_model',horizonDays:30,gross:{...leg.gross,stampYears:1/12}};
  assert.equal(switchTargetPerformance(row,{...a,targetData:{...td,rows:{[id]:{30:tampered}}}})[0].status,'unavailable');
+});
+
+test('matched alternatives at five terms are funded by only the released net cash, with consistent percentages and actual rates',()=>{
+ const a=setup(),from=a.source.positions[0],id=targets[0],saleQty=5,buyQty=3,held=a.heldData.rows[from.id].scenarios,leg=a.candidateData.rows[id];
+ const targetTerms={},heldTerms={},years=new Map([[30,1/12],[91,.25],[183,.5],[365,1],[1095,3]]);
+ for(const [i,[days,y]] of [...years].entries()){
+  for(const [paths,out,f] of [[leg,targetTerms,1.12-i*.04],[held,heldTerms,1.01+i*.03]]){
+   const v={...paths[365],horizonDays:days,status:'available',curveVersion:'native-target-terms-v1',gross:{kind:'terminal_mid_ratio',stampYears:y,factors:Array(48).fill(f)}};
+   out[days]=v;if([91,365].includes(days))paths[days]=v;
+  }
+ }
+ a.targetData={asOf:a.report.asOf,rows:{[id]:targetTerms}};
+ a.heldTargetData={asOf:a.heldData.asOf,rows:{[from.id]:heldTerms}};
+ Object.assign(from,{costBasisKnown:true,unitCostBasisEUR:80,quantity:31});
+ const row={fromId:from.id,toId:id,sellQty:saleQty,buyQty,sellBidEUR:99,buyAskEUR:100,horizonDays:91,portfolioAt:a.source.source.collectedAt};
+ const base=saleQty*99,tax=.26*(base-saleQty*80),netSale=base-1-tax,buyCapital=buyQty*100+1,residual=netSale-buyCapital;
+ const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<.0051,actual+' vs '+expected);
+ const performance=switchTargetPerformance(row,a);
+ assert.equal(performance.length,5);
+ for(const term of performance){
+  const c=term.comparison,years=targetTerms[term.horizonDays].gross.stampYears;
+  const factor=targetTerms[term.horizonDays].gross.factors[0],heldFactor=heldTerms[term.horizonDays].gross.factors[0];
+  const targetGross=buyQty*99*factor,oldGross=saleQty*99*heldFactor;
+  const targetDest=targetGross-1-.26*Math.max(0,targetGross-buyQty*100)-buyQty*99.5*factor*.002*years;
+  const oldDest=oldGross-.26*Math.max(0,oldGross-saleQty*80)-saleQty*99.5*heldFactor*.002*years;
+  const swapNet=targetDest+residual-base,holdNet=oldDest-base;
+  assert.equal(c.status,'available');
+  for(const [actual,expected] of [[c.baseEUR,base],[c.saleProceedsEUR,netSale],[c.saleProceedsMinEUR,netSale],[c.saleProceedsMaxEUR,netSale],[c.buyCapitalEUR,buyCapital],[c.residualCashEUR,residual],[c.saleTaxEUR,tax],[c.holdNetEUR,holdNet],[c.switchNetEUR,swapNet],[c.deltaEUR,swapNet-holdNet],[c.holdNetPct,100*holdNet/base],[c.switchNetPct,100*swapNet/base],[c.deltaPct,100*(swapNet-holdNet)/base]])close(actual,expected);
+  assert.equal(c.validUntil,heldTerms[term.horizonDays].quoteAt+120000);assert.equal(c.holdP10EUR,c.holdNetEUR);assert.equal(c.switchP10EUR,c.switchNetEUR);
+ }
+ const incomplete=switchTargetPerformance(row,{...a,heldTargetData:{...a.heldTargetData,asOf:now-1}});
+ assert.deepEqual(incomplete.map(r=>r.comparison.status),['unavailable','available','unavailable','available','unavailable']);
+ assert.ok(incomplete.every(r=>r.status==='available'));
+ const wrongBatch=switchTargetPerformance(row,{...a,report:{...a.report,held:{asOf:now-1}}});assert.ok(wrongBatch.every(r=>r.comparison.status==='unavailable'));
+ const incorrectPosition=switchTargetPerformance({...row,portfolioAt:now-5},a);assert.ok(incorrectPosition.every(r=>r.comparison.status==='unavailable'));
+ from.costBasisKnown=false;
+ const uncertain=switchTargetPerformance(row,a)[1].comparison;assert.equal(uncertain.taxBasisKnown,false);
+ assert.ok(uncertain.saleProceedsMinEUR<uncertain.saleProceedsEUR&&uncertain.saleProceedsEUR===uncertain.saleProceedsMaxEUR);
+});
+test('the source stock closing fee is common to both whole portfolios, including the marginal tax deduction near break-even',()=>{
+ const a=setup(),from=a.source.positions[0],to=targets[0],hold=a.heldData.rows[from.id].scenarios[91];
+ Object.assign(from,{costBasisKnown:true,unitCostBasisEUR:99.88,quantity:10});
+ hold.assetType='stock';hold.gross.factors=Array(48).fill(100/99);
+ const row={fromId:from.id,toId:to,sellQty:5,buyQty:3,sellBidEUR:99,buyAskEUR:100,horizonDays:91,portfolioAt:a.source.source.collectedAt};
+ const entireTax=.26*Math.max(0,10*100-1-10*from.unitCostBasisEUR),remainingTax=.26*Math.max(0,5*100-1-5*from.unitCostBasisEUR);
+ const stamp=5*99.5*(100/99)*.002*.25,expected=500-(entireTax-remainingTax)-stamp-495;
+ const result=switchTargetPerformance(row,a)[1].comparison;
+ assert.equal(result.exitFeeBasis,'partial_sale_common_source_exit');assert.ok(Math.abs(result.holdNetEUR-expected)<.0051);
+ assert.equal(result.deltaMinEUR,result.deltaMaxEUR);
 });

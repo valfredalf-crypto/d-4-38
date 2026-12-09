@@ -8,7 +8,7 @@ import { deriveAccountVenues } from './tactical-account-venues.mjs';
 
 const exec = promisify(execFile);
 const application = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(process.env.TR_LIVE || 'C:/Users/utente/Documents/TR-Screener-Autorun/push');
+const root = path.resolve(process.env.TR_LIVE || path.join(application, 'push'));
 const directory = path.resolve(process.env.TR_TACTICAL_DATA || path.join(root, 'data', 'cache', 'tactical'));
 const venuesFile = path.join(directory, 'account-venues.json');
 

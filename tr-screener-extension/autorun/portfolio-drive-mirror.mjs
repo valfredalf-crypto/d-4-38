@@ -13,7 +13,7 @@ export function archiveName(slotAt){
  const suffix=label(slotAt-3600000)===local?' (UTC+01)':'';
  return local+suffix+' - Analisi portafoglio TR Segnali.txt';
 }
-async function checkedDirectory(root){
+export async function checkedDirectory(root){
  const marker=JSON.parse(await fs.readFile(path.join(root,'codex-drive-owner-verifica.json'),'utf8'));
  const s=marker.sentinel;
  if(marker.normalUser!==true||typeof marker.verified!=='string'||!path.isAbsolute(marker.verified)||

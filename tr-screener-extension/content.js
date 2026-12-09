@@ -690,7 +690,9 @@
   }
   function paintLiveMetric(c, pc, r) {
     let text = 'n.d.', tip = '', color = '';
-    const num = (v) => fmtN(v) + '%', clock = (t) => new Date(t).toLocaleTimeString('it-IT', { timeZone: 'Europe/Rome' });
+    const num = (v) => fmtN(v) + '%', compact = (v) => Number(v).toExponential(3).replace('.', ','),
+      tipNum = (v) => Math.abs(v) >= 1e7 ? compact(v) + '%' : num(v),
+      tipEur = (v) => Math.abs(v) >= 1e12 ? compact(v) + ' €' : tpEur(v), clock = (t) => new Date(t).toLocaleTimeString('it-IT', { timeZone: 'Europe/Rome' });
     if (pc.fmt === 'dataQuality') { text = pgDataQuality(r); tip = text + '\nAssenza di anomalie registrate non certifica i fondamentali né la previsione.'; }
     else if (pc.fmt === 'observedVol' || pc.fmt === 'observedMdd') {
       const risk = pgObservedRisk(r), value = pc.fmt === 'observedVol' ? risk.volatility : risk.maxDrawdown;
@@ -709,15 +711,19 @@
         } else {
           text = num(z.meanNetPct) + ' · ' + pgEur(z.meanNetPct) + ' · P(utile) ' + num(z.probabilityProfitPct) + ' · P10 ' + pgEur(z.p10NetPct) + ' · ' + clock(q.quoteAt);
           color = z.meanNetPct > 0 ? '#138a43' : '#d32f2f';
-          tip = 'Margine netto al prezzo attuale — media condizionale a ' + (PG_H.find(x => x[0] === z.h) || [0, z.h + ' anni'])[1] +
-            '\nMedia ' + num(z.meanNetPct) + '; probabilità modello di profitto ' + num(z.probabilityProfitPct) + '; 10° percentile ' + num(z.p10NetPct) + ' = ' + pgEur(z.p10NetPct) +
-            '. Il 10% degli esiti del modello è peggiore del P10; non è una perdita massima.' +
-            '\n' + (z.model.taxScenario ? z.model.taxScenario.note : 'Fiscalita: scenario non verificato') + '\nCapitale ' + tpEur(PG_CAP) + ', commissioni 1 € + 1 €, imposte sugli esiti positivi e bollo stimato. Acquisto all’ask; spread andata/ritorno bid/ask conteggiato una sola volta.' +
-            '\nPer la vendita futura si assume lo stesso spread relativo osservato ora; il bid futuro non è noto. Dividendi reinvestiti a mid senza ulteriori commissioni.';
+          const tax = z.model.taxScenario;
+          const dividends = tax && tax.foreignDividendWithholding === null ?
+            'dividendi 26%; quota white-list non verificata' :
+            'dividendi: ipotesi estero 15%, poi Italia 26% sul netto = 37,1%; residenza/trattato/ritenuta non verificati, crediti/rimborsi esclusi; non limite massimo';
+          tip = 'Margine netto: media condizionale a ' + (PG_H.find(x => x[0] === z.h) || [0, z.h + ' anni'])[1] + '; capitale ' + tipEur(PG_CAP) +
+            '\nMedia ' + tipNum(z.meanNetPct) + '; P(utile) ' + tipNum(z.probabilityProfitPct) + '; P10 ' + tipNum(z.p10NetPct) + ' (' + tipEur(z.p10NetPct * PG_CAP / 100) + '). Il 10% degli esiti è peggiore; non perdita massima.' +
+            '\nFiscalità di scenario non verificata: guadagni 26%; ' + (tax ? dividends : 'dividendi: scenario non disponibile') + '.' +
+            '\nCosti: 1 € acquisto + 1 € vendita; bollo stimato 0,2% annuo. Acquisto all’ask; spread bid/ask una sola volta.' +
+            '\nVendita: stesso spread relativo odierno, bid futuro ignoto. Dividendi reinvestiti a mid senza altre commissioni.';
         }
-        tip += '\nAsk ' + tpEur(q.ask) + '; bid ' + tpEur(q.bid) + '; mid di riferimento ' + tpEur(q.mid) + '; borsa ' + q.exchange + '; EUR.' +
-          '\nOra bid ' + clock(q.bidAt) + ', ask ' + clock(q.askAt) + ' (Roma); massimo 2 minuti, nessuna profondità disponibile: prezzo indicativo, esecuzione non garantita.' +
-          '\nSTIMA NON VALIDATA: ipotesi del modello, non promessa di guadagno.';
+        tip += '\nAsk ' + tipEur(q.ask) + '; bid ' + tipEur(q.bid) + '; mid ' + tipEur(q.mid) + '; borsa ' + q.exchange + '; EUR.' +
+          '\nOra bid ' + clock(q.bidAt) + ', ask ' + clock(q.askAt) + ' (Roma); freschi ≤2 minuti. Senza profondità; esecuzione non garantita.' +
+          '\nModello NON CALIBRATO/VALIDATO; non promessa di guadagno.';
       }
     }
     let span = c.querySelector('.trsort-pv');
@@ -2936,7 +2942,7 @@
     selBar();
     return true;
   }
-  window.__trsortNetUi = { version: 'netmean-live-quality-5.3.3', capital: () => PG_CAP };
+  window.__trsortNetUi = { version: 'netmean-live-quality-5.3.4', capital: () => PG_CAP };
   const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
   // Cella: media netta in % ed euro, probabilita sullo stesso payoff e mediana distinta.
   const pgTxt = (z) => fmtN(z.g) + '% · ' + pgEur(z.g) + ' · prob. ' + fmtN(z.v).replace('+', '') + '% · mediana ' + fmtN(z.median) + '%';

@@ -21,3 +21,7 @@ portafoglio*.log
 *.orig
 *.rej
 config*.json
+
+# Passive portfolio synchronization private state
+autorun/mobile/private/
+autorun/push/data/

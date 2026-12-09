@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const full=fs.readFileSync(new URL('../portfolio-mobile.js',import.meta.url),'utf8');
+const code=full.slice(full.indexOf('// Passive capture')).replace(/\n\}\)\(\);\s*$/, '');
+function fixture(){
+ let now=Date.now(),value=1000,open=true,complete=true,callback;const sent=[];
+ const view={getClientRects:()=>[{}]},document={hidden:false,querySelectorAll:s=>s==='.brokeragePortfolioView'&&open?[view]:[],addEventListener(){}};
+ const chrome={storage:{local:{set(){}}},runtime:{lastError:null,sendMessage:(message,cb)=>{sent.push(message.mobilePortfolio);cb({stored:true,pushStatus:'accepted_by_push_service'});}}};
+ vm.runInNewContext(code,{document,chrome,Date:{now:()=>now},setInterval:f=>{callback=f;},extractPortfolioDOM:(v,{collectedAt})=>({positions:[{id:'US1234567890',marketValueEUR:value}],portfolioValueEUR:value,portfolioComplete:complete,source:{collectedAt},errors:complete?[]:['mismatch']}),parseEUR:()=>null});
+ return {sent,tick:async(ms,{newValue,isOpen,isComplete}={})=>{now+=ms;if(newValue!==undefined)value=newValue;if(isOpen!==undefined)open=isOpen;if(isComplete!==undefined)complete=isComplete;await callback();}};
+}
+test('new visible prices trigger a fresh capture while unchanged data keep their observation time',async()=>{
+ const f=fixture();assert.equal(f.sent.length,1);const first=f.sent[0].source.collectedAt;
+ await f.tick(120000,{newValue:1010});assert.equal(f.sent.length,2);assert.equal(f.sent[1].source.collectedAt,first+120000);
+ await f.tick(120000);assert.equal(f.sent.length,2);
+});
+test('closed, invalid or aged widgets cannot silently freshen or resend old holdings',async()=>{
+ const f=fixture();await f.tick(120000,{isOpen:false,newValue:1050});assert.equal(f.sent.length,1);
+ await f.tick(120000,{isOpen:true,isComplete:false});assert.equal(f.sent.length,1);
+ await f.tick(20*60000,{isComplete:true,newValue:1000});assert.equal(f.sent.length,1);
+});

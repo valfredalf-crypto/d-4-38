@@ -1,0 +1,105 @@
+/** Single encrypted Web Push snapshot. Secrets and portfolio remain on the PC.
+ * CLI: node mobile-sync.mjs <private-source.json> [private-push-directory]
+ * Private source has observed positions, gross forecasts, explicit costs/tax,
+ * source.portfolioComplete, cashEUR, horizonDays and optional capitalEUR.
+ * This module does not obtain broker credentials or send trading orders.
+ */
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
+import {gzipSync} from 'node:zlib';
+import {planBalancedReallocation,rankNewInvestments,BALANCED_DEFAULTS} from '../reallocation.mjs';
+import {validateSnapshot,MAX_PUSH_BYTES,SNAPSHOT_KIND} from './mobile/snapshot.mjs';
+const horizonList=[7,30,365,1096,1826],types=['stock','etf','crypto'];
+const cleanText=(s,max=80)=>String(s || '').slice(0,max);
+const num=v=>typeof v==='number' && Number.isFinite(v)?v:null;
+const round=v=>num(v)===null?null:Math.round(v*100)/100;
+const sha=s=>createHash('sha256').update(s).digest('hex');
+const labels={unknown_cost_basis:'Costo fiscale di una o più posizioni da verificare',missing_gross_distribution:'Distribuzioni lorde non disponibili',horizon_mismatch:'Previsioni non disponibili alla stessa scadenza',missing_costs:'Costi di esecuzione incompleti',stale_costs:'Spread osservati da aggiornare',missing_tax:'Ipotesi fiscali da completare',stale_forecast:'Previsioni da aggiornare',insufficient_risk_metadata:'Dati di rischio insufficienti'};
+
+export function summarize(source,now=Date.now()) {
+  if(!source || !source.source || !['trade-republic-session','trade-republic-export'].includes(source.source.kind))throw new Error('Serve uno snapshot della sessione o un export Trade Republic');
+  if(!Array.isArray(source.positions) || source.positions.length>500)throw new Error('Elenco posizioni non valido');
+  if(!Number.isFinite(source.source.collectedAt) || source.source.collectedAt>now+120000)throw new Error('Data acquisizione portafoglio non disponibile');
+  const positions=source.positions.map(p=>({id:cleanText(p.id,40),name:cleanText(p.name || p.id),assetType:p.type,
+    marketValueEUR:round(p.marketValueEUR),quantity:num(p.quantity),unitCostBasisEUR:num(p.unitCostBasisEUR),
+    costBasisKnown:p.costBasisKnown===true,priceEUR:num(p.priceEUR)}));
+  const candidates=Array.isArray(source.candidates)?source.candidates:[];
+  const horizonDays=horizonList.includes(source.horizonDays)?source.horizonDays:365;
+  const capitalEUR=Number.isFinite(source.capitalEUR) && source.capitalEUR>0?source.capitalEUR:5000;
+  const constraints={...BALANCED_DEFAULTS,...source.constraints};
+  let plan;
+  if(source.source.portfolioComplete!==true || now-source.source.collectedAt>15*60000 || num(source.cashEUR)===null){
+    plan={status:'blocked',proposals:[],blockedReasons:[source.source.portfolioComplete!==true?'Copertura del portafoglio non confermata':num(source.cashEUR)===null?'Saldo di liquidità non rilevato':'Posizioni da aggiornare'],constraints};
+  }else plan=planBalancedReallocation({positions:source.positions,candidates,cashEUR:source.cashEUR,horizonDays,asOf:now,constraints,
+    cashAnnualRatePct:source.cashAnnualRatePct ?? 0,cashTaxRate:source.cashTaxRate ?? 0});
+  const names=new Map([...source.positions,...candidates].map(p=>[p.id,p.name || p.id]));
+  const proposals=(plan.proposals || []).slice(0,5).map(p=>({fromId:p.fromId,toId:p.toId,fromName:cleanText(names.get(p.fromId) || p.fromId),toName:cleanText(names.get(p.toId) || p.toId),status:p.status,
+    amountEUR:round(p.amountEUR),expectedIncrementalNetEUR:round(p.expectedIncrementalNetEUR),saleTaxEUR:round(p.saleTaxEUR),
+    totalImmediateCostsEUR:round(p.totalImmediateCostsEUR),immediateExecutionCostsEUR:round(p.immediateExecutionCostsEUR),
+    downsideIncrementalEUR:round(p.downsideIncrementalEUR),holdNetExpectedEUR:round(p.holdNetExpectedEUR),reallocateNetExpectedEUR:round(p.reallocateNetExpectedEUR),
+    concentrationBefore:p.concentrationBefore,concentrationAfter:p.concentrationAfter,
+    why:'Vantaggio condizionato al modello dopo costi e imposte; confronto prudenziale senza correlazioni inventate.',
+    riskNote:p.risk?.diversificationComplete?'Metadati di diversificazione disponibili.':'Settore o area geografica incompleti: rischio di concentrazione non interamente misurato.',
+    blockedReasons:p.blockedReasons || []}));
+  const rankings=[],rankCoverage=[];
+  for(const h of horizonList)for(const type of types){const r=rankNewInvestments({candidates:candidates.filter(c=>c.type===type),capitalEUR,horizonDays:h,asOf:now,constraints});const five=r.ranked.slice(0,5);rankCoverage.push({assetType:type,horizonDays:h,eligible:r.ranked.length,unavailable:r.unavailable.length,included:five.length});five.forEach((v,i)=>rankings.push({id:v.id,name:cleanText(v.name,50),assetType:type,horizonDays:h,rank:i+1,capitalEUR,
+    netMeanEUR:round(v.netExpectedEUR),netP10EUR:round(v.lowerNetEUR),netP90EUR:round(v.upperNetEUR),probabilityGain:Math.round(v.probabilityProfit*1000)/1000,status:v.status}));}
+  const snapshot={schemaVersion:1,id:'pc-'+now,generatedAt:now,profile:'balanced',source:{kind:source.source.kind,collectedAt:source.source.collectedAt,portfolioComplete:source.source.portfolioComplete===true,scope:cleanText(source.source.scope,64),quoteTimeKnown:source.source.quoteTimeKnown===true,portfolioWidgetComplete:source.source.portfolioWidgetComplete===true},
+    positions,cashEUR:round(source.cashEUR),reallocation:{status:plan.status,horizonDays,proposals,
+      blockedReasons:[...new Set((plan.blockedReasons || []).map(x=>labels[x] || cleanText(x,180)))].slice(0,6),
+      reason:plan.reason || (proposals.length?'':'Nessuno spostamento supera i controlli disponibili.'),
+      constraints:{maxPositionWeightPct:constraints.maxPositionWeight*100,maxCryptoWeightPct:constraints.maxCryptoWeight*100,maxTurnoverPct:constraints.maxTurnoverWeight*100,minCashWeightPct:constraints.minCashWeight*100}},
+    rankings,coverage:{positionsIncluded:positions.length,positionsReported:source.positions.length,rankingsIncluded:rankings.length,rankingsBeforePayloadLimit:rankings.length,rankGroups:rankCoverage,omittedGroups:[],modelValidated:false}};
+  const valued=positions.filter(p=>num(p.marketValueEUR)!==null&&p.marketValueEUR>=0),observedTotal=valued.reduce((sum,p)=>sum+p.marketValueEUR,0);
+  snapshot.observedAllocation={totalObservedEUR:round(observedTotal),denominator:'observed_positions_only',coverageKnown:source.source.portfolioComplete===true,marketValuesComplete:valued.length===positions.length,label:'Pesi rispetto alle sole posizioni osservate; non sono pesi del portafoglio globale.',positions:positions.map(p=>({id:p.id,weightObservedPositionsPct:observedTotal>0&&num(p.marketValueEUR)!==null?Math.round(p.marketValueEUR/observedTotal*10000)/100:null}))};
+  return validateSnapshot(snapshot,now);
+}
+export function envelope(snapshot){const bytes=Buffer.from(JSON.stringify(snapshot)),gz=gzipSync(bytes,{level:9});return {kind:SNAPSHOT_KIND,encoding:'gzip-base64',sha256:sha(bytes),data:gz.toString('base64'),at:snapshot.generatedAt,tag:'tr-segnali-mobile-sync',title:'TR Segnali · portafoglio aggiornato',body:'Apri TR Segnali per consultare i dati ricevuti dal PC.',url:'https://valfredalf-crypto.github.io/d-4-38/segnali/mobile/'};}
+export function fitSinglePush(input,{maxBytes=MAX_PUSH_BYTES}={}) {
+  const s=structuredClone(input),selected=s.reallocation?.horizonDays || 365;
+  let message=envelope(s);
+  // Drop entire ranking groups, never positions or already calculated proposals.
+  const groupKeys=[...new Set(s.rankings.map(r=>r.assetType+'|'+r.horizonDays))].sort((a,b)=>{const ah=Number(a.split('|')[1]),bh=Number(b.split('|')[1]);return Number(ah===selected)-Number(bh===selected) || bh-ah || a.localeCompare(b);});
+  while(Buffer.byteLength(JSON.stringify(message))>maxBytes && groupKeys.length){const group=groupKeys.shift(),[assetType,h]=group.split('|');s.rankings=s.rankings.filter(r=>r.assetType!==assetType || r.horizonDays!==Number(h));s.coverage.omittedGroups.push({assetType,horizonDays:Number(h),reason:'single_push_size_limit'});const c=s.coverage.rankGroups.find(x=>x.assetType===assetType && x.horizonDays===Number(h));if(c)c.included=0;s.coverage.rankingsIncluded=s.rankings.length;message=envelope(s);}
+  const payloadBytes=Buffer.byteLength(JSON.stringify(message));
+  if(payloadBytes>maxBytes)throw new Error('Portafoglio e proposte oltre il limite di una notifica: nessun dato posseduto è stato troncato. Usa l’import locale JSON.');
+  return {snapshot:s,message,payloadBytes};
+}
+export function selectSegnaliTarget(subscriptions,config){
+  if(!Array.isArray(subscriptions))throw new Error('Registro TR Segnali non valido');
+  if(config?.channel!=='segnali'||config?.verifiedBy!=='user_device_id'||!/^[a-f0-9]{64}$/.test(config.endpointHash||''))throw new Error('Telefono TR Segnali da verificare: nessun dato finanziario inviato');
+  const valid=subscriptions.filter(s=>/^https:\/\//.test(s?.endpoint||'')&&typeof s.keys?.p256dh==='string'&&s.keys.p256dh&&typeof s.keys?.auth==='string'&&s.keys.auth);
+  const selected=[...new Map(valid.map(s=>[s.endpoint,s])).values()].filter(s=>sha(s.endpoint)===config.endpointHash);
+  if(selected.length!==1)throw new Error('Destinatario TR Segnali assente o cambiato: nessun dato finanziario inviato');
+  return selected[0];
+}
+export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now(),force=false}={}){
+  const root=path.resolve(privatePushDirectory),cache=path.join(root,'data','cache');
+  let config;try{config=JSON.parse(await fs.readFile(path.join(cache,'push-segnali-target.json'),'utf8'));}catch{throw new Error('Telefono TR Segnali da verificare: nessun dato finanziario inviato');}
+  // Route validation precedes throttling, source processing and reading private keys.
+  const sub=selectSegnaliTarget(JSON.parse(await fs.readFile(path.join(cache,'push-iscritti.json'),'utf8')),config);
+  const endpointHash=sha(sub.endpoint),source=JSON.parse(await fs.readFile(sourceFile,'utf8'));
+  const summary=summarize(source,now),prepared=fitSinglePush(summary),stateFile=path.join(cache,'segnali-mobile-sync-state.json');
+  let state={};try{state=JSON.parse(await fs.readFile(stateFile,'utf8'));}catch(e){if(e.code!=='ENOENT')throw new Error('Stato sincronizzazione TR Segnali non leggibile: nessun invio');}
+  const semantic={...prepared.snapshot,id:null,generatedAt:null};const contentHash=sha(JSON.stringify(semantic));
+  const sameTarget=state.endpointHash===endpointHash;
+  if(!force&&sameTarget&&state.contentHash===contentHash)return {status:'unchanged',sent:0,channel:'segnali',deviceReceiptVerified:false};
+  if(!force&&sameTarget&&now-(state.sentAt||0)<15*60000)return {status:'throttled',sent:0,nextAt:state.sentAt+15*60000,channel:'segnali',deviceReceiptVerified:false};
+  const keys=JSON.parse(await fs.readFile(path.join(cache,'push-vapid.json'),'utf8'));
+  const {sendPush}=await import(pathToFileURL(path.join(root,'lib','webpush.js')).href);
+  // Recheck target selection and subscription immediately before sending.
+  const currentConfig=JSON.parse(await fs.readFile(path.join(cache,'push-segnali-target.json'),'utf8'));
+  const currentSub=selectSegnaliTarget(JSON.parse(await fs.readFile(path.join(cache,'push-iscritti.json'),'utf8')),currentConfig);
+  if(sha(currentSub.endpoint)!==endpointHash||currentSub.keys.p256dh!==sub.keys.p256dh||currentSub.keys.auth!==sub.keys.auth)throw new Error('Destinatario cambiato durante la preparazione: nessun dato finanziario inviato');
+  let sent=0,failed=0,lastHttp=null;
+  try{const r=await sendPush(sub,prepared.message,keys,{subject:'https://valfredalf-crypto.github.io/d-4-38/',ttl:900,topic:createHash('sha256').update('tr-segnali-mobile-sync').digest('base64url').slice(0,24)});lastHttp=Number.isInteger(r.status)?r.status:null;if(r.ok===true&&lastHttp>=200&&lastHttp<300)sent=1;else failed=1;}catch{failed=1;}
+  if(sent)await fs.writeFile(stateFile,JSON.stringify({sentAt:now,contentHash,snapshotId:summary.id,endpointHash}),{mode:0o600});
+  return {status:sent?'accepted_by_push_service':'failed',sent,failed,lastHttp,payloadBytes:prepared.payloadBytes,positions:summary.positions.length,rankingsIncluded:prepared.snapshot.rankings.length,channel:'segnali',deviceReceiptVerified:false};
+}
+if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+  const file=process.argv[2],root=process.argv[3] || process.env.TR_LIVE;
+  if(!file || !root){console.error('Uso: node mobile-sync.mjs <snapshot-privato.json> <directory-push-privata>');process.exitCode=2;}
+  else try{console.log(JSON.stringify(await sendSnapshot(file,root)));}catch(e){console.error(e.message);process.exitCode=1;}
+}

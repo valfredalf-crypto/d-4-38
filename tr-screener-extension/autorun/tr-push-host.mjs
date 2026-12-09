@@ -254,6 +254,10 @@ process.stdin.on('data', (d) => {
   process.stdin.pause();
   let m = null;
   try { m = JSON.parse(buf.subarray(4, 4 + n).toString('utf8')); } catch (e) { m = null; }
+  if(m?.mobilePortfolio?.kind==='tr-portfolio-dom-v1') {
+    import('./mobile/segnali/mobile-host.mjs').then(({receivePortfolio})=>receivePortfolio(m.mobilePortfolio,dir)).then(reply).catch(e=>reply({ok:false,err:String(e.message || e).slice(0,200)}));
+    return;
+  }
   if (m && typeof m.stato === 'string') { // stato della finestra TR per il watchdog (accesso richiesto, dati aggiornati)
     try { fs.writeFileSync(path.join(dir, 'app-stato.json'), JSON.stringify({ t: Date.now(), titolo: m.stato.slice(0, 200) })); } catch (e) { return reply({ ok: false, err: e.message }); }
     return reply({ ok: true });

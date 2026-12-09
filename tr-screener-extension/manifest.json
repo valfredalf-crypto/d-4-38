@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Trade Republic Screener Sort",
-  "version": "5.3.3",
+  "version": "5.3.4",
   "description": "Ordinamento, filtri, performance, netto atteso, schede Azioni/ETF selezionati e avvisi portafoglio negli Screener di Trade Republic",
   "content_scripts": [
     {
@@ -22,6 +22,15 @@
       ],
       "run_at": "document_idle",
       "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://app.traderepublic.com/*"
+      ],
+      "js": [
+        "portfolio-mobile.js"
+      ],
+      "run_at": "document_idle"
     }
   ],
   "permissions": [

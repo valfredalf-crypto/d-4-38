@@ -2,6 +2,12 @@
 // che li spedisce al telefono (app TR Segnali). Accetta solo messaggi dalle pagine app.traderepublic.com.
 let esterniQueue = Promise.resolve();
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  // Isolated, read-only capture of the visible portfolio; no page-world message bridge.
+  if(msg?.mobilePortfolio?.kind==='tr-portfolio-dom-v1' && sender?.id===chrome.runtime.id && String(sender.url || '').startsWith('https://app.traderepublic.com/')) {
+    if(JSON.stringify(msg.mobilePortfolio).length>200000){reply({ok:false,err:'cattura troppo grande'});return false;}
+    chrome.runtime.sendNativeMessage('it.trsort.push',{mobilePortfolio:msg.mobilePortfolio},r=>{const e=chrome.runtime.lastError;reply(e?{ok:false,err:e.message}:r || {ok:false,err:'nessuna risposta'});});
+    return true;
+  }
   // verifica automatica dell'app (ogni 30 minuti): all'host locale, che scrive il log e avvisa se ci sono errori
   if (msg && typeof msg.stato === 'string' && sender && String(sender.url || '').startsWith('https://app.traderepublic.com/')) {
     chrome.runtime.sendNativeMessage('it.trsort.push', { stato: msg.stato.slice(0, 200) }, (r) => { const e = chrome.runtime.lastError; reply(e ? { ok: false, err: e.message } : r || { ok: false, err: 'nessuna risposta' }); });

@@ -1,5 +1,11 @@
 # Note di rilascio
 
+## 5.3.4 — sincronizzazione passiva del portafoglio
+
+Aggiunto il content script isolato per il pannello visibile e riconciliato, con inoltro attraverso l’host nativo e destinatario TR Segnali verificato. Nessun nuovo permesso Chrome, navigazione automatica o ordine. La copertura globale e il costo fiscale rimangono sconosciuti quando non osservati. I moduli nativi transitivi sono inclusi con il layout relativo effettivo; un lock fra processi impedisce transazioni duplicate. Configurazioni, cache, chiavi e dati personali rimangono esclusi. La matematica dello screener resta quella della 5.3.3. Il tooltip compatto facilita la lettura senza cambiare i valori.
+
+Validazione della cartella pubblicata: 210 test passati, 9 gruppi di regressione dati e controlli sintattici superati. Il 9 dicembre 2026 sono stati riletti e confrontati tutti i 15 file runtime installati; versione e aggiornamenti live dello screener sono stati osservati dopo il reload. La ricezione sul singolo telefono richiede una conferma distinta.
+
 ## 5.3.3 — valuta nella risposta nativa
 
 La risposta osservata homeInstrumentExchange usa anche `currency: {id: "EUR"}`. Il lettore riconosce questa forma mantenendo il vincolo alla stessa sede di negoziazione; dati contraddittori o incompleti restano n.d. I metadati negativi si riprovano dopo 30 secondi, senza aspettare sei ore.

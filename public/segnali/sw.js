@@ -7,6 +7,34 @@ import {saveSnapshot,saveAlert} from './mobile/storage.mjs';
 const STORE = 'tr-segnali';
 const KEY = 'storico.json';
 const MAX = 500;
+let archiveQueue = Promise.resolve();
+let receiptQueue = Promise.resolve();
+
+function queueArchive(item) {
+  const operation = archiveQueue.then(() => remember(item));
+  archiveQueue = operation.catch(() => {});
+  return operation;
+}
+
+function trackSystemNotification(title, options) {
+  const receivedAt = Date.now();
+  function record(accepted) {
+    const receipt = {receivedAt, accepted};
+    receiptQueue = receiptQueue.catch(() => {}).then(async () => {
+      const cache = await caches.open(STORE);
+      const old = await cache.match('ricezione.json').then(r => r?.json()).catch(() => null);
+      if (old?.receivedAt > receivedAt) return;
+      await cache.put('ricezione.json', new Response(JSON.stringify(receipt)));
+      const clients = await self.clients.matchAll({type:'window', includeUncontrolled:true});
+      for (const c of clients) if (c.url.startsWith(self.registration.scope)) c.postMessage({type:'ricezione', receipt});
+    });
+    return receiptQueue.catch(() => {});
+  }
+  return self.registration.showNotification(title, options).then(
+    () => record(true),
+    async err => { await record(false); throw err; }
+  );
+}
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
@@ -43,10 +71,10 @@ self.addEventListener('push', (e) => {
     m = { title: 'TR Segnali', body: e.data ? e.data.text() : '' };
   }
   if(m.kind===SNAPSHOT_KIND){
-    const notice={title:'TR Segnali: portafoglio aggiornato',body:'Apri l’app per consultare i dati e i confronti disponibili.',tag:'tr-mobile-sync',at:m.at || Date.now()};
-    const show=self.registration.showNotification(notice.title,{body:notice.body,tag:notice.tag,icon:'icona-192.png',badge:'icona-192.png',data:{kind:'portfolio_snapshot',at:notice.at}});
-    const store=(async()=>{try{const changed=await saveSnapshot(await decodeSnapshotMessage(m));for(const c of await self.clients.matchAll({type:'window',includeUncontrolled:true}))if(c.url.startsWith(self.registration.scope))c.postMessage({type:'snapshot',updated:changed});}catch(error){await saveAlert({title:'Sincronizzazione non completata',body:String(error.message || error),at:Date.now()});}})();
-    e.waitUntil(Promise.all([show,store]));return;
+    const notice={title:'TR Segnali · Sincronizzazione portafoglio',body:'Apri l’app per vedere l’ora dei dati ricevuti dal PC.',tag:'tr-mobile-sync',at:m.at || Date.now()};
+    const show=trackSystemNotification(notice.title,{body:notice.body,tag:notice.tag,icon:'icona-192.png',badge:'icona-192.png',data:{kind:'portfolio_snapshot',at:notice.at}});
+    const store=(async()=>{try{const changed=await saveSnapshot(await decodeSnapshotMessage(m));for(const c of await self.clients.matchAll({type:'window',includeUncontrolled:true}))if(c.url.startsWith(self.registration.scope))c.postMessage({type:'snapshot',updated:changed});}catch(error){const issue={title:'Sincronizzazione non completata',body:String(error.message || error),at:Date.now()};await saveAlert(issue).catch(()=>{});for(const c of await self.clients.matchAll({type:'window',includeUncontrolled:true}))if(c.url.startsWith(self.registration.scope))c.postMessage({type:'snapshot-error'});}})();
+    e.waitUntil(Promise.all([show,store.catch(() => {})]));return;
   }
   const original = m.detail && typeof m.detail.title==='string' && typeof m.detail.body==='string' ? {...m,title:m.detail.title,body:m.detail.body,action:m.detail.action,actionVersion:m.detail.actionVersion} : m;
   const notice=decorateObservedAlert(original);
@@ -61,10 +89,8 @@ self.addEventListener('push', (e) => {
   };
   e.waitUntil(
     Promise.all([
-      remember(item),
-      saveAlert(item),
-      closeOld(),
-      self.registration.showNotification(item.src === 'tr' && !String(item.tag || '').startsWith('tr-notifiche-test') ? (notice.lockscreenTitle || 'TR Segnali · Nuovo avviso') : title, { body: item.src === 'tr' && !String(item.tag || '').startsWith('tr-notifiche-test') ? (notice.lockscreenBody || 'Apri TR Segnali per leggere i dettagli.') : item.body, tag: m.tag || undefined, icon: 'icona-192.png', badge: 'icona-192.png', vibrate: [200, 100, 200], requireInteraction: m.kind === 'buy' || m.kind === 'sell', data: { url: new URL('./', self.registration.scope).href, at: item.at } }),
+      Promise.allSettled([queueArchive(item), saveAlert(item), closeOld()]),
+      trackSystemNotification(item.src === 'tr' && !String(item.tag || '').startsWith('tr-notifiche-test') ? (notice.lockscreenTitle || 'TR Segnali · Nuovo avviso') : title, { body: item.src === 'tr' && !String(item.tag || '').startsWith('tr-notifiche-test') ? (notice.lockscreenBody || 'Apri TR Segnali per leggere i dettagli.') : item.body, tag: m.tag || undefined, icon: 'icona-192.png', badge: 'icona-192.png', vibrate: [200, 100, 200], requireInteraction: m.kind === 'buy' || m.kind === 'sell', data: { url: new URL('./', self.registration.scope).href, at: item.at } }),
     ]),
   );
 });
@@ -91,7 +117,7 @@ self.addEventListener('notificationclick', (e) => {
 });
 
 
-const SHELL='tr-segnali-shell-20261209-mobile3';
+const SHELL='tr-segnali-shell-20261209-push4';
 const ASSETS=['./','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/app.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs','mobile/balanced-plan.mjs'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{await (await caches.open(SHELL)).addAll(ASSETS);})()));
 self.addEventListener('fetch',e=>{const url=new URL(e.request.url),scope=new URL(self.registration.scope);if(e.request.method!=='GET'||url.origin!==scope.origin||!url.pathname.startsWith(scope.pathname))return;const relative=url.pathname.slice(scope.pathname.length);if(!['','index.html','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/index.html','mobile/app.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs','mobile/balanced-plan.mjs'].includes(relative))return;e.respondWith((async()=>{const c=await caches.open(SHELL);try{const r=await fetch(e.request);if(r.ok&&!url.search)await c.put(e.request,r.clone());return r;}catch{return await c.match(e.request,{ignoreSearch:true}) || new Response('Pagina non disponibile offline',{status:503});}})());});

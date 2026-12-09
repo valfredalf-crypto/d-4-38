@@ -68,11 +68,12 @@
 <div id="banner" role="alert" aria-live="assertive"><b id="banner-t"></b><p id="banner-b"></p><a class="tr-open" href="https://app.traderepublic.com/" data-tr>Apri Trade Republic</a><small>Tocca per chiudere · è anche in «Notifiche ricevute»</small></div>
 <main>
   <h1>TR Segnali</h1>
-  <p class="muted">Notifiche di acquisto e di vendita di TR Monte Carlo, dai prezzi di LS Exchange.</p>
+  <p class="muted">Avvisi dal tuo screener Trade Republic e segnali di ingresso o uscita sugli strumenti a leva monitorati.</p>
 
   <section class="card" aria-live="polite">
     <p id="status">Controllo in corso…</p>
     <p id="hint" class="muted"></p>
+    <p id="delivery-state" class="muted" hidden></p>
     <button id="enable" hidden>Attiva le notifiche</button>
     <div id="device-box" hidden>
       <p><strong id="device-id"></strong></p>
@@ -129,6 +130,8 @@
 </main>
 <script type="module">
   import {decorateObservedAlert} from './observed-action.mjs';
+  import {getSnapshot} from './mobile/storage.mjs';
+  import {snapshotState} from './mobile/snapshot.mjs';
   const $ = (id) => document.getElementById(id);
   const status = (text, cls = '') => { $('status').textContent = text; $('status').className = cls; };
   const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -143,7 +146,6 @@
       const r = await (await caches.open('tr-segnali')).match('storico.json');
       all = r ? await r.json() : [];
       const updated = all.map(i => ({...i,...decorateObservedAlert(i),at:i.at}));
-      if(JSON.stringify(updated)!==JSON.stringify(all))await (await caches.open('tr-segnali')).put('storico.json',new Response(JSON.stringify(updated),{headers:{'content-type':'application/json'}}));
       all=updated;
     } catch { /* archivio non disponibile: elenco vuoto */ }
     const trItems = all.filter((i) => isTR(i) && i.at >= Date.now() - 7 * 86400e3).sort((a, b) => b.at - a.at);
@@ -317,8 +319,34 @@
   document.addEventListener('DOMContentLoaded', () => { const b = $('banner'); if (b) b.onclick = () => b.classList.remove('on'); });
   window.__inApp = inApp;
 
+  function showDelivery(receipt) {
+    if (!Number.isFinite(receipt?.receivedAt) || typeof receipt.accepted !== 'boolean') return;
+    const when = new Date(receipt.receivedAt).toLocaleString('it-IT', {dateStyle:'short',timeStyle:'medium'});
+    const state = $('delivery-state');
+    state.hidden = false;
+    state.textContent = 'Ultimo push ricevuto su questo dispositivo il ' + when + '. ' + (receipt.accepted
+      ? 'Il sistema ha accettato la richiesta di notifica. Su iPhone puoi scegliere banner e schermata di blocco in Impostazioni › Notifiche › TR Segnali.'
+      : 'Il sistema ha rifiutato la richiesta di notifica. Controlla il permesso in Impostazioni › Notifiche › TR Segnali.');
+  }
+  async function readDelivery() {
+    try { const r = await (await caches.open('tr-segnali')).match('ricezione.json'); if (r) showDelivery(await r.json()); } catch {}
+  }
+  async function readPortfolio() {
+    const target = $('mobile-state');
+    try {
+      const current = await getSnapshot();
+      if (!current) { target.textContent = 'In attesa del primo portafoglio dal PC.'; return; }
+      const state = snapshotState(current);
+      const source = current.source.kind === 'trade-republic-session' ? 'App Trade Republic sul PC' : 'Export Trade Republic';
+      const when = new Date(current.source.collectedAt).toLocaleString('it-IT', {dateStyle:'short',timeStyle:'short'});
+      target.textContent = source + ' · dati del ' + when + ' · ' + current.positions.length + ' posizioni · ' +
+        (current.source.portfolioComplete === true ? 'copertura confermata' : 'copertura parziale') + ' · ' + state.label + '.';
+    } catch { target.textContent = 'Archivio del portafoglio non disponibile su questo dispositivo.'; }
+  }
   async function init() {
     showList();
+    readPortfolio();
+    readDelivery();
     const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
     const ios = /iPad|iPhone|iPod/.test(navigator.userAgent);
     if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
@@ -331,7 +359,9 @@
     const reg = await navigator.serviceWorker.register('sw.js', { type: 'module', updateViaCache: 'none' });
     await navigator.serviceWorker.ready;
     navigator.serviceWorker.addEventListener('message', (e) => {
-      if(e.data?.type === 'snapshot') { $('mobile-state').textContent = 'Nuovo snapshot ricevuto. Apri il pannello per vedere data e copertura.'; return; }
+      if(e.data?.type === 'ricezione') { showDelivery(e.data.receipt); return; }
+      if(e.data?.type === 'snapshot') { readPortfolio(); return; }
+      if(e.data?.type === 'snapshot-error') { $('mobile-state').textContent = 'L’ultimo aggiornamento dal PC non è stato salvato. Apri il pannello per consultare i dati disponibili.'; return; }
       if (e.data?.type === 'apri' && e.data.item) { tab(isTR(e.data.item) ? 'tr' : 'list'); inApp(e.data.item); return; }
       if (e.data?.type !== 'segnale') return;
       showList();
@@ -348,7 +378,7 @@
         if (it) inApp(it);
       } catch { /* archivio non disponibile */ }
     }
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') showList(); });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { showList(); readDelivery(); readPortfolio(); } });
     const sub = await reg.pushManager.getSubscription();
     if (sub && Notification.permission === 'granted') {
       status('Consenso alle notifiche attivo su questo telefono', 'ok');
@@ -392,6 +422,7 @@
     $('copy').textContent = 'Codice copiato';
     setTimeout(() => { $('copy').textContent = 'Copia il codice'; }, 2500);
   };
+  setInterval(() => { if (!document.hidden) readPortfolio(); }, 60000);
   init().catch((e) => { status('Errore', 'warn'); $('hint').textContent = e.message; });
 </script>
 </body>

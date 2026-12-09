@@ -9,6 +9,10 @@ function cleanTitle(title){return String(title||'').replace(/^(Tieni ancora|Riva
 function parseQuote(line){const m=line.match(quoteRE);if(!m)return null;const signedDD=num(m[2]),peak=num(m[3]),price=num(m[5]),day=m[6]===undefined?null:num(m[6]);const dd=signedDD===null?null:Math.abs(signedDD);const calc=peak>0&&price>0?(1-price/peak)*100:null;const suffix=(m[7]||'').trim();const valid=dd!==null&&dd<100&&peak>0&&price>0&&price<=peak&&day!==null&&day>-100&&clockOK(m[4])&&!m[2].startsWith('+')&&Math.abs(calc-dd)<=.100000001&&!(day<=0&&/^\(ancora in rialzo sulla chiusura di ieri\)$/i.test(suffix));return {valid,dd,day,peak,price,unknownSuffix:!!suffix&&!/^\(ancora in rialzo sulla chiusura di ieri\)$/i.test(suffix)};}
 function knownOtherLine(line){return !line.trim()||/^ISIN\s+[A-Z]{2}[A-Z0-9]{9}\d\s*$/.test(line)||/^Dati Trade Republic\. Non è un consiglio di vendita o acquisto\.$/.test(line)||/^Rilevazione di prezzo già avvenuta; non è una previsione di calo futuro\.$/.test(line)||/^Nessun altro (?:segnale|trigger)(?: di rischio)?\.?$/i.test(line);}
 export function decorateObservedAlert(input={}){
+ if(input.actionVersion==='tr-tattico-v1' && /^tr-tattico-(ingresso|uscita)-[A-Z]{2}[A-Z0-9]{9}\d$/.test(input.tag||'')){
+   const action=input.tag.startsWith('tr-tattico-ingresso-')?'Ingresso proposto':'Uscita proposta';
+   return {title:String(input.title||action).slice(0,120),body:String(input.body||'').slice(0,2300),action,actionVersion:'tr-tattico-v1',lockscreenTitle:'TR Segnali · '+action,lockscreenBody:'Apri TR Segnali per controllare i dettagli.'};
+ }
  const tag=String(input.tag||''),sourceTitle=cleanTitle(input.title),sourceBody=cleanBody(input.body);let action=null,reason='';
  const active=/^tr-portafoglio-calo-(?:g\d+|[A-Z]{2}[A-Z0-9]{9}\d)$/.test(tag);
  if(active){

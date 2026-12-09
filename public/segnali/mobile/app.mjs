@@ -18,7 +18,7 @@ function renderPortfolio(){
   $('sync-detail').textContent='Dati del '+when(snapshot.source.collectedAt)+' · inviati '+when(snapshot.generatedAt)+(snapshot.source.portfolioComplete===true?'':' · copertura non confermata');
   const pos=snapshot.positions,known=pos.filter(p=>Number.isFinite(p.marketValueEUR));
   $('portfolio-count').textContent=pos.length+' posizioni';
-  $('portfolio-value').textContent=known.length===pos.length?euro(known.reduce((s,p)=>s+p.marketValueEUR,0)):'n.d.';
+  $('portfolio-value').textContent=known.length===pos.length && (pos.length>0 || snapshot.source.portfolioComplete===true)?euro(known.reduce((s,p)=>s+p.marketValueEUR,0)):'n.d.';
   $('cash-value').textContent=euro(snapshot.cashEUR);
   $('positions').replaceChildren();
   for(const p of pos){const row=node('article',undefined,'item'),head=node('div',undefined,'item-head'),left=node('div');left.append(node('h3',p.name || p.id),node('div',p.id+' · '+({stock:'Azione',etf:'ETF',crypto:'Crypto'}[p.assetType || p.type] || 'Strumento'),'meta'));head.append(left,node('strong',euro(p.marketValueEUR),'amount'));row.append(head,node('div','Quantità: '+(Number.isFinite(p.quantity)?p.quantity.toLocaleString('it-IT',{maximumFractionDigits:8}):'n.d.')+' · costo fiscale: '+(p.costBasisKnown===true?euro(p.unitCostBasisEUR)+' / unità':'da verificare'),'meta'));$('positions').append(row);}
@@ -77,7 +77,7 @@ async function setupPush(){
   if(!('serviceWorker' in navigator)){$('push-state').textContent='Notifiche non supportate';$('enable-push').hidden=true;return;}
   registration=await navigator.serviceWorker.register('../sw.js',{type:'module',scope:'../',updateViaCache:'none'});
   await navigator.serviceWorker.ready;
-  navigator.serviceWorker.addEventListener('message',e=>{if(['snapshot','nuovo','apri','segnale'].includes(e.data?.type)){if(e.data.tab)tab(e.data.tab);refresh().catch(showError);}});
+  navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='snapshot-error'){showError('Ultimo aggiornamento del PC non salvato. Sono visibili gli ultimi dati disponibili.');return;}if(['snapshot','nuovo','apri','segnale'].includes(e.data?.type)){if(e.data.tab)tab(e.data.tab);refresh().catch(showError);}});
   const sub=await registration.pushManager?.getSubscription();
   $('setup-hint').textContent='Notifiche e identificazione del telefono sono gestite da TR Segnali. La consegna richiede anche il PC connesso.';
   $('push-state').textContent=sub && typeof Notification!=='undefined' && Notification.permission==='granted'?'Consenso notifiche attivo':'Notifiche da attivare in TR Segnali';

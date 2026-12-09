@@ -88,3 +88,10 @@ test('applyView queues a paint after assigning and makes new row data available 
  ctx.run(ast,true);assert.equal(queued,0);
  ast.props.rows=[B,A];state.get(ast).view=ast.props.rows;state.get(ast).orig=[A,B];ctx.run(ast,true);assert.equal(queued,1);assert.deepEqual(ast.props.rows,[A,B]);
 });
+test('stock cells retain native source fields for the current ISIN when another board supplies a sparse cached row',()=>{
+ const f=fixture(), raw={isin:f.A.isin,'core.shortName':'Alfa','technical.quoteLastPriceToday':32,'fundamental.peRatio':16,value:32};
+ const el=f.row(raw);el.n.textContent='Alfa';
+ f.data.set(raw.isin,{isin:raw.isin,'core.shortName':'Alfa',value:null});
+ const checked=f.api.renderedRowIdentity(el.r);assert.equal(checked.ok,true);assert.equal(checked.row,raw);
+ el.n.textContent='Altro emittente';assert.equal(f.api.renderedRowIdentity(el.r).ok,false);
+});

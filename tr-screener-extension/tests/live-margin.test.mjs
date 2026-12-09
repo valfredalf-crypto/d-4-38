@@ -6,7 +6,7 @@ const file=process.argv[2]||new URL('../content.js',import.meta.url),s=fs.readFi
 const part=(a,b)=>{const x=s.indexOf(a),y=s.indexOf(b,x+a.length);assert.ok(x>=0&&y>x);return s.slice(x,y);};
 function fixture({capital=5000,etf=true}={}) {
  const now=1796824800000,row={isin:'IE00B4L5Y983',name:'Example','price':100};let open=true,home=null,lastInput,seenMid;
- const ctx={pgQueueRanks:()=>{},Math,Number,String,Map,WeakMap,Date,PG_CAP:capital,m2Bump:0,VALX:{ver:1,stato:new Map()},pgSortKey:'pg1y',perfDirty:false,
+ const ctx={trackObservedExpiry(){},pgQueueRanks:()=>{},Math,Number,String,Map,WeakMap,Date,PG_CAP:capital,m2Bump:0,VALX:{ver:1,stato:new Map()},pgSortKey:'pg1y',perfDirty:false,
    isEtfR:()=>etf,SNb:()=>null,dataQualityId:r=>r.isin,raStima:()=>({P:10,src:'solo fondamentali'}),SN0:(r,k)=>r[k]??null,marketOpen:()=>open,q:async()=>home,fieldQuarantine:()=>false,qualityText:()=>'',
    m2In:()=>({etf,sig:.2,sigSrc:'historical'}),sigScen:()=>.2,pgErr:()=>.01,trC:{},rowByIsin:new Map(),baseRows:a=>a.rows,
    m2Net:(r,h)=>{seenMid=ctx.api.override.get(r)?.px;return{net:5,sig:.2,pgGrossMean:1.10,pgPriceOnlyMean:1.07,pgMeanTaxBasis:1.03,pgStampCost:.0022,tGain:.26};}};
@@ -133,4 +133,14 @@ test('a different exchange never inherits forecast attribution from an equal quo
   assert.equal(old.quote.exchange, 'TIB');
   assert.equal(fresh.quote.exchange, 'TEST');
   assert.equal(fresh.pricePerformancePct, old.pricePerformancePct);
+});
+test('coverage counts the actual filtered rows at the same timestamp and distinguishes the underlying quote universe',()=>{
+ const f=fixture(), isin=f.row.isin, second={...f.row,isin:'US0000000001'}, noQuote={...f.row,isin:'US0000000002'};
+ const clock=Date.now();const quote={...f.quote(),bidAt:clock,askAt:clock};
+ f.api.quotes.set(isin,quote);f.api.quotes.set(second.isin,quote);
+ const ast={rows:[f.row,second,noQuote],props:{rows:[second,noQuote]}};
+ const z=f.api.pgLiveCoverage(ast);assert.equal(z.available,2);assert.equal(z.total,3);assert.equal(z.estimates,1);
+ assert.equal(z.viewTotal,2);assert.match(z.scopeLabel,/1\/2 in vista.*2\/3 prima dei filtri/);
+ ast.props.rows=[];assert.match(f.api.pgLiveCoverage(ast).scopeLabel,/Nessuna riga in vista/);
+ ast.props.rows=[f.row];f.api.quotes.set(isin,{...quote,bidAt:clock-120001});assert.equal(f.api.pgLiveCoverage(ast).estimates,0);
 });

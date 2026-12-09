@@ -1,4 +1,7 @@
-# Trade Republic Screener 5.3.6
+# Trade Republic Screener 5.3.7
+
+The stock “Azioni selezione 2” view groups net returns, profit probabilities and downside estimates for the available investment horizons. The live net margin uses the selected capital and holding period with the current EUR quote. The 10th percentile is the threshold below which 10% of modeled outcomes fall.
+
 
 The “Rialzo atteso” indicator estimates a price change from the current asking price over 7 days, 1 month, 3 months or 1 year. The forecast period has its own selector. The percentage excludes cash distributions, trading fees and taxes. Missing or stale quotes and insufficient model inputs show n.d. The model’s predictive accuracy has yet to be demonstrated.
 

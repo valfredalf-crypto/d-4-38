@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Trade Republic Screener Sort",
-  "version": "5.3.6",
+  "version": "5.3.7",
   "description": "Ordinamento, filtri, performance, netto atteso, schede Azioni/ETF selezionati e avvisi portafoglio negli Screener di Trade Republic",
   "content_scripts": [
     {

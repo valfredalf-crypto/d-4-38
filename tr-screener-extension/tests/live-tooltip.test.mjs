@@ -11,7 +11,7 @@ function render({etf=false,long=false,price=false}={}) {
  const tax={foreignDividendWithholding:etf?null:.15,note:'Full unabridged metadata '.repeat(100)};
  const z={available:true,h:1/52,meanNetPct:long?1234567890123.45:12345.6789,p10NetPct:long?-1234567890123.45:-98.7654,probabilityProfitPct:99.9999,pricePerformancePct:30,quote,model:{taxScenario:tax}};
  const old=JSON.stringify(z), span={textContent:'',style:{}}, cell={title:'',querySelector:()=>span};
- const ctx={Math,Number,Date,PG_CAP:capital,PG_H:[[1/52,'1 settimana']],fmtN:v=>new Intl.NumberFormat('it-IT',{maximumFractionDigits:2}).format(v),tpEur:v=>eur.format(v),pgEur:p=>eur.format(p*capital/100),pgSelectedH:()=>1/52,pgLiveScenario:()=>z};
+ const ctx={PG_EXECUTABLE_MAX_AGE:120000,trackObservedExpiry(){},Math,Number,Date,PG_CAP:capital,PG_H:[[1/52,'1 settimana']],fmtN:v=>new Intl.NumberFormat('it-IT',{maximumFractionDigits:2}).format(v),tpEur:v=>eur.format(v),pgEur:p=>eur.format(p*capital/100),pgSelectedH:()=>1/52,pgLiveScenario:()=>z};
  vm.createContext(ctx);vm.runInContext(source.slice(a,b),ctx);ctx.paintLiveMetric(cell,{fmt:price?'livePrice':'liveMargin',lbl:'1 mese'},{});
  assert.equal(JSON.stringify(z),old,'renderer must leave numeric/model metadata unchanged');
  return {tip:cell.title,text:span.textContent,quote};

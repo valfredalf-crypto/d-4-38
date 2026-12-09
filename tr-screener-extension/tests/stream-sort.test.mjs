@@ -64,3 +64,18 @@ test('Trade Republic delta additions preserve percent-escaped plus and decode fo
  assert.equal(c.pgDecodeTick('AB','D','=1\t+C%2BD+E\t=1'),'AC+D EB');
  assert.throws(()=>c.pgDecodeTick('AB','D','=3'),/fuori intervallo/);
 });
+test('Stock Selection 2 maintains quotes while sorted by another indicator, with bounded streams and expiry without a new tick',()=>{
+ const {c,ast,pendingTimers,wsFrames}=fixture(), liveRows=Array.from({length:45},(_,i)=>'DE'+String(200+i).padStart(10,'0'));
+ let visible=true,paint=0,ranks=0;
+ const cell=id=>({getClientRects:()=>[{}],closest:()=>({getAttribute:()=>id})});
+ ast.props.rows=liveRows.map(isin=>({isin})); ast._dt={subTree:{el:{nodeType:1,getClientRects:()=>visible?[{}]:[],querySelectorAll:()=>liveRows.map(cell)}}};
+ c.isSelStockAst=()=>true;c.isSelEtf=()=>false;c.requestPerfPaint=()=>paint++;c.applyView=()=>ranks++;
+ c.state.set(ast,{key:'pgP101y'});
+ for(let i=0;i<8;i++){c.now=now+i*800;c.pgSyncStreams(c.now);}
+ assert.equal(c.window.__trsortLiveRanking().subscriptions,24);assert.equal(wsFrames.filter(x=>x.startsWith('sub ')).length,24);
+ c.pgQueueRanks();pendingTimers.shift()();assert.equal(ranks,0);assert.equal(paint,1);
+ c.state.set(ast,{key:'pglPrice1w'});
+ c.clearTimeout=()=>{}; c.trackObservedExpiry(c.now+60000);
+ c.now+=60000;pendingTimers.shift()();pendingTimers.shift()();assert.equal(ranks,1);assert.equal(paint,2);
+ visible=false;c.now+=1000;c.pgSyncStreams(c.now);assert.equal(c.window.__trsortLiveRanking().subscriptions,0);
+});

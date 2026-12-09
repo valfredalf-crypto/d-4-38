@@ -1,5 +1,9 @@
 # Note di rilascio
 
+## 5.3.7 — Azioni selezione 2
+
+La vista azionaria riunisce i cinque orizzonti di netto atteso, le probabilità di utile e gli scenari sfavorevoli. Il P10 è la soglia al di sotto della quale cade il 10% degli esiti simulati. Il margine netto al prezzo attuale usa il capitale e il periodo scelti, il prezzo lettera in euro e lo spread osservato. Le colonne di performance stimata misurano la variazione cumulata del solo prezzo. La capacità predittiva rimane da misurare su esiti effettivi a scadenza.
+
 ## 5.3.6 — Rialzo atteso
 
 Nelle due schede Rialzi recenti si può scegliere il periodo prospettico fra 7 giorni, 1 mese, 3 mesi e 1 anno. La stima misura la variazione cumulata del prezzo rispetto alla lettera corrente in euro. La finestra del rialzo già osservato si seleziona separatamente.

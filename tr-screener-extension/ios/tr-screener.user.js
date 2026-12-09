@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612091207
+// @version      5.1.202612091210
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -6754,7 +6754,7 @@
         const ord = l.map((r) => [m2Val(r, h), r]).filter((z) => typeof z[0] === 'number').sort((a, b) => b[0] - a[0]);
         if (held) ord.forEach(([, r], i) => { if (held.has(String(r.isin || r.id))) miei.push(voce(r, i + 1 + '/' + ord.length)); });
         // righe: [orizzonte, posto/totale, isin, nome, guadagno netto probabile %, netto atteso %, probabilita %, rialzo atteso % (max 1 anno)]
-        if (tipo === 'ETF') for (const [nm, quanti, filtro] of [['ETF azionari per guadagno netto probabile', 10, (r) => /^(equit|azion)/i.test(String(r.etfType || ''))], ['ETF (tutti) per guadagno netto probabile', 10, () => true]]) {
+        for (const [nm, quanti, filtro] of tipo === 'ETF' ? [['ETF azionari per guadagno netto probabile', 10, (r) => /^(equit|azion)/i.test(String(r.etfType || ''))], ['ETF (tutti) per guadagno netto probabile', 10, () => true]] : [['Azioni per guadagno netto probabile', 10, () => true]]) {
           const l2 = l.filter(filtro), prime = [];
           for (const [hh, lab] of PG_H) {
             const oo = l2.map((r) => [pgVal(r, hh), r]).filter((z) => typeof z[0] === 'number').sort((a, b) => b[0] - a[0]);

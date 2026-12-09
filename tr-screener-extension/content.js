@@ -6741,7 +6741,7 @@
         const ord = l.map((r) => [m2Val(r, h), r]).filter((z) => typeof z[0] === 'number').sort((a, b) => b[0] - a[0]);
         if (held) ord.forEach(([, r], i) => { if (held.has(String(r.isin || r.id))) miei.push(voce(r, i + 1 + '/' + ord.length)); });
         // righe: [orizzonte, posto/totale, isin, nome, guadagno netto probabile %, netto atteso %, probabilita %, rialzo atteso % (max 1 anno)]
-        if (tipo === 'ETF') for (const [nm, quanti, filtro] of [['ETF azionari per guadagno netto probabile', 10, (r) => /^(equit|azion)/i.test(String(r.etfType || ''))], ['ETF (tutti) per guadagno netto probabile', 10, () => true]]) {
+        for (const [nm, quanti, filtro] of tipo === 'ETF' ? [['ETF azionari per guadagno netto probabile', 10, (r) => /^(equit|azion)/i.test(String(r.etfType || ''))], ['ETF (tutti) per guadagno netto probabile', 10, () => true]] : [['Azioni per guadagno netto probabile', 10, () => true]]) {
           const l2 = l.filter(filtro), prime = [];
           for (const [hh, lab] of PG_H) {
             const oo = l2.map((r) => [pgVal(r, hh), r]).filter((z) => typeof z[0] === 'number').sort((a, b) => b[0] - a[0]);

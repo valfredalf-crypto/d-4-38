@@ -78,6 +78,22 @@ export function reviewSwitches(snapshot,sourceAt,heldIds,screenIds,asOf){
  }
  return result;
 }
+/** Each alternative compares a different target with keeping this specific holding. */
+export function holdingChoices(snapshot,id,sourceAt,screenIds,asOf){
+ const group=snapshot?.reallocation?.byPosition?.find(p=>p.fromId===id)?.horizons?.find(h=>h.horizonDays===365);
+ if(!group || !Array.isArray(group.scenarios))return [];
+ const selected=new Set();
+ const ranked=group.scenarios.filter(row=>row?.fromId===id && row.horizonDays===365 && finite(row.incrementalEUR))
+  .sort((a,b)=>b.incrementalEUR-a.incrementalEUR||String(a.toId).localeCompare(String(b.toId)));
+ const choices=[];
+ for(const row of ranked){
+  if(selected.has(row.toId) || !reviewSwitches({...snapshot,reallocation:{scenarios:[row]}},sourceAt,new Set([id]),screenIds,asOf).length)continue;
+  selected.add(row.toId);choices.push(row);
+  if(choices.length===3)break;
+ }
+ return choices;
+}
+
 export async function buildReview({source,refs,market,markets,context,asOf,root,resolve,readHeld,snapshot}){
  const slotAt=asOf-asOf%HALF_HOUR;
  const sourceAt=source?.source?.collectedAt;
@@ -121,12 +137,21 @@ export async function buildReview({source,refs,market,markets,context,asOf,root,
   if(recent && typeof resolve==='function'){
    try{
     const a=await resolve({tag:'tr-portafoglio-calo-'+p.id,root,now:()=>asOf,readPortfolio,readMarket});
-    if(a && ['switch','new_money'].includes(a.kind) && ids.has(a.toIsin) && allowedRows.some(r=>r.isin===a.toIsin)){
+    if(a?.kind==='switch' && a.sourceIsin===p.id && a.toIsin!==p.id && ids.has(a.toIsin) && allowedRows.some(r=>r.isin===a.toIsin)){
      alternative={...a,sourceScreen:ids.get(a.toIsin).join(' / ')};
      if(a.kind==='switch')action='Valuta la riallocazione';
      detail+=' Alternativa da '+alternative.sourceScreen+'.';
-    } else if(a?.reason) detail+=' '+tidy(a.reason).slice(0,150);
+    } else if(a?.kind==='none' && a.reason) detail+=' '+tidy(a.reason).slice(0,150);
    } catch {detail+=' Confronto netto indisponibile.';}
+  }
+  const choices=recent?holdingChoices(snapshot,p.id,sourceAt,ids,asOf):[];
+  if(choices.length){
+   const lead=choices[0];
+   action=lead.decision==='keep'?'Mantieni sulla base del confronto a 1 anno':'Valuta il cambio a 1 anno';
+   if(!lead.taxBasisKnown)detail+=' Base fiscale ignota: ipotesi centrale senza plusvalenza alla vendita di oggi.';
+   detail+=' Alternative annuali separate sulla stessa posizione, rispetto a mantenerla: '+
+    choices.map(row=>tidy(row.toName).slice(0,65)+' ('+row.toId+'), vendita '+euro(row.amountEUR)+', acquisto '+euro(row.buyValueEUR)+', differenza attesa '+euro(row.incrementalEUR)).join(' / ')+'.';
+   detail+=' Negli scenari di Rialloca trovi anche l’intervallo fiscale e i prezzi.';
   }
   let candidate=null;
   if(recent && typeof readHeld==='function')try{candidate=await readHeld(root,p.id,asOf,asOf);}catch{}

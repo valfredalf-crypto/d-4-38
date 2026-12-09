@@ -9,7 +9,7 @@ test('la revisione vincola le alternative alla scheda corretta, spiega copertura
  const review=await buildReview({asOf:at,source,refs,context:{items:[]},market:{rows:ids.slice(1).map(isin=>({isin,quoteAt:at-1000}))},resolve:async({readMarket})=>{
  const m=await readMarket();assert.deepEqual(m.rows.map(x=>x.isin),[ids[1]]);
  return {kind:'new_money',toIsin:ids[1]};}});
- assert.equal(review.positions.length,1);assert.equal(review.positions[0].alternative.sourceScreen,'ETF selezione 2');assert.match(review.summary,/-0,03/);
+ assert.equal(review.positions.length,1);assert.equal(review.positions[0].alternative,null);assert.match(review.summary,/-0,03/);
  assert.match(review.summary,/spendibile 0,00/);assert.match(review.screenCoverage['Azioni selezione 2'],/non verificata/);
 });
 test('un portafoglio vecchio non crea indicazioni live né chiama il modello',async()=>{
@@ -50,4 +50,17 @@ test('una vendita ipotetica finanzia il cambio e rimane distinta dal capitale nu
  row.quoteAt=at-125000;assert.match(run()[0].brief,/scaduti/);
  row.quoteAt=at-901000;assert.equal(run().length,0);
  row.quoteAt=at-9000;row.portfolioAt-=1;assert.equal(run().length,0);
+});
+
+test('una posizione non riceve la proposta generica su nuova liquidità, un autocambio o tre copie della stessa alternativa',async()=>{
+ const sourceAt=source.source.collectedAt, target=ids[1],second=ids[2];
+ const base={fromId:ids[0],toId:target,fromName:'Banche',toName:'Globale',horizonDays:365,quoteAt:at-1000,portfolioAt:sourceAt,sourceScreen:'ETF selezione 2',
+  executable:false,decision:'keep',holdNetEUR:7,switchNetEUR:9,incrementalEUR:2,deltaMinEUR:-2,deltaMaxEUR:2,amountEUR:100,buyValueEUR:90,feesNowEUR:2};
+ const snapshot={source:source.source,reallocation:{byPosition:[{fromId:ids[0],horizons:[{horizonDays:365,scenarios:[base,{...base},{...base,toId:ids[0]}, {...base,toId:second,toName:'Altro',incrementalEUR:1,switchNetEUR:8}]}]}]}};
+ const {holdingChoices}=await import('../autorun/revisione-portafoglio.mjs');
+ const screens=new Map(ids.map(id=>[id,['ETF selezione 2']]));
+ assert.deepEqual(holdingChoices(snapshot,ids[0],sourceAt,screens,at).map(r=>r.toId),[target,second]);
+ assert.deepEqual(holdingChoices(snapshot,second,sourceAt,screens,at),[]);
+ const r=await buildReview({asOf:at,source,snapshot,refs,market:{rows:[{isin:target},{isin:ids[0]}]},resolve:async()=>({kind:'switch',sourceIsin:ids[0],toIsin:ids[0]})});
+ assert.equal(r.positions[0].alternative,null);assert.match(r.positions[0].detail,/Globale/);
 });

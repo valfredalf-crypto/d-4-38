@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $taskName = 'TR-Segnali-Tattici-1min'
-$node = Join-Path $env:ProgramFiles 'nodejs\node.exe'
+$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $entry = Join-Path $NativeDirectory 'tactical-cycle.mjs'
 $arguments = '"' + $entry + '" --notify'
 $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue

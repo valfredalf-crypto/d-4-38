@@ -100,9 +100,14 @@ class LocalPublication(unittest.TestCase):
 
     def test_equal_legacy_migration_same_slot_updates_and_downgrade(self):
         out, first, legacy = self.seed_state(START)
+        _, preceding, wire = self.snapshot(START-timedelta(minutes=30))
+        preceding_key = 'v1/'+preceding['file']
+        legacy[preceding_key]=wire
         old = self.write_branch(legacy)
         migrated = publisher.publish(out)
         self.assertNotEqual(old, migrated)
+        self.assertEqual(self.listings(migrated), self.listings(old)|{slot_name(START)})
+        self.assertEqual(self.read(migrated,preceding_key), wire)
         self.assertEqual(self.read(migrated, slot_name(START)), legacy['v1/index.json'])
         self.assertEqual(publisher.publish(out), migrated)
         # Later in the same UTC half hour, with a different wall clock offset.

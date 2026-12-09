@@ -229,6 +229,9 @@ def publish(out):
                 unwrap(git('show',parent+':'+new_payload),p)
                 wire_object=tree[new_payload]
             if old==p:
+                # An idempotent retry or legacy migration must preserve every existing payload,
+                # including the previous snapshot kept by pre-slot publishers without a pointer.
+                index.update((name,oid) for name,oid in tree.items() if name.startswith('v1/recent-'))
                 ptr_object=tree['v1/index.json']
             # The first snapshot committed in a slot stays immutable, including on manual reruns.
         index.setdefault(current_slot, ptr_object)

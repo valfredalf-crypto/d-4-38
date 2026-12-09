@@ -1,0 +1,151 @@
+// Comparable, price-only one-year scenarios for the two authenticated desktop screens.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {createRequire} from 'node:module';
+import {createHash, randomUUID} from 'node:crypto';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {Wire, accountRoute, listedVenue, sessionForQuote, quoteRow} from './collect-market.mjs';
+import {refreshHeldScenarios, heldWeeklyFit} from './balanced-holdings.mjs';
+
+const dir=path.dirname(fileURLToPath(import.meta.url)), req=createRequire(import.meta.url);
+const clock=Date.now, DAY=86400000, BOOK=120000, CAPITAL=5000;
+const cacheDir=root=>path.join(root,'data','cache','balanced-candidates');
+const nativeRoot=()=>process.env.TR_LIVE||path.join(dir,'push');
+const validId=id=>typeof id==='string' && /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(id);
+const validTime=(t,now,max)=>Number.isSafeInteger(t)&&t>0&&t<=now&&now-t<=max;
+const number=Number.isFinite;
+const horizons=[[7,'1w'],[91,'3m'],[365,'1y']];
+const labels={etf:'ETF SELEZIONE 2',stock:'AZIONI SELEZIONE 2'};
+const screenKey={etf:'etf2',stock:'stock2'};
+const read=async file=>JSON.parse(await fs.readFile(file,'utf8'));
+async function write(file,record){
+  const tmp=file+'.'+randomUUID()+'.tmp';
+  try{await fs.writeFile(tmp,JSON.stringify(record),{mode:0o600});await fs.rename(tmp,file);}
+  finally{await fs.rm(tmp,{force:true}).catch(()=>{});}
+}
+async function modelApi(){
+  for(const f of [path.join(dir,'algsto-model.cjs'),path.join(dir,'../algsto/algsto-model.cjs')]){
+    let bytes;try{bytes=await fs.readFile(f);}catch(e){if(e.code==='ENOENT')continue;throw e;}
+    if(createHash('sha256').update(bytes).digest('hex')!=='0c0c6904b3622a16fdc300343d5580b1470fc5b6ca37b8afe7e85cd4eb42d978')throw Error('invalid_model');
+    return req(f);
+  }
+  throw Error('missing_model');
+}
+function signedRoute(row,isin,now){
+  const proof=row.routeEvidence || (row.quoteRouteVerified===true && row.quoteVenue==='TIB'?{
+    isin,source:'authenticated_native_ticker_export',requestId:isin+'.TIB',exchange:'TIB',currency:'EUR',
+    asOf:Number.isSafeInteger(row.quoteAt)?row.quoteAt:row.verifiedRouteAt}:null);
+  try{return accountRoute(isin,proof,now).exchange==='TIB'?proof:null;}catch{return null;}
+}
+// Check every verified membership, then reprice the highest screen ranks and a rotating
+// sample on each side. Counts disclose the live subset and the older ordering used to seed it.
+export function selectCandidates(ref,now) {
+  const picks=[],routes={},scopeCounts={etf2:null,stock2:null},routedCounts={etf2:0,stock2:0},screenCoverage=[];
+  for(const type of ['etf','stock']){
+    const label=labels[type],key=screenKey[type];
+    const screens=(ref?.screens||[]).filter(s=>s?.kind===type && String(s.name).trim().toUpperCase()===label && s.verified===true && typeof s.id==='string' && validTime(s.membershipAsOf,now,DAY));
+    if(screens.length!==1)continue;
+    const screen=screens[0],unique=new Map();
+    for(const row of screen.rows||[]){
+      if(!validId(row.isin) || unique.has(row.isin))continue;
+      unique.set(row.isin,row);
+    }
+    scopeCounts[key]=unique.size;const eligible=[];
+    for(const [isin,row] of unique){
+      const proof=signedRoute(row,isin,now);if(!proof)continue;
+      routes[isin]=proof;
+      eligible.push({isin,name:row.name||isin,assetType:type,sourceScreen:label,screenId:screen.id,membershipAsOf:screen.membershipAsOf,
+        seed:row.capitalEUR===CAPITAL && row.horizonDays===365 && number(row.netEUR)?row.netEUR:null});
+    }
+    eligible.sort((a,b)=>(b.seed??-Infinity)-(a.seed??-Infinity)||a.isin.localeCompare(b.isin));routedCounts[key]=eligible.length;
+    const selected=eligible.slice(0,8),rest=eligible.slice(8);
+    if(rest.length){const start=(Math.floor(now/60000)*4)%rest.length;for(let n=0;n<Math.min(4,rest.length);n++)selected.push(rest[(start+n)%rest.length]);}
+    picks.push(...selected);screenCoverage.push({name:label,id:screen.id,membershipAsOf:screen.membershipAsOf,expected:screen.expected??null,received:unique.size,
+      withAccountRoute:eligible.length,selectedLive:selected.length});
+  }
+  return {picks,routes,scopeCounts,routedCounts,screenCoverage};
+}
+export function riskForWeekly(chart){
+  const closes=chart?.aggregates?.slice(0,-1).slice(-53).map(x=>Number(x.close));
+  if(!closes || closes.length<50 || closes.some(c=>!(c>0)||!number(c)))return null;
+  let peak=0,drawdown=0;
+  for(const value of closes){peak=Math.max(peak,value);drawdown=Math.max(drawdown,1-value/peak);}
+  return drawdown;
+}
+function checkInstrument(identity,item){
+  if(identity?.isin!==item.isin)return false;
+  if(item.assetType==='stock')return identity.typeId==='stock' && !identity.derivativeInfo;
+  const info=identity.fundInfo;
+  return identity.typeId==='fund' && identity.legalTypeId==='FUND' && info?.ucits===true && info.category==='etf'
+    && info.complex!==true && !/\b(short|daily leveraged|leveraged|inverse|invers[oa]|a leva|[2-9]\s*x|x\s*[2-9])\b/i.test([identity.name,info.index].join(' '))
+    && (!number(identity.riskIndicator)||identity.riskIndicator<=5);
+}
+async function readReference(root,now){
+  const file=path.join(root,'data','cache','screener-reference.json');
+  let ref=await read(file).catch(()=>null);
+  if(!ref || !validTime(ref.asOf,now,30*60000)){
+    try{const source=await import('./screener-reference.mjs');const next=await source.readScreenReferences({nativeRoot:path.dirname(root),now});if(Array.isArray(next?.screens))ref=next;}catch{}
+  }
+  return ref;
+}
+async function one(item,{wire,model,routes,stored,today}){
+  const {isin,assetType}=item, id=isin+'.TIB',old=stored[isin]?.assetType===assetType&&stored[isin]?.date===today&&stored[isin]?.fits?stored[isin]:null;
+  const [identity,intraday,tick,chart]=await Promise.all([old?old.identity:wire.get({type:'instrument',id:isin,jurisdiction:'IT'}),
+    wire.get({type:'aggregateHistoryLight',id,range:'1d'}),wire.get({type:'ticker',id}),old?null:wire.get({type:'aggregateHistoryLight',id,range:'5y'})]);
+  if(!checkInstrument(identity,item))return null;
+  const now=clock(),proof=accountRoute(isin,routes[isin],now),listing=listedVenue(isin,proof,identity);
+  const fits=old?.fits||Object.fromEntries(horizons.map(([days,key])=>[days,heldWeeklyFit(model,isin,chart,now,assetType,key)]));
+  const risk=old?.risk??riskForWeekly(chart);
+  if(!Object.values(fits).some(Boolean)||!number(risk))return [];
+  if(!old){
+    const {typeId,legalTypeId,jurisdictions,tradable,sanctioned,listings,fundInfo,riskIndicator,shortName,name}=identity;
+    stored[isin]={date:today,assetType,fits,risk,identity:{isin,typeId,legalTypeId,jurisdictions,tradable,sanctioned,listings,fundInfo,riskIndicator,shortName,name}};
+  }
+  const quote=quoteRow(isin,sessionForQuote(listing,intraday,tick,now),tick,now);
+  if((CAPITAL-1)/quote.ask>quote.askSize || (CAPITAL-1)/quote.ask>quote.bidSize)return null;
+  const spreadBps=10000*(quote.ask-quote.bid)/((quote.ask+quote.bid)/2);
+  if(spreadBps>75 || risk>.25)return [];
+  const values=[];
+  for(const [days] of horizons){
+    const fit=fits[days];if(!fit||Math.abs((quote.bid+quote.ask)/2/fit.referenceCloseEUR-1)>.15)continue;
+    const z=model.price(fit,{asOf:now,assetType,capital:CAPITAL,marketOpen:true,quote});
+    if(z.status!=='available'||!number(z.meanNetEUR)||z.meanNetEUR<=0||!number(z.p10NetEUR)||z.p10NetEUR<-.15*CAPITAL||z.probabilityProfitPct<=50)continue;
+    values.push({...item,name:identity.shortName||item.name,capitalEUR:CAPITAL,horizonDays:days,exchange:'TIB',bid:quote.bid,ask:quote.ask,bidSize:quote.bidSize,askSize:quote.askSize,quoteAt:z.quoteAt,fitAt:fit.fitAt,
+      netEUR:z.meanNetEUR,p10EUR:z.p10NetEUR,probability:z.probabilityProfitPct/100,probabilityPct:z.probabilityProfitPct,priceGrowthPct:z.priceReturnPct,validation:'scenario_only',incomeBasis:'price_only',
+      spreadBps,maxDrawdownPct:risk*100,historyCount:fit.historyCount,venueVerified:true});
+  }
+  return values;
+
+}
+export async function refreshBalancedCandidates({root=nativeRoot()}={}){
+  const at=clock(),d=cacheDir(root),today=new Date(at).toISOString().slice(0,10),file=path.join(d,'screen-fits.json');
+  await fs.mkdir(d,{recursive:true,mode:0o700});
+  const [ref,model,previous]=await Promise.all([readReference(root,at),modelApi(),read(file).catch(()=>null)]);
+  const {picks,routes,scopeCounts,routedCounts,screenCoverage}=selectCandidates(ref,at), stored=previous?.date===today?previous.rows:{};
+  const wire=new Wire(),rows=[],errors={},context={wire,model,routes,stored,today};let index=0,examined=0,held=null;
+  try{
+    await wire.ready();
+    const worker=async()=>{while(index<picks.length && clock()-at<35000){const item=picks[index++];examined++;try{const row=await one(item,context);if(row)rows.push(...row);}catch(e){errors[item.isin]=String(e.message).slice(0,100);}}};
+    const result=await Promise.allSettled([refreshHeldScenarios({root,wire,model,accountVenues:{rows:routes}}),...Array.from({length:4},worker)]);
+    if(result[0].status==='fulfilled')held=result[0].value;
+  }catch(e){errors.market=String(e.message).slice(0,100);}
+  finally{wire.close();}
+  const asOf=clock();rows.sort((a,b)=>b.netEUR-a.netEUR||a.isin.localeCompare(b.isin));
+  const report={schema:1,asOf,scopeCounts,routedCounts,screenCoverage,examined,rows,eligible:rows.length,errors,held,
+    reason:rows.length?'annual_price_scenarios':!ref?'balanced_cache_unavailable':'no_eligible_alternative'};
+  await write(file,{date:today,rows:stored});await write(path.join(d,'screen-live.json'),report);
+  return {asOf,scopeCounts,routedCounts,examined,eligible:rows.length,held,errors:Object.keys(errors).length};
+}
+export async function getBalancedCandidates({root=nativeRoot(),asOf=clock(),excludeIsins=[],capitalEUR=CAPITAL,horizonDays=365}={}){
+  const no={scopeCounts:{etf2:null,stock2:null},rows:[],examined:0,eligible:0,reason:'balanced_cache_unavailable'};
+  const r=await read(path.join(cacheDir(root),'screen-live.json')).catch(()=>null);if(r?.schema!==1)return no;
+  if(capitalEUR!==CAPITAL||!validTime(r.asOf,asOf,BOOK))return {...no,scopeCounts:r.scopeCounts,screenCoverage:r.screenCoverage,reason:'stale_or_incomplete_inputs'};
+  const excluded=new Set(excludeIsins);
+  const days=horizonDays===90?91:horizonDays;
+  const rows=r.rows.filter(x=>x.horizonDays===days&&!excluded.has(x.isin)&&validTime(x.quoteAt,asOf,BOOK)&&validTime(x.membershipAsOf,asOf,DAY)).map(x=>x.horizonDays===horizonDays?x:{...x,horizonDays});
+  return {...r,rows,eligible:rows.length};
+}
+if(process.argv[1] && import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
+  if(process.argv.length!==3||process.argv[2]!=='--refresh')throw Error('Uso: node balanced-candidates.mjs --refresh');
+  console.log(JSON.stringify(await refreshBalancedCandidates()));
+}

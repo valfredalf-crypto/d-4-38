@@ -13,15 +13,15 @@ async function save(p,x){
  try{await fs.writeFile(temp,JSON.stringify(x),{mode:0o600});await fs.rename(temp,p);}
  finally{await fs.rm(temp,{force:true}).catch(()=>{});}
 }
-function observedEtfs(source,at) {
+function observedInstruments(source,at) {
  const s=source?.source;
  if(s?.kind!=='trade-republic-session' || s.method!=='passive_visible_dom' || !s.portfolioWidgetComplete ||
     !Number.isSafeInteger(s.collectedAt)||s.collectedAt>at||at-s.collectedAt>900000||!Array.isArray(source?.positions))return [];
- return [...new Set(source.positions.filter(p=>isid(p?.id)&&p.marketValueEUR>0 && ['etf','unknown',null,undefined].includes(p.type)).map(p=>p.id))].sort().slice(0,8);
+ return [...new Set(source.positions.filter(p=>isid(p?.id)&&p.marketValueEUR>0 && ['etf','stock','unknown',null,undefined].includes(p.type)).map(p=>p.id))].sort().slice(0,8);
 }
 
 /** Same completed-bar convention as algBars in the desktop app. */
-export function heldWeeklyFit(model,isin,chart,at){
+export function heldWeeklyFit(model,isin,chart,at,assetType='etf',horizon='1y'){
  const bars=chart?.aggregates;
  if(!isid(isin)||!Array.isArray(bars)||bars.length<22 || chart.resolution!==7*DAY)return null;
  const metadata=chart.metadata||chart;
@@ -38,15 +38,15 @@ export function heldWeeklyFit(model,isin,chart,at){
  const modelInput={isin,currency:'EUR',exchange:VENUE,cadence:'weekly',priceBasis,bars:complete,splitCoverage:metadata.splitCoverage,
   historySource:'Trade Republic aggregateHistoryLight',splits:metadata.splits,dividends:metadata.dividends,
   dividendCoverage:priceBasis!=='native_price_observed'&&metadata.dividendCoverage==='observed'&&Array.isArray(metadata.dividends)?'observed':'unknown'};
- const fit=model.fit(model.prepare(modelInput),'1y',{asOf:at,assetType:'etf'});
+ const fit=model.fit(model.prepare(modelInput),horizon,{asOf:at,assetType});
  return fit?.status==='available'&&fit.isin===isin&&fit.historyExchange===VENUE?fit:null;
 }
 
-/** Only an equal new-money investment in a held ETF, never the tax result of holding or selling it. */
+/** An equal new-money investment in a held share or fund, never the tax result of holding or selling it. */
 export async function refreshHeldScenarios({root,wire,model,now=Date.now,accountVenues=null}={}){
  const at=now(),dir=cacheDir(root),liveFile=path.join(dir,'held-scenarios.json'),modelsFile=path.join(dir,'held-weekly-fits.json');
  await fs.mkdir(dir,{recursive:true});
- const source=await read(path.join(root,'..','mobile','private','portfolio-source.json')),ids=observedEtfs(source,at);
+ const source=await read(path.join(root,'..','mobile','private','portfolio-source.json')),ids=observedInstruments(source,at);
  const previous=await read(modelsFile),cached=previous?.date===today(at)&&previous?.modelId===model.modelId?previous.fits:{};
  const fits={},rows={};
  await Promise.all(ids.map(async isin=>{
@@ -62,15 +62,16 @@ export async function refreshHeldScenarios({root,wire,model,now=Date.now,account
    const [identity,session,ticker,chart]=await Promise.all([
     wire.get({type:'instrument',id:isin,jurisdiction:'IT'}),wire.get({type:'aggregateHistoryLight',range:'1d',id:requestId}),
     wire.get({type:'ticker',id:requestId}),cached?.[isin]?Promise.resolve(null):wire.get({type:'aggregateHistoryLight',range:'5y',id:requestId})]);
-   if(identity?.typeId!=='fund'||identity.legalTypeId!=='FUND'||identity.fundInfo?.ucits!==true)return;
-   const listing=listedVenue(isin,{exchange:VENUE,currency:'EUR'},identity),time=now(),fit=cached?.[isin]||heldWeeklyFit(model,isin,chart,time);
+   const assetType=identity?.typeId==='stock'?'stock':identity?.typeId==='fund' && identity.legalTypeId==='FUND' && identity.fundInfo?.ucits===true?'etf':null;
+   if(!assetType)return;
+   const listing=listedVenue(isin,{exchange:VENUE,currency:'EUR'},identity),time=now(),fit=cached?.[isin]||heldWeeklyFit(model,isin,chart,time,assetType);
    if(!fit || fit.modelId!==model.modelId)return;
    fits[isin]=fit;
    const book=quoteRow(isin,sessionForQuote(listing,session,ticker,time),ticker,time);
    if((CAPITAL-1)/book.ask>book.askSize || (CAPITAL-1)/book.ask>book.bidSize)return;
-   const result=model.price(fit,{asOf:time,marketOpen:true,capital:CAPITAL,assetType:'etf',quote:book});
+   const result=model.price(fit,{asOf:time,marketOpen:true,capital:CAPITAL,assetType,quote:book});
    if(result?.status!=='available'||!Number.isFinite(result.meanNetEUR)||!Number.isFinite(result.p10NetEUR)||!Number.isFinite(result.probabilityProfitPct))return;
-   rows[isin]={isin,capitalEUR:CAPITAL,horizonDays:365,netEUR:result.meanNetEUR,p10EUR:result.p10NetEUR,probability:result.probabilityProfitPct/100,
+   rows[isin]={isin,assetType,capitalEUR:CAPITAL,horizonDays:365,netEUR:result.meanNetEUR,p10EUR:result.p10NetEUR,probability:result.probabilityProfitPct/100,
     quoteAt:result.quoteAt,fitAt:fit.fitAt,exchange:VENUE,venueVerified:verified,source:'Trade Republic aggregateHistoryLight 5y + ticker',modelId:fit.modelId,historyBars:fit.historyCount,quality:'scenario_only'};
   }catch{if(cached?.[isin])fits[isin]=cached[isin];}
  }));

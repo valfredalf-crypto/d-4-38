@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.3.10
+// @version      5.3.11
 // @description  Screener Trade Republic per azioni ed ETF con netti attesi a 1, 3 e 5 anni e rialzi osservati a 15, 30, 60, 120 minuti e 12 ore.
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -3104,7 +3104,7 @@
     selBar();
     return true;
   }
-  window.__trsortNetUi = { version: 'netmean-live-quality-5.3.10', capital: () => PG_CAP };
+  window.__trsortNetUi = { version: 'netmean-live-quality-5.3.11', capital: () => PG_CAP };
   const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
   // Cella: media netta in % ed euro, probabilita sullo stesso payoff e mediana distinta.
   const pgNetText = (z) => fmtN(z.g) + '% · ' + pgEur(z.g);
@@ -8210,6 +8210,15 @@
     return t.span !== undefined && !(t.span >= 0);
   }
   // indicatori di uno strumento fuori dalle loro regole o diversi dal ricalcolo: elenco dei nomi
+  function legacyNetInBounds(n) {
+    if (!Number.isFinite(n.net) || n.net < -100) return false;
+    if (n.net > -100) return true;
+    // «−100,00%» può essere arrotondato. Verifica prima il patrimonio non arrotondato.
+    const {V, B, tGain} = n;
+    if (![V, B, tGain].every(Number.isFinite) || V < 0 || B < 0 || tGain < 0 || tGain > 1) return false;
+    const finalValue = V - Math.max(0, V - B) * tGain;
+    return Number.isFinite(finalValue) && finalValue >= 0 && r2((finalValue - 1) * 100) === n.net;
+  }
   function fuoriRegola(r, id, sel) {
     const out = [], male = (k) => { if (!out.includes(k)) out.push(k); };
     const fin = (x) => typeof x === 'number' && isFinite(x);
@@ -8222,11 +8231,11 @@
     for (const h of SEL_Y) {
       const diverso = () => {
         const a = m2Net(r, h), b = m2NetRaw(r, h);
-        return !a !== !b || (!!a && ((a.net === null) !== (b.net === null) || (a.net !== null && !(Math.abs(a.net - b.net) <= 0.05))));
+        if (!a || !b) return !a !== !b;
+        if (a.net === null || b.net === null) return a.net !== b.net;
+        return !legacyNetInBounds(a) || !legacyNetInBounds(b) || Math.abs(a.net - b.net) > 0.05;
       };
       if (diverso()) { m2Memo.delete(r); if (diverso()) male('netto'); }
-      const n = m2Net(r, h);
-      if (n && n.net !== null && !(fin(n.net) && n.net > -100)) male('netto');
       const s = scenari(r, h);
       if (s && !(fin(s.sfav) && fin(s.mod) && s.sfav >= -100.01 && s.sfav <= s.mod + 0.01)) male('scenari');
     }

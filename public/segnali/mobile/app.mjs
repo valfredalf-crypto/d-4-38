@@ -1,17 +1,18 @@
 import {validateSnapshot,snapshotState} from './snapshot.mjs';
-import {getSnapshot,saveSnapshot,getAlerts,clearPrivateData,migrateLegacyAlerts} from './storage.mjs';
+import {getSnapshot,saveSnapshot,getAlerts,clearPrivateData,migrateLegacyAlerts,getClassifications,setClassification} from './storage.mjs';
+import {buildBalancedPlan,positionClass} from './balanced-plan.mjs';
 const $=id=>document.getElementById(id);
 const euro=v=>Number.isFinite(v)?new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR',maximumFractionDigits:2}).format(v):'n.d.';
 const percent=v=>Number.isFinite(v)?new Intl.NumberFormat('it-IT',{maximumFractionDigits:1}).format(v)+'%':'n.d.';
 const when=t=>Number.isFinite(t)?new Date(t).toLocaleString('it-IT',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}):'ora non disponibile';
 const node=(tag,text,className)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(className)e.className=className;return e;};
 const empty=(parent,text)=>parent.replaceChildren(node('p',text,'empty'));
-let snapshot=null,registration=null;
+let snapshot=null,registration=null,classifications={},displayedFreshness=null;
 function tab(name){if(!['portfolio','reallocate','rankings','alerts'].includes(name))name='portfolio';for(const el of document.querySelectorAll('.tab'))el.hidden=el.id!==name;for(const b of document.querySelectorAll('nav button'))b.setAttribute('aria-selected',String(b.dataset.tab===name));}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
 function metric(parent,label,value){const d=node('div');d.append(node('span',label),node('strong',value));parent.append(d);}
 function renderPortfolio(){
-  const state=snapshotState(snapshot);$('sync-status').textContent=state.label;
+  const state=snapshotState(snapshot);displayedFreshness=state.status;$('sync-status').textContent=state.label;
   $('sync-status').className=state.status==='fresh'?'positive':'';
   if(!snapshot){$('sync-detail').textContent='Il portafoglio viene letto dalla sessione Trade Republic del tuo PC.';$('portfolio-count').textContent='';$('portfolio-value').textContent='—';$('cash-value').textContent='—';$('concentration-note').textContent='';$('portfolio-note').textContent='Nessun dato di esempio: attendi la prima sincronizzazione o importa un export compatibile.';empty($('positions'),'Il telefono non ha ancora ricevuto le tue posizioni.');return;}
   $('sync-detail').textContent='Dati del '+when(snapshot.source.collectedAt)+' · inviati '+when(snapshot.generatedAt)+(snapshot.source.portfolioComplete===true?'':' · copertura non confermata');
@@ -26,6 +27,33 @@ function renderPortfolio(){
   if(!pos.length)empty($('positions'),snapshot.source.portfolioComplete===true?'Nessuna posizione nello snapshot ricevuto.':'Nessuna posizione disponibile: il portafoglio completo non è stato confermato.');
   $('portfolio-note').textContent=state.status==='stale'?'Questo snapshot ha più di 15 minuti. Le proposte non vanno considerate aggiornate. Il PC deve essere acceso, connesso e con la sessione Trade Republic disponibile.':snapshot.source.portfolioComplete===true?'Posizioni importate dalla sessione del PC. Il saldo e i costi fiscali restano n.d. se la fonte non li fornisce.':'Il PC non ha confermato un portafoglio completo: nessuna proposta quantitativa viene presentata come eseguibile.';
 }
+function adjustmentText(target){
+  const lo=target.adjustmentMinEUR,hi=target.adjustmentMaxEUR;
+  if(lo===hi)return hi>0?'Quota da aumentare di '+euro(hi):hi<0?'Quota da ridurre di '+euro(-hi):'Peso già coerente con questo obiettivo indicativo.';
+  if(lo>0)return 'Quota da aumentare fra '+euro(lo)+' e '+euro(hi)+', secondo la parte ancora non classificata.';
+  if(hi<0)return 'Quota da ridurre fra '+euro(-hi)+' e '+euro(-lo)+', secondo la parte ancora non classificata.';
+  return 'Direzione e importo da determinare: classifica prima la parte sconosciuta.';
+}
+function renderIndicativePlan(){
+  const root=$('balanced-plan'),choices=$('classification-controls');root.replaceChildren();choices.replaceChildren();
+  const p=buildBalancedPlan(snapshot,classifications);
+  if(['missing','unavailable'].includes(p.status)){empty(root,p.reason);return;}
+  root.append(node('p',(p.status==='stale'?'DA AGGIORNARE · ':'')+'Valori osservati del '+when(p.asOf)+' · base '+euro(p.totalObservedEUR),'notice'));
+  root.append(node('p',p.note,'meta'));
+  const metrics=node('div',undefined,'metrics');for(const target of p.targets)metric(metrics,target.label+' · '+target.targetPct+'%',euro(target.targetEUR));root.append(metrics);
+  root.append(node('p','Parte non classificata: '+euro(p.unclassifiedEUR)+' ('+percent(p.unclassifiedPct)+'). La liquidità e gli strumenti non rilevati restano fuori da questo confronto.','meta'));
+  for(const target of p.targets){const card=node('article',undefined,'item');card.append(node('h3',target.label),node('p','Quota classificata attuale: '+euro(target.classifiedEUR)+' ('+percent(target.classifiedPct)+').'),node('p',adjustmentText(target)));root.append(card);}
+  if(p.otherEUR>0)root.append(node('p','Altre esposizioni classificate: '+euro(p.otherEUR)+'. Lo scenario 60/40 non assegna loro un peso-obiettivo; non ne deriva una vendita automatica.','notice'));
+  root.append(node('p','Costi di esecuzione, imposte e vantaggio netto: non calcolati. Questi importi sono scostamenti di esposizione prima dei costi, non quantità da ordinare. L’orizzonte e gli strumenti concreti vanno definiti prima di decidere.','notice'));
+  if(p.status==='stale')root.append(node('p','Lo scenario si riferisce ai dati vecchi indicati sopra: attendi un nuovo snapshot prima di usarlo.','notice'));
+  const unresolved=snapshot.positions.filter(pos=>positionClass(pos).source==='unclassified');
+  if(!unresolved.length)return;
+  choices.append(node('p','Assegna una classe ai fondi o strumenti non riconosciuti. La scelta resta soltanto su questo telefono, ricordata per identificatore; verifica la composizione reale del prodotto.','meta'));
+  for(const pos of unresolved){const label=node('label',pos.name || pos.id,'classification-choice'),select=node('select');select.setAttribute('aria-label','Classe di '+(pos.name || pos.id));
+    for(const [value,title]of [['unknown','Non classificato / composizione mista'],['equity','Azionario / ETF azionario'],['bond','Obbligazionario / ETF obbligazionario'],['other','Crypto / altra esposizione']]){const option=node('option',title);option.value=value;select.append(option);}
+    select.value=classifications[pos.id]?.assetClass || 'unknown';select.onchange=async()=>{try{await setClassification(pos.id,select.value);classifications=await getClassifications();renderIndicativePlan();}catch(e){showError(e);}};label.append(select);choices.append(label);}
+}
+
 function renderPlan(){
   const root=$('proposals');root.replaceChildren();const state=snapshotState(snapshot),plan=snapshot?.reallocation;
   $('plan-status').textContent=!snapshot?'Attendi uno snapshot del portafoglio.':!plan?'Il PC non ha ancora inviato un confronto di riallocazione.':!state.canUseProposals?'Confronto da aggiornare: dati non recenti o portafoglio incompleto.':'Scenari del modello, da verificare prima di decidere. Non sono previsioni validate.';
@@ -39,7 +67,7 @@ function renderPlan(){
 }
 function renderRanks(){const type=$('asset-type').value,h=Number($('horizon').value),rows=(snapshot?.rankings || []).filter(r=>r.assetType===type && r.horizonDays===h).sort((a,b)=>a.rank-b.rank).slice(0,5),root=$('rank-list');root.replaceChildren();$('rank-meta').textContent=snapshot?'Calcolo del '+when(snapshot.generatedAt)+'. '+(snapshot.coverage?.rankingsIncluded!=null?snapshot.coverage.rankingsIncluded+' righe trasmesse.':''):'';if(!rows.length){empty(root,'Questa classifica non è presente nello snapshot ricevuto. Nessuna stima viene sostituita con zero.');return;}for(const r of rows){const row=node('article',undefined,'item'),head=node('div',undefined,'item-head'),left=node('div');left.append(node('h3',r.rank+'. '+(r.name || r.id)),node('div',r.id,'meta'));head.append(left,node('strong',euro(r.netMeanEUR),'amount'));row.append(head,node('p','Netto medio su '+euro(r.capitalEUR)+' · probabilità di guadagno del modello: '+percent(Number.isFinite(r.probabilityGain)?r.probabilityGain*100:null),'meta'),node('p','Intervallo del modello 10–90%: '+euro(r.netP10EUR)+' / '+euro(r.netP90EUR),'meta'));root.append(row);}}
 async function renderAlerts(){const list=await getAlerts(),root=$('alert-list');root.replaceChildren();if(!list.length){empty(root,'Nessun avviso ricevuto su questo telefono.');return;}for(const item of list){const card=node('details',undefined,'alert'),summary=node('summary',item.title);card.append(summary,node('div',when(item.at),'meta'));const body=node('p',item.body);body.style.whiteSpace='pre-wrap';card.append(body);root.append(card);}}
-async function refresh(){snapshot=await getSnapshot();renderPortfolio();renderPlan();renderRanks();await renderAlerts();}
+async function refresh(){[snapshot,classifications]=await Promise.all([getSnapshot(),getClassifications()]);renderPortfolio();renderIndicativePlan();renderPlan();renderRanks();await renderAlerts();}
 $('refresh').onclick=()=>refresh().then(()=>{$('action-status').textContent='Letti i dati già ricevuti. L’aggiornamento dal PC arriva tramite notifica.';}).catch(showError);
 $('asset-type').onchange=renderRanks;$('horizon').onchange=renderRanks;
 function showError(e){$('action-status').textContent=String(e?.message || e);}
@@ -59,5 +87,7 @@ async function setupPush(){
 $('copy-code').onclick=async()=>{try{await navigator.clipboard.writeText($('subscription-code').value);$('action-status').textContent='Codice copiato: condividilo solo con il tuo PC.';}catch{$('subscription-code').select();document.execCommand('copy');}};
 $('import-file').onchange=async e=>{try{const f=e.target.files[0];if(!f)return;if(f.size>500000)throw new Error('File oltre il limite di 500 KB');const s=validateSnapshot(JSON.parse(await f.text()));const changed=await saveSnapshot(s);$('action-status').textContent=changed?'Snapshot importato solo su questo telefono.':'Snapshot precedente a quello già presente: ignorato.';await refresh();}catch(e){showError(e);}finally{$('import-file').value='';}};
 $('clear-data').onclick=async()=>{if(!confirm('Cancellare da questo telefono il portafoglio e gli avvisi salvati? La sottoscrizione alle notifiche e l’archivio principale TR Segnali restano attivi.'))return;await clearPrivateData();await refresh();$('action-status').textContent='Dati locali cancellati.';};
+function recheckVisibleFreshness(){if(document.hidden || snapshotState(snapshot).status===displayedFreshness)return;renderPortfolio();renderIndicativePlan();renderPlan();}
+setInterval(recheckVisibleFreshness,1000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh().catch(showError);});
 await migrateLegacyAlerts();await refresh();tab(new URLSearchParams(location.search).get('tab') || 'portfolio');setupPush().catch(showError);

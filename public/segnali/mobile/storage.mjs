@@ -10,3 +10,8 @@ export async function saveAlert(raw) {const item=safeNotification(raw),db=await 
 export async function getAlerts(){const db=await open();try{return await new Promise((resolve,reject)=>{const r=db.transaction('alerts').objectStore('alerts').getAll();r.onsuccess=()=>resolve(r.result.sort((a,b)=>b.at-a.at));r.onerror=()=>reject(r.error);});}finally{db.close();}}
 export async function clearPrivateData(){const db=await open();try{await new Promise((resolve,reject)=>{const tx=db.transaction(['state','alerts'],'readwrite');tx.objectStore('state').clear();tx.objectStore('alerts').clear();tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});}finally{db.close();}}
 export async function migrateLegacyAlerts() {}
+export async function getClassifications(){const db=await open();try{return await new Promise((resolve,reject)=>{const r=db.transaction('state').objectStore('state').get('classifications');r.onsuccess=()=>resolve(r.result || {});r.onerror=()=>reject(r.error);});}finally{db.close();}}
+export async function setClassification(id,assetClass){
+ if(!/^[A-Z0-9._:-]{2,40}$/i.test(id) || !['equity','bond','other','unknown'].includes(assetClass))throw Error('Classificazione non valida');
+ const db=await open();try{await new Promise((resolve,reject)=>{const tx=db.transaction('state','readwrite'),st=tx.objectStore('state'),r=st.get('classifications');r.onsuccess=()=>{const current=Object.assign(Object.create(null),r.result || {});if(assetClass==='unknown')delete current[id];else current[id]={assetClass,at:Date.now()};st.put(current,'classifications');};tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});}finally{db.close();}
+}

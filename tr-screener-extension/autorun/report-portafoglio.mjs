@@ -59,7 +59,7 @@ export function formatPortfolioReport(snapshot,review,lastComplete=null){
    const best=snapshot.reallocation?.scenarios?.find(r=>r.horizonDays===days);
    if(best && best.fromId!==best.toId && Number.isFinite(best.incrementalEUR)){
     add('Miglior singolo cambio fra quelli esaminati: '+clean(best.fromName)+' → '+clean(best.toName)+
-     ', differenza media '+eur(best.incrementalEUR)+' rispetto a mantenere. '+(best.decision==='conditional_review'?'Cambio da valutare.':'Il confronto per il profilo bilanciato indica di mantenere.'));
+     ', differenza media '+eur(best.incrementalEUR)+' rispetto a mantenere. '+(best.decision==='conditional_review'?'Cambio da valutare.':'Il modello non ha confermato un vantaggio del cambio.'));
     add(...formatProposalTerms(best).map(line=>'   '+line));
    }
    for(const p of positions){
@@ -86,6 +86,7 @@ export function formatPortfolioReport(snapshot,review,lastComplete=null){
       if(!r.taxBasisKnown && [r.saleProceedsMinEUR,r.saleProceedsMaxEUR].every(Number.isFinite))add('   In base al costo fiscale, il ricavo netto della vendita può variare da '+eur(r.saleProceedsMinEUR)+' a '+eur(r.saleProceedsMaxEUR)+'.');
      }
      add('   Il capitale totale netto previsto comprende il valore finale dell’investimento e la liquidità residua del ricavo della vendita. Ogni proposta è un’alternativa indipendente.');
+     add('   Stima di prezzo. Dividendi monetari e interessi sulla liquidità esclusi.');
      add('   Guadagni netti dopo imposte e costi di vendita e acquisto, compresa la liquidità residua. Tutte le percentuali tra parentesi sono sul valore delle quote del titolo da vendere.');
      const pair=r.targetPerformance?.find(item=>item?.comparison?.status==='available')?.comparison;
      if(pair) add('   Base di confronto '+eur(pair.baseEUR)+'. Prezzo del titolo attuale del '+when(pair.fromQuoteAt)+' e del nuovo titolo del '+when(pair.toQuoteAt)+' (Roma).');
@@ -106,7 +107,7 @@ export function formatPortfolioReport(snapshot,review,lastComplete=null){
    }
    if(!rows.length)add('Nessuna stima comparabile disponibile.');
   }
-  add('','Le graduatorie si riferiscono agli strumenti valutati delle schede ETF selezione 2 e Azioni selezione 2. Gli scenari di riallocazione usano lotti interi, prezzi dei titoli senza dividendi, ipotesi fiscale italiana del 26% e bollo annuo dello 0,2%. Nel confronto marginale sulla vendita parziale, la chiusura futura delle quote residue del titolo originario richiede un ordine in entrambi i casi. Il cambio include anche il costo di chiusura del nuovo titolo. Le stime dipendono dal modello e dai dati indicati.');
+  add('','Le graduatorie si riferiscono agli strumenti valutati delle schede ETF selezione 2 e Azioni selezione 2. Gli scenari di riallocazione usano lotti interi, prezzi dei titoli senza dividendi, ipotesi fiscale italiana del 26% e bollo annuo dello 0,2%. Nel confronto marginale sulla vendita parziale, la chiusura futura delle quote residue del titolo originario richiede un ordine in entrambi i casi. Il cambio include anche il costo di chiusura del nuovo titolo. La liquidità residua resta al valore nominale. Includere dividendi monetari e interessi potrebbe cambiare la classifica. Le stime dipendono dal modello e dai dati indicati.');
  }
  if(lastComplete){
   add('','Ultima analisi completa',when(lastComplete.generatedAt)+' (Roma) · '+clean(lastComplete.id),

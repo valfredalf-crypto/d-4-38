@@ -294,6 +294,8 @@
   const isRiaEtf = (ast) => !!(ast && !isServer(ast) && ast.props.screener && RIA_RE.test(String(ast.props.screener.name || '')) && ast.props.columns.some((c) => c.id === 'ter'));
   const isRiaStock = (ast) => !!(ast && isServer(ast) && isRiaId(screenerIdOf(ast)));
   const isRiaAst = (ast) => isRiaEtf(ast) || isRiaStock(ast);
+  // con un filtro di Trade Republic (settori, regioni, indici, emittenti) la scheda ETF mostra le righe consegnate dall'app
+  const riaEtfIntera = (ast) => isRiaEtf(ast) && !(etfCOk(etfC) && etfC.n > 0 && Number(ast.props.totalCount) > 0 && Number(ast.props.totalCount) < 0.8 * etfC.n);
   const colKind = (ast) => (isRiaAst(ast) ? 3 : selKind(ast)); // 3 = scheda rialzi recenti (colonne rz…)
   // ETF a leva e short fuori (come nelle altre schede dell'estensione: non sono nell'elenco completo salvato)
   const riaOk = (ast, r) => isRiaStock(ast) || !isLev(r);
@@ -604,6 +606,7 @@
   }
   function saveEtfC(rows, totale, vivi) {
     if (!(totale > 0) || !vivi || !vivi.size || vivi.size < 0.9 * totale) return;
+    if (etfCOk(etfC) && etfC.n > 0 && totale < 0.8 * etfC.n) return; // elenco filtrato: quello completo salvato resta
     // elenco arrivato per intero: gli ETF che non ci sono piu escono dalla lista salvata
     if (vivi.size >= 0.99 * totale) rows = rows.filter((r) => vivi.has(String(r.isin || r.id)));
     const keep = rows.filter(etfStatic).map((r) => { const o = {}; for (const k in r) { const v = r[k]; if (!vuoto(v)) o[k] = v; } return o; });
@@ -888,7 +891,7 @@
       const st = state.get(ast), sel = isSelEtf(ast);
       if (!sel && (isServer(ast) || !ast.props.columns.some((c) => c.id === 'ter'))) continue;
       // schede ETF normali: storico per le righe a schermo; per tutta la tabella se ordinata o filtrata su una colonna che lo usa
-      const usa = (id) => /^(exp|ra)/.test(String(id || '')) || id === 'convLive';
+      const usa = (id) => /^(exp|ra)/.test(String(id || '')) || id === 'convLive' || id === 'rzVol';
       const tutte = sel || (!!st && (usa(st.key) || activeFilters(st).some(([id]) => usa(id))));
       const hi = selH;
       const rows = sel && selVar(ast) !== 2 ? baseRows(ast).filter((r) => evalEtf(r, hi).hard) : baseRows(ast).filter((r) => etfStatic(r) && (tutte || hot.has(String(r.isin || r.id))));
@@ -3856,7 +3859,7 @@
   const usaAndamento = (st) => !!st && (/^(trend|ts)/.test(st.key || '') || activeFilters(st).some(([id]) => /^(trend|ts)/.test(id)));
   // volatilita e massimo ribasso dello storico entrano negli scenari, nel netto atteso e nella convenienza: serve lo storico di tutta la
   // tabella se filtrata su queste colonne (chi e escluso va calcolato lo stesso) o, nelle schede normali, se ordinata
-  const usaStorico = (id) => /^(exp|m2|ra)/.test(String(id || '')) || id === 'convLive';
+  const usaStorico = (id) => /^(exp|m2|ra)/.test(String(id || '')) || id === 'convLive' || id === 'rzVol';
   const serveStorico = (ast) => { const st = state.get(ast); return !!st && (activeFilters(st).some(([id]) => usaStorico(id)) || (!isSelEtf(ast) && !isSelStockAst(ast) && usaStorico(st.key))); };
   async function trendRun() {
     if (trBusy || !ws || ws.readyState !== 1 || (!isLeader && (document.visibilityState !== 'visible' || performance.now() < 90e3))) return;
@@ -5822,7 +5825,7 @@
     const cur = ast.props.rows;
     if (!force && cur === st.view) return;
     let base = st.view && cur === st.view ? st.orig : cur;
-    if (isSelEtf(ast) || isRiaEtf(ast)) {
+    if (isSelEtf(ast) || riaEtfIntera(ast)) {
       if (base === cur) { const s = viviDi(ast); for (const r of cur) s.add(String(r.isin || r.id)); }
       // righe appena consegnate dall'app, o lista salvata cambiata
       if (etfCUso() && (base === cur || st.etfT !== etfC.t)) { base = etfMerged(base); st.etfT = etfC.t; }
@@ -5921,7 +5924,7 @@
 
   function loadAll(ast) {
     if (loads.has(ast)) return loads.get(ast);
-    const etf = isSelEtf(ast) || isRiaEtf(ast);
+    const etf = isSelEtf(ast) || riaEtfIntera(ast);
     if (etf && !etfCLetta) return etfCPronto.then(() => loadAll(ast));
     if (etf && etfCFresh()) return Promise.resolve();
     lastTry.set(ast, Date.now());
@@ -7201,7 +7204,7 @@
       registerLive(ast, st);
       if (!inUseAst(ast, st)) continue;
       if (ast.props.rows !== st.view) applyView(ast);
-      if (!document.hidden && !loads.has(ast) && (isSelEtf(ast) || isRiaEtf(ast) ? etfCLetta && !etfCFresh() : baseRows(ast).length < total(ast)) && Date.now() - (lastTry.get(ast) || 0) > 20000) loadAll(ast);
+      if (!document.hidden && !loads.has(ast) && (isSelEtf(ast) || riaEtfIntera(ast) ? etfCLetta && !etfCFresh() : baseRows(ast).length < total(ast)) && Date.now() - (lastTry.get(ast) || 0) > 20000) loadAll(ast);
       mark(ast, st);
     }
     refreshCount();

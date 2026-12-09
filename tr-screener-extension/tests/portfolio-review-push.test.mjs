@@ -44,3 +44,14 @@ test('delivery ambiguity prevents a second notification; explicit rejection may 
   assert.equal(await fs.readFile(path.join(f.tmp,'calls'),'utf8'),mode==='throw'?'1':'11');
  }
 });
+test('both horizons and metrics preserve separate leaders, sources and missing estimates',()=>{
+ const review=fixture(4);review.opportunities=[
+  {horizonDays:7,metric:'net',status:'available',isin:'IE00B4L5Y983',name:'Leader netto',sourceScreen:'ETF selezione 2',capitalEUR:5000,netEUR:17,probability:0.65,p10EUR:-49,growthPct:0.55,bid:9.12,ask:9.1295,quoteAt:now-1000,exchange:'TIB',currency:'EUR',netMarginPct:.34,priceLabel:'Prezzo conveniente'},
+  {horizonDays:7,metric:'growth',status:'available',isin:'US29084Q1004',name:'Leader crescita',sourceScreen:'Azioni selezione 2',capitalEUR:5000,netEUR:13,probability:0.5,p10EUR:-96,growthPct:0.8,bid:1,ask:1.01,quoteAt:now,exchange:'TIB',currency:'EUR',netMarginPct:.26,priceLabel:'Prezzo conveniente'},
+  {horizonDays:365,metric:'both',status:'unavailable',reason:'Storico insufficiente.'}];
+ const r=fitPortfolioReview(review,now),b=decode(r.message).body;
+ assert.match(b,/7 giorni · netto — Leader netto · IE00B4L5Y983/);assert.match(b,/Azioni selezione 2/);assert.match(b,/65%/);assert.match(b,/10° percentile/);assert.match(b,/lettera 9,1295/);assert.match(b,/margine netto atteso al prezzo lettera 0,34%/);assert.match(b,/rialzo atteso 0,8%/);assert.match(b,/1 anno · netto e crescita — Storico insufficiente/);
+ review.positions=fixture(500).positions.map(p=>({...p,name:randomBytes(50).toString('hex')}));
+ const compact=fitPortfolioReview(review,now);assert.ok(compact.positionsIncluded<500);for(const text of ['Leader netto','Leader crescita','Storico insufficiente'])assert.ok(decode(compact.message).body.includes(text));
+ review.opportunities[0].quoteAt=now-120001;review.opportunities[1].netMarginPct=-1;const invalid=decode(fitPortfolioReview(review,now).message).body;assert.doesNotMatch(invalid,/Leader netto|Leader crescita/);assert.match(invalid,/Quotazione denaro/);assert.match(invalid,/Margine netto positivo/);
+});

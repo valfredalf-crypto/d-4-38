@@ -13,6 +13,59 @@ const finiteTime=v=>Number.isSafeInteger(v) && v>=1e12;
 const fmt=new Intl.DateTimeFormat('it-IT',{timeZone:'Europe/Rome',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
 const fileJSON=async f=>JSON.parse(await fs.readFile(f,'utf8'));
 
+const periods=[7,365];
+const labels={net:'netto',growth:'crescita',both:'netto e crescita'};
+const screenNames=new Map([['etf selezione 2','ETF selezione 2'],['azioni selezione 2','Azioni selezione 2']]);
+const money=new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR',maximumFractionDigits:2});
+const decimal=new Intl.NumberFormat('it-IT',{maximumFractionDigits:2});
+function normalizeOpportunities(value,asOf){
+ const source=Array.isArray(value)?value:[];
+ const out=[];
+ for(const horizonDays of periods){
+  const rows=source.filter(row=>row?.horizonDays===horizonDays);
+  const seen=new Set();
+  for(const row of rows){
+   const metric=row.metric;
+   if(!Object.hasOwn(labels,metric)||seen.has(metric)||seen.has('both')||(metric==='both' && seen.size))continue;
+   const sourceScreen=screenNames.get(clean(row.sourceScreen,40).toLowerCase());
+   const valid=row.status==='available' && sourceScreen && /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(row.isin||'') && clean(row.name,120) &&
+     (metric==='growth'||Number.isFinite(row.netEUR)) && (metric==='net'||Number.isFinite(row.growthPct));
+   const verifiedQuote=row.currency==='EUR' && clean(row.exchange,12) && Number.isFinite(row.bid) && row.bid>0 &&
+     Number.isFinite(row.ask) && row.ask>=row.bid && finiteTime(row.quoteAt) && row.quoteAt<=asOf && asOf-row.quoteAt<=120000;
+   const margin=Number.isFinite(row.netMarginPct) && row.netMarginPct>0 && Number.isFinite(row.capitalEUR) &&
+     row.capitalEUR>0 && Number.isFinite(row.netEUR) && row.netEUR>0 &&
+     Math.abs(row.netMarginPct-100*row.netEUR/row.capitalEUR)<=0.05;
+   if(!valid && row.status!=='unavailable' && row.status!=='available')continue;
+   const item={horizonDays,metric,status:valid && verifiedQuote && margin?'available':'unavailable'};
+   if(item.status==='available'){
+    Object.assign(item,{bid:row.bid,ask:row.ask,currency:'EUR',exchange:clean(row.exchange,12),quoteAt:row.quoteAt,netMarginPct:row.netMarginPct,priceLabel:clean(row.priceLabel,160)});
+    Object.assign(item,{isin:row.isin,name:clean(row.name,120),sourceScreen});
+    for(const k of ['capitalEUR','netEUR','p10EUR','growthPct'])if(Number.isFinite(row[k])&&(k!=='capitalEUR'||row[k]>0))item[k]=row[k];
+    if(Number.isFinite(row.probability)&&row.probability>=0&&row.probability<=1)item.probability=row.probability;
+   }else item.reason=row.status==='available' && !verifiedQuote?'Quotazione denaro/lettera recente in euro non verificata.':
+     row.status==='available' && !margin?'Margine netto positivo al prezzo lettera non verificato.':clean(row.reason,280)||'Dati confrontabili insufficienti.';
+   seen.add(metric);out.push(item);
+  }
+  if(!seen.has('both')){
+   for(const metric of ['net','growth'])if(!seen.has(metric))out.push({horizonDays,metric,status:'unavailable',reason:'Graduatoria non disponibile per questo criterio.'});
+  }
+ }
+ return out;
+}
+function opportunityLine(row){
+ const duration=row.horizonDays===7?'7 giorni':'1 anno';
+ const heading=duration+' · '+labels[row.metric];
+ if(row.status!=='available')return heading+' — '+row.reason;
+ const parts=[heading+' — '+row.name+' · '+row.isin,row.sourceScreen];
+ const price=new Intl.NumberFormat('it-IT',{minimumFractionDigits:2,maximumFractionDigits:row.ask<0.1?6:4});
+ parts.push((row.priceLabel?row.priceLabel+' · ':'')+'denaro '+price.format(row.bid)+' € / lettera '+price.format(row.ask)+' € ('+row.exchange+', '+fmt.format(row.quoteAt)+' Roma)');
+ parts.push('margine netto atteso al prezzo lettera '+decimal.format(row.netMarginPct)+'%');
+ if(Number.isFinite(row.netEUR))parts.push('netto atteso '+money.format(row.netEUR)+(row.capitalEUR?' su '+money.format(row.capitalEUR):''));
+ if(Number.isFinite(row.probability))parts.push('probabilità di guadagno del modello '+decimal.format(100*row.probability)+'%');
+ if(Number.isFinite(row.p10EUR))parts.push('10° percentile '+money.format(row.p10EUR));
+ if(Number.isFinite(row.growthPct))parts.push('rialzo atteso '+decimal.format(row.growthPct)+'%');
+ return parts.join(' · ');
+}
 function normalize(review,now){
  if(!review || !finiteTime(review.slotAt) || review.slotAt%SLOT_MS!==0 || !finiteTime(review.asOf) ||
     review.asOf<review.slotAt || review.asOf>now+120000 || review.asOf>=review.slotAt+SLOT_MS ||
@@ -42,7 +95,7 @@ function normalize(review,now){
  if(!scope && review.screenCoverage && typeof review.screenCoverage==='object'){
   scope=Object.entries(review.screenCoverage).filter(([k,v])=>k.length<=90 && (typeof v==='string'||Number.isFinite(v))).map(([k,v])=>k+' '+clean(String(v),110)).join(' · ').slice(0,1000);
  }
- return {slotAt:review.slotAt,asOf:review.asOf,sourceAt:review.sourceAt,summary:clean(review.summary,2000),coverage:clean(review.coverage,1200),screenCoverage:scope,positions,news};
+ return {slotAt:review.slotAt,asOf:review.asOf,sourceAt:review.sourceAt,summary:clean(review.summary,2000),coverage:clean(review.coverage,1200),screenCoverage:scope,positions,news,opportunities:normalizeOpportunities(review.opportunities,review.asOf)};
 }
 
 function clip(str,n){return str.length<=n?str:str.slice(0,n-1)+'…';}
@@ -55,7 +108,7 @@ export function fitPortfolioReview(raw,now=Date.now()){
  const assemble=(count,mode)=>{
   const rows=full.slice(0,count).map(r=>mode===0?[r.head,r.detail,r.alt].filter(Boolean).join('\n'):mode===1?[r.head,clip(r.detail,140),clip(r.alt,110)].filter(Boolean).join('\n'):r.head);
   const lines=['Revisione del '+fmt.format(report.asOf)+' (Roma).',report.sourceAt?'Portafoglio osservato il '+fmt.format(report.sourceAt)+' (Roma).':'Orario di acquisizione del portafoglio non disponibile.',
-   clip(report.summary,mode===0?2000:260),clip(report.coverage,mode===0?1200:180),clip(report.screenCoverage,mode===0?1000:160),...rows];
+   clip(report.summary,mode===0?2000:260),clip(report.coverage,mode===0?1200:180),clip(report.screenCoverage,mode===0?1000:160),...report.opportunities.map(opportunityLine),...rows];
   const news=report.news.slice(0,mode===0?60:mode===1?2:0);
   for(const n of news)lines.push([n.source,n.title,n.publishedAt?fmt.format(n.publishedAt)+' (Roma)':'',n.isin||n.scope,n.url].filter(Boolean).join(' · '));
   if(news.length<report.news.length)lines.push('Fonti riportate '+news.length+' su '+report.news.length+'. Tutte le fonti sono nel rapporto sul PC.');

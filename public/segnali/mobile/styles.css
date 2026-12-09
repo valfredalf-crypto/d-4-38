@@ -5,3 +5,5 @@
 .rank-group{margin:24px 0 32px}.rank-group>h3{color:var(--accent)}
 
 .holding-switches{border-top:1px solid var(--line);padding:18px 0}.holding-switches .proposal{margin:8px 0;padding:8px 14px}.holding-switches .proposal>summary>strong{margin-left:3px}
+
+.historical-switches{border-left:2px solid var(--warn);padding-left:12px;margin:18px 0}.historical-switches h4{margin:0;color:var(--warn)}

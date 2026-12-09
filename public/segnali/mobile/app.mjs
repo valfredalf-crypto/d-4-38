@@ -61,7 +61,8 @@ function renderIndicativePlan(){
     select.value=classifications[pos.id]?.assetClass || 'unknown';select.onchange=async()=>{try{await setClassification(pos.id,select.value);classifications=await getClassifications();renderIndicativePlan();}catch(e){showError(e);}};label.append(select);choices.append(label);}
 }
 
-function addSwitchDetail(card,r,key,opened,now){
+function addSwitchDetail(card,r,key,opened,now,historical=false){
+  const dateNote=historical?' nella simulazione':' oggi';
   const current=r.fromName||r.fromId,target=r.toName||r.toId;
   const amount=r.amountEUR,buy=r.buyValueEUR;
   card.append(node('p','Vendita ipotizzata · '+current+' ('+r.fromId+')'+(Number.isFinite(amount)?' per '+euro(amount):'')+'.'));
@@ -70,12 +71,12 @@ function addSwitchDetail(card,r,key,opened,now){
   for(const [title,v] of [['Netto atteso mantenendo',r.holdNetEUR],['Netto atteso con il cambio',r.switchNetEUR],['Differenza media del cambio',r.incrementalEUR]])
     if(Number.isFinite(v))metric(metrics,title,euro(v));
   card.append(metrics);
-  if(r.taxBasisKnown===false)card.append(node('p','Costo fiscale sconosciuto. La stima centrale ipotizza zero plusvalenza tassabile sulla vendita di oggi.','meta'));
+  if(r.taxBasisKnown===false)card.append(node('p','Costo fiscale sconosciuto. La stima centrale ipotizza zero plusvalenza tassabile alla data della vendita simulata.','meta'));
   if(r.saleVenueConfirmed===false)card.append(node('p','La quotazione TIB in euro è osservata. Va confermata la possibilità di vendere su questa sede dal conto.','meta'));
   if(r.cashReserveTargetMet===false)card.append(node('p','La liquidità dopo il cambio resta sotto l’obiettivo del profilo'+(Number.isFinite(r.cashAfterEUR)?' ('+euro(r.cashAfterEUR)+')':'')+'.','meta'));
   if(r.quantityKnown===false)card.append(node('p','Lotto simulato. Verifica nell’app la quantità effettivamente posseduta.','meta'));
   if(Number.isFinite(r.quoteAt)){
-    const expiry=r.quoteAt+120000,recent=r.quoteAt<=now && now<expiry;
+    const expiry=r.quoteAt+120000,recent=!historical && r.quoteAt<=now && now<expiry;
     if(recent)nextScenarioExpiry=Math.min(nextScenarioExpiry,expiry);
     card.append(node('p','Book del '+when(r.quoteAt)+(recent?' · quotazione entro 2 minuti.':' · quotazione da aggiornare.'),'meta'));
   }
@@ -84,10 +85,10 @@ function addSwitchDetail(card,r,key,opened,now){
   if(r.sourceScreen)detail.append(node('p','Acquisto selezionato da '+r.sourceScreen+'.'));
   if(Number.isFinite(r.sellQty)&&Number.isFinite(r.sellBidEUR))detail.append(node('p','Vendita simulata di '+units(r.sellQty)+' unità al denaro di '+unitEuro(r.sellBidEUR)+'.'));
   if(Number.isFinite(r.buyQty)&&Number.isFinite(r.buyAskEUR))detail.append(node('p','Acquisto simulato di '+units(r.buyQty)+' unità alla lettera di '+unitEuro(r.buyAskEUR)+'.'));
-  if(Number.isFinite(r.feesNowEUR))detail.append(node('p','Commissioni di vendita e acquisto oggi '+euro(r.feesNowEUR)+'.'));
+  if(Number.isFinite(r.feesNowEUR))detail.append(node('p','Commissioni di vendita e acquisto'+dateNote+' '+euro(r.feesNowEUR)+'.'));
   if(Number.isFinite(r.reserveEUR)&&r.reserveEUR>0)detail.append(node('p','Importo accantonato '+euro(r.reserveEUR)+'.'));
-  if(Number.isFinite(r.saleTaxEUR)&&r.taxBasisKnown)detail.append(node('p','Imposta stimata sulla vendita oggi '+euro(r.saleTaxEUR)+'.'));
-  if(Number.isFinite(r.taxMaxEUR)&&r.taxBasisKnown===false)detail.append(node('p','Imposta sulla vendita oggi fino a '+euro(r.taxMaxEUR)+' nelle ipotesi considerate.'));
+  if(Number.isFinite(r.saleTaxEUR)&&r.taxBasisKnown)detail.append(node('p','Imposta stimata sulla vendita'+dateNote+' '+euro(r.saleTaxEUR)+'.'));
+  if(Number.isFinite(r.taxMaxEUR)&&r.taxBasisKnown===false)detail.append(node('p','Imposta sulla vendita'+dateNote+' fino a '+euro(r.taxMaxEUR)+' nelle ipotesi considerate.'));
   if(Number.isFinite(r.deltaMinEUR)&&Number.isFinite(r.deltaMaxEUR))detail.append(node('p','Differenza netta del cambio al variare del costo fiscale da '+euro(r.deltaMinEUR)+' a '+euro(r.deltaMaxEUR)+'.'));
   if(Number.isFinite(r.holdP10EUR)&&Number.isFinite(r.switchP10EUR))detail.append(node('p','10° percentile del guadagno mantenendo '+euro(r.holdP10EUR)+', con il cambio '+euro(r.switchP10EUR)+'.'));
   if(Number.isFinite(r.prudentDeltaEUR))detail.append(node('p','Differenza prudenziale '+euro(r.prudentDeltaEUR)+' confrontando il 10° percentile del cambio con il 90° del mantenimento.'));
@@ -95,8 +96,53 @@ function addSwitchDetail(card,r,key,opened,now){
   if(Number.isFinite(r.portfolioAt))detail.append(node('p','Portafoglio osservato il '+when(r.portfolioAt)+'.','meta'));
   card.append(detail);
 }
+function rankedSwitches(records,fromId,days){
+  const best=new Map();
+  for(const row of Array.isArray(records)?records:[]){
+    if(row?.fromId!==fromId||row.horizonDays!==days||!row.toId||row.toId===fromId||
+       !Number.isFinite(row.incrementalEUR)||!(row.amountEUR>0)||!(row.buyValueEUR>0))continue;
+    const prior=best.get(row.toId);
+    if(!prior||row.incrementalEUR>prior.incrementalEUR)best.set(row.toId,row);
+  }
+  return [...best.values()].sort((a,b)=>b.incrementalEUR-a.incrementalEUR||a.toId.localeCompare(b.toId)).slice(0,3);
+}
+function usableBook(row,now){
+  return Number.isSafeInteger(row.quoteAt) && row.quoteAt<=now && now-row.quoteAt<120000;
+}
+const romeDate=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Rome'});
+function formerSwitches(last,fromId,days,now){
+  if(last?.status!=='last_observed'||!Number.isSafeInteger(last.sampledAt)||last.sampledAt<=0||last.sampledAt>now||
+     !Number.isSafeInteger(last.validUntil)||last.validUntil<=now||now-last.sampledAt>=86400000||
+     romeDate.format(last.sampledAt)!==romeDate.format(now)||last.scenarios?.length!==3)return [];
+  const rows=rankedSwitches(last.scenarios,fromId,days);
+  if(rows.length!==3 || rows.some(r=>r.decision!=='keep'||r.executable!==false||!Number.isSafeInteger(r.quoteAt)||r.quoteAt>last.sampledAt||last.sampledAt-r.quoteAt>120000))return [];
+  nextScenarioExpiry=Math.min(nextScenarioExpiry,last.validUntil,last.sampledAt+86400000,(Math.floor(now/60000)+1)*60000);
+  return rows;
+}
+function switchCards(parent,rows,opened,historical){
+  for(const [i,r] of rows.entries()){
+    const key=[historical?'past':'run',r.fromId,r.horizonDays,r.toId].join('-');
+    const card=node('details',undefined,'proposal'),summary=node('summary');
+    summary.append(node('strong',(i+1)+'. '+(r.toName||r.toId)),node('div',r.toId+' · differenza media '+euro(r.incrementalEUR),'meta'));
+    if(Number.isFinite(r.switchP10EUR))summary.append(node('div','10° percentile con il cambio '+euro(r.switchP10EUR),'meta'));
+    card.dataset.key=key;card.open=opened.has(key);
+    const body=node('div');
+    let populated=false;
+    function populate(){
+      if(card.open&&!populated){
+        populated=true;
+        const now=Date.now(),old=historical||!usableBook(r,now);
+        const decision=old?'Simulazione storica. Per una nuova valutazione occorrono prezzi aggiornati.':
+          r.decision==='conditional_review' && r.saleVenueConfirmed!==false?'Cambio da valutare nelle condizioni simulate.':'Il mantenimento supera il cambio nei controlli del modello.';
+        body.append(node('p',decision,'meta'));
+        addSwitchDetail(body,r,key,opened,now,old);
+      }
+    }
+    card.append(summary,body);card.addEventListener('toggle',populate);populate();parent.append(card);
+  }
+}
 function renderPositionAlternatives(root,plan,days,opened){
-  const positions=snapshot?.positions||[];
+  const positions=snapshot?.positions||[],now=Date.now();
   for(const p of positions){
     const section=node('section',undefined,'holding-switches');
     section.dataset.fromId=p.id;
@@ -107,37 +153,27 @@ function renderPositionAlternatives(root,plan,days,opened){
       section.append(node('p','Confronto per questa posizione e questo orizzonte non ancora ricevuto.','meta'));
       root.append(section);continue;
     }
-    const best=new Map();
-    for(const row of Array.isArray(group.scenarios)?group.scenarios:[]){
-      if(row?.fromId!==p.id||row.horizonDays!==days||!row.toId||row.toId===p.id||
-        !Number.isFinite(row.incrementalEUR)||!(row.amountEUR>0)||!(row.buyValueEUR>0))continue;
-      const prior=best.get(row.toId);
-      if(!prior||row.incrementalEUR>prior.incrementalEUR)best.set(row.toId,row);
-    }
-    const rows=[...best.values()].sort((a,b)=>b.incrementalEUR-a.incrementalEUR||a.toId.localeCompare(b.toId)).slice(0,3);
-    section.append(node('p',rows.length+' alternative confrontabili su 3 richieste.','meta'));
-    if(!rows.length){
-      section.append(node('p',group.reason||'Nessuna vendita simulata ha un acquisto finanziabile e due stime confrontabili.'));
-    }else{
-      const worthReview=group.decision!=='keep' && rows.some(r=>r.decision==='conditional_review' && r.saleVenueConfirmed!==false && r.incrementalEUR>0);
+    const rows=rankedSwitches(group.scenarios,p.id,days);
+    const live=rows.filter(r=>usableBook(r,now)),expired=rows.filter(r=>!usableBook(r,now));
+    section.append(node('p',rows.length+' alternative confrontabili su 3 richieste nella rilevazione · '+live.length+' con quotazioni entro 2 minuti.','meta'));
+    if(live.length){
+      for(const r of live)nextScenarioExpiry=Math.min(nextScenarioExpiry,r.quoteAt+120000);
+      const worthReview=group.decision!=='keep' && live.some(r=>r.decision==='conditional_review' && r.saleVenueConfirmed!==false && r.incrementalEUR>0);
       section.append(node('p',worthReview?'Valuta le alternative che superano i controlli su netto e rischio.':'Mantieni nelle ipotesi del modello. Le alternative sotto non superano tutti i controlli.'));
-      for(const [i,r] of rows.entries()){
-        const key=p.id+'-'+days+'-'+r.toId;
-        const card=node('details',undefined,'proposal'),summary=node('summary');
-        summary.append(node('strong',(i+1)+'. '+(r.toName||r.toId)),node('div',r.toId+' · differenza media '+euro(r.incrementalEUR),'meta'));
-        if(Number.isFinite(r.switchP10EUR))summary.append(node('div','10° percentile con il cambio '+euro(r.switchP10EUR),'meta'));
-        card.dataset.key=key;card.open=opened.has(key);
-        const body=node('div');
-        let populated=false;
-        function populate(){
-          if(card.open&&!populated){
-            populated=true;
-            body.append(node('p',r.decision==='conditional_review' && r.saleVenueConfirmed!==false?'Cambio da valutare nelle condizioni simulate.':'Il mantenimento supera il cambio nei controlli del modello.','meta'));
-            addSwitchDetail(body,r,key,opened,Date.now());
-          }
-        }
-        card.append(summary,body);card.addEventListener('toggle',populate);populate();
-        section.append(card);
+      switchCards(section,live,opened,false);
+    }else if(!rows.length){
+      section.append(node('p',group.reason||'Nessuna vendita simulata ha un acquisto finanziabile e due stime confrontabili.'));
+    }
+    if(expired.length){
+      const archive=node('section',undefined,'historical-switches');
+      archive.append(node('h4','Confronti della rilevazione con quotazioni scadute'));
+      switchCards(archive,expired,opened,true);section.append(archive);
+    }else if(Array.isArray(group.scenarios)&&group.scenarios.length===0){
+      const previous=group.lastComparison,prior=formerSwitches(previous,p.id,days,now);
+      if(prior.length){
+        const archive=node('section',undefined,'historical-switches');
+        archive.append(node('h4','Ultima terna storica · 3 alternative'),node('p','Calcolata il '+when(previous.sampledAt)+'. Lo storico documenta i prezzi osservati allora. Per un nuovo confronto servono quotazioni aggiornate.','meta'));
+        switchCards(archive,prior,opened,true);section.append(archive);
       }
     }
     root.append(section);
@@ -180,9 +216,9 @@ function renderFundedScenarios(){
       root.append(card);continue;
     }
     const current=r.fromName||r.fromId,target=r.toName||r.toId;
-    const title=r.decision==='keep'?'Mantieni '+current:'Confronta il passaggio a '+target;
+    const title=!usableBook(r,now)?'Confronto storico con '+target:r.decision==='keep'?'Mantieni '+current:'Confronta il passaggio a '+target;
     card.append(node('h3',title));
-    addSwitchDetail(card,r,'global-'+h,opened,now);root.append(card);
+    addSwitchDetail(card,r,'global-'+h,opened,now,!usableBook(r,now));root.append(card);
   }
 }
 

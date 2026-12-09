@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.4.1
+// @version      5.4.2
 // @description  Screener Trade Republic per azioni ed ETF con netti attesi, rialzi osservati e schede Algsto su dati storici.
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -664,6 +664,8 @@
     if (!bidAskValid) return;
     const bidCurrency = cryptoCurrencyEvidence([['ticker.bid', ticker.bid], ['ticker', ticker], ['homeInstrumentExchange', same]]);
     const askCurrency = cryptoCurrencyEvidence([['ticker.ask', ticker.ask], ['ticker', ticker], ['homeInstrumentExchange', same]]);
+    if (bidCurrency.currency && bidCurrency.currency === askCurrency.currency && typeof recordObservedMid === 'function')
+      recordObservedMid(isin, ticker, exchange, bidCurrency.currency, bid, ask, bidAt, askAt, now);
     const preCurrency = cryptoCurrencyEvidence([['ticker.pre', ticker.pre], ['ticker', ticker], ['homeInstrumentExchange', same]]);
     const previousClose = number(ticker.pre && ticker.pre.price), previousCloseAt = number(ticker.pre && ticker.pre.time);
     const previous = pgExecutableQuotes.get(isin), time = Math.min(bidAt, askAt);
@@ -1557,6 +1559,10 @@
   }
   // barra «Rialzi recenti» (sopra la barra dei selezionati): l'orizzonte scelto ordina la scheda dal rialzo piu alto
   let riaH = (() => { const v = parseInt(localStorage.getItem('trsort.ria.h') || '60', 10); return RIA_H.some((h) => h[0] === v) ? v : 60; })();
+  let riaObservationMode = (() => {
+    try { return localStorage.getItem('trsort.ria.observations') === 'live' ? 'live' : 'verified'; }
+    catch (e) { return 'verified'; }
+  })();
   let riaExpectedId = (() => {
     try {
       const id = localStorage.getItem('trsort.ria.expected');
@@ -1616,6 +1622,16 @@
         b.addEventListener('click', (e) => { e.stopPropagation(); setRiaH(m); });
         bar.appendChild(b);
       });
+      const mode = el('select', {id:'trsort-ria-observations', title:'Base di confronto per i rialzi osservati'});
+      for (const [value, label] of [['verified','Ultima osservazione verificata'], ['live','Solo live TR (≤ 2 min)']])
+        mode.appendChild(el('option', {value, textContent:label}));
+      mode.value = riaObservationMode;
+      mode.onchange = () => {
+        riaObservationMode = mode.value === 'live' ? 'live' : 'verified';
+        try { localStorage.setItem('trsort.ria.observations', riaObservationMode); } catch (e) { /* storage unavailable */ }
+        setRiaH(riaH);
+      };
+      bar.appendChild(mode);
       const expected = el('select', { id: 'trsort-ria-expected' });
       for (const period of RIA_EXPECTED_H) expected.appendChild(el('option', {value: period.id, textContent: period.lbl}));
       expected.value = riaExpectedId;
@@ -1633,13 +1649,15 @@
       b.classList.toggle('on', selected);
       b.setAttribute('aria-pressed', String(selected));
     });
+    const mode = bar.querySelector('#trsort-ria-observations');
+    mode.disabled = !RIA_OBSERVED.has(riaH);
     const ora = Date.now();
     if (ora - riaContaT > 5000) {
       riaContaT = ora;
       const min = riaH, parts = [];
       for (const a of rs) {
         const st = state.get(a), v = (st && st.view) || [];
-        let n = 0; for (const r of v) { const x = riaVal(r, min); if (x !== null && x !== undefined) n++; }
+        let n = 0; for (const r of v) { const x = riaRankVal(r, min); if (x !== null && x !== undefined) n++; }
         parts.push((isRiaStock(a) ? 'azioni ' : 'ETF ') + n + ' con il dato su ' + v.length + (loads.has(a) ? ' (caricamento…)' : ''));
       }
       riaContaTxt = parts.join(' · ');
@@ -3104,7 +3122,7 @@
     selBar();
     return true;
   }
-  window.__trsortNetUi = { version: 'netmean-live-quality-5.4.1', capital: () => PG_CAP };
+  window.__trsortNetUi = { version: 'netmean-live-quality-5.4.2', capital: () => PG_CAP };
   const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
   // Cella: media netta in % ed euro, probabilita sullo stesso payoff e mediana distinta.
   const pgNetText = (z) => fmtN(z.g) + '% · ' + pgEur(z.g);
@@ -3264,19 +3282,126 @@
   // Rolling price returns. Only real last trades and completed native chart bars
   // have comparable timestamps. Keep the clock on the observation, not the download.
   const observedTicks = new Map();
+  const observedMidpoints = new Map();
   const OBS_WINDOW_AGE = 120000;
+  const OBS_LAST_AGE = 4 * 86400000;
   const OBS_RETENTION = 725 * 60000;
   const observedDayHistory = new Map(), observedHistory = new Map(), observedHistoryTried = new Map();
   const pendingDayCharts = new Map();
   let observedPrunedAt = 0;
+  // Intraday closes from each instrument's identified EUR listing. The broker's
+  // live observations stay independent of these published exchange bar pairs.
+  const recentFeedBase = 'https://cdn.jsdelivr.net/gh/valfredalf-crypto/d-4-38@';
+  const recentFeedPin = '084738aa5046716e0e3f8840c997325dc858ad63';
+  const recentFeedStable = recentFeedBase + 'algsto-intraday/v1/';
+  const recentFeedInitial = recentFeedBase + recentFeedPin + '/v1/';
+  const recentFeedMaxAge = 4 * 86400000;
+  let recentFeedRows = null, recentFeedAsOf = 0, recentFeedHash = '';
+  let recentFeedPending = false, recentFeedNext = 0, recentFeedRestored = false;
+
+  function recentFileDescriptor(index, now) {
+    if (!index || index.schema !== 1 || typeof index.asOf !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(index.sha256 || '') ||
+        index.file !== 'recent-' + index.sha256.slice(0,12) + '.json' ||
+        !Number.isSafeInteger(index.size) || index.size <= 0 || index.size > 16 * 1024 * 1024 ||
+        !Number.isSafeInteger(index.count) || index.count < 1 || index.count > 40000) return false;
+    const when = Date.parse(index.asOf);
+    return Number.isFinite(when) && when <= now && now - when <= recentFeedMaxAge;
+  }
+  async function recentReadBuffer(bytes, index) {
+    if (!(bytes instanceof ArrayBuffer) || bytes.byteLength !== index.size) throw Error('dimensione storico intraday');
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+    const hash = [...digest].map(n=>n.toString(16).padStart(2,'0')).join('');
+    if(hash!==index.sha256) throw Error('impronta storico intraday');
+    const data = JSON.parse(new TextDecoder().decode(bytes));
+    if(data.schema!==1 || data.asOf!==index.asOf || !['completed_bar_close','per_row'].includes(data.basis) ||
+       !data.rows || Object.keys(data.rows).length!==index.count) throw Error('schema storico intraday');
+    return data.rows;
+  }
+  function recentAdopt(index, rows) {
+    const at = Date.parse(index.asOf);
+    if(at<recentFeedAsOf || index.sha256===recentFeedHash) return;
+    recentFeedRows=rows; recentFeedAsOf=at; recentFeedHash=index.sha256;
+    observedColumnsChanged();
+  }
+  async function recentReadVersion(base, now) {
+    const index=await algReadAsset(base+'index.json',null,null,16384);
+    if(!recentFileDescriptor(index,now)) throw Error('indice intraday scaduto o non valido');
+    if(Date.parse(index.asOf)<recentFeedAsOf || index.sha256===recentFeedHash) return;
+    const res=await fetch(base+index.file,{credentials:'omit',referrerPolicy:'no-referrer'});
+    if(!res.ok) throw Error('HTTP '+res.status);
+    const limit=Math.ceil(index.size*1.5)+512;
+    const wire=res.body?await algReadLimited(res.body,limit):await res.arrayBuffer();
+    if(wire.byteLength>limit)throw Error('dimensione intraday');
+    const canonical=await algCanonicalShard(wire,index.size);
+    const rows=await recentReadBuffer(canonical,index);
+    recentAdopt(index,rows);
+    if(recentFeedHash===index.sha256)await algStore('observed-market.latest',{index,bytes:canonical});
+  }
+  async function recentFeedRefresh() {
+    const now=Date.now();
+    if(document.hidden || !algBoardVisible() ||
+       recentFeedPending || now<recentFeedNext) return;
+    recentFeedPending=true;
+    recentFeedNext=now+5*60000;
+    try {
+      if(!recentFeedRestored) {
+        recentFeedRestored=true;
+        const saved=await algStore('observed-market.latest');
+        if(saved && recentFileDescriptor(saved.index,now)) {
+          try {recentAdopt(saved.index,await recentReadBuffer(saved.bytes,saved.index));}
+          catch { /* Re-fetch this snapshot if local cache verification fails. */ }
+        }
+        const releaseAt=Date.parse('2026-12-09T18:39:09.516Z');
+        if(now>=releaseAt && now-releaseAt<=recentFeedMaxAge && recentFeedAsOf<releaseAt) {
+          try { await recentReadVersion(recentFeedInitial,now); }
+          catch { /* The mutable channel may still be reachable. */ }
+        }
+      }
+      try { await recentReadVersion(recentFeedStable,now); }
+      catch { recentFeedNext=now+60000;if(!recentFeedRows) await recentReadVersion(recentFeedInitial,now); }
+    } catch {recentFeedNext=now+60000;} finally {recentFeedPending=false;}
+  }
+  function recentExchangeSample(row, minutes, now) {
+    if(!recentFeedRows || now<recentFeedAsOf || now-recentFeedAsOf>recentFeedMaxAge) return null;
+    const id=String(row && (row.isin || row.id) || ''), ref=recentFeedRows[id];
+    if(!ref || ref.currency!=='EUR' || !['stock','etf'].includes(ref.kind)) return null;
+    const pair=ref.observed?.[minutes];
+    if(!pair)return null;
+    const source=pair.source ?? ref.source, exchange=pair.exchange ?? ref.exchange;
+    const step=pair.resolutionMs ?? ref.resolutionMs, latest=pair.latestBarAt ?? ref.latestBarAt;
+    const basis=pair.basis ?? ref.basis ?? 'completed_bar_close';
+    const isBar=source==='Yahoo Finance' && (exchange==='XFRA'||exchange==='XETR') && basis==='completed_bar_close';
+    const isMid=source==='LS Exchange' && exchange==='LSX' && basis==='mid';
+    if(!(isBar||isMid) || (pair.currency??ref.currency)!=='EUR' || !(isMid ? step===60000 : [60000,300000].includes(step)) ||
+       !Number.isSafeInteger(pair.toAt) || !Number.isSafeInteger(pair.fromAt) || !Number.isSafeInteger(latest) ||
+       latest>recentFeedAsOf || pair.toAt>latest || latest-pair.toAt>30*60000 ||
+       now<pair.toAt || now-pair.toAt>recentFeedMaxAge || pair.toAt-pair.fromAt!==minutes*60000 ||
+       (isBar && (pair.fromAt%step || pair.toAt%step)) ||
+       !Number.isFinite(pair.fromPrice) || !(pair.fromPrice>0) ||
+       !Number.isFinite(pair.toPrice) || !(pair.toPrice>0) || !Number.isFinite(pair.changePct))return null;
+    const v=(pair.toPrice/pair.fromPrice-1)*100;
+    if(!Number.isFinite(v) || Math.abs(v-pair.changePct)>0.00001)return null;
+    return {v,pNow:pair.toPrice,pThen:pair.fromPrice,tNow:pair.toAt,tThen:pair.fromAt,ex:exchange,currency:ref.currency,
+      source:isBar ? source+' · chiusure barre '+step/60000+' min' : source+' · prezzo medio denaro/lettera',sourceStepMs:step,
+      status:'last_verified',expiresAt:pair.toAt+recentFeedMaxAge,maxAgeMs:recentFeedMaxAge};
+  }
+
   function pruneObserved(now) {
     if (now - observedPrunedAt < 300000) return;
     observedPrunedAt = now;
-    for (const cache of [observedDayHistory, observedHistory, observedTicks]) {
-      for (const [id, series] of cache) if (now - series.times[series.times.length - 1] > OBS_RETENTION) cache.delete(id);
+    for (const cache of [observedDayHistory, observedHistory, observedTicks, observedMidpoints]) {
+      const retention = cache === observedDayHistory || cache === observedHistory ? OBS_LAST_AGE + OBS_RETENTION : OBS_RETENTION;
+      for (const [id, series] of cache) if (now - series.times[series.times.length - 1] > retention) cache.delete(id);
     }
     for (const [id, at] of observedHistoryTried) if (now - at > 7200000) observedHistoryTried.delete(id);
     for (const [id, chart] of pendingDayCharts) if (now - chart.at > 300000) pendingDayCharts.delete(id);
+  }
+
+  function observedPayloadMatches(isin, exchange, payload) {
+    if (!payload || !cryptoResponseExchange(payload, exchange)) return false;
+    return [payload.isin, payload.instrumentId].every(value =>
+      value == null || value === isin || value === isin + '.' + exchange);
   }
 
   function observedHome(isin, exchange, now) {
@@ -3396,7 +3521,7 @@
   if (typeof window !== 'undefined' && typeof document !== 'undefined') startObservedStore();
 
   function recordObservedTick(isin, ticker, exchange, now) {
-    if (!ticker || !ticker.last || !cryptoResponseExchange(ticker, exchange) || !cryptoResponseExchange(ticker.last, exchange)) return;
+    if (!ticker?.last || !observedPayloadMatches(isin, exchange, ticker) || !observedPayloadMatches(isin, exchange, ticker.last)) return;
     const time = Number(ticker.last.time), price = Number(ticker.last.price);
     if (!Number.isFinite(price) || price <= 0 || !Number.isSafeInteger(time) ||
         time > now || now - time > OBS_WINDOW_AGE) return;
@@ -3424,13 +3549,36 @@
     observedColumnsChanged();
   }
 
-  function observedBarSeries(bars, step, retrievedAt, exchange, unit) {
-    if (!(step >= 1000 && step <= 900000) || !exchange || !unit || !unit.currency || unit.conflict) return null;
+  function recordObservedMid(isin, ticker, exchange, currency, bid, ask, bidAt, askAt, now) {
+    if (!currency || !(bid > 0 && ask >= bid) || !Number.isSafeInteger(bidAt) || !Number.isSafeInteger(askAt) ||
+        !observedPayloadMatches(isin, exchange, ticker) || !observedPayloadMatches(isin, exchange, ticker.bid) || !observedPayloadMatches(isin, exchange, ticker.ask) ||
+        Math.abs(bidAt - askAt) > 2000 || Math.max(bidAt, askAt) > now || now - Math.min(bidAt, askAt) > OBS_WINDOW_AGE) return;
+    const time = Math.max(bidAt, askAt), price = (bid + ask) / 2;
+    let series = observedMidpoints.get(isin);
+    if (series && time < series.times.at(-1)) return;
+    if (!series || series.ex !== exchange || series.currency !== currency) {
+      series = {times:[], prices:[], kind:'punto medio denaro/lettera TR', ex:exchange, currency};
+      observedMidpoints.set(isin, series);
+    }
+    const last = series.times.length - 1;
+    if (last >= 0 && observedBucket(time) === observedBucket(series.times[last])) {
+      if (time === series.times[last] && price === series.prices[last]) return;
+      series.times[last] = time; series.prices[last] = price;
+    } else {
+      series.times.push(time); series.prices.push(price);
+      const old = regCerca(series.times, time - OBS_RETENTION);
+      if (old >= 0) { series.times.splice(0, old + 1); series.prices.splice(0, old + 1); }
+    }
+    observedColumnsChanged();
+  }
+
+  function observedBarSeries(bars, step, retrievedAt, exchange, unit, maxStep = 900000) {
+    if (!(step >= 1000 && step <= maxStep) || !exchange || !unit || !unit.currency || unit.conflict) return null;
     const s = { times: [], prices: [], ex: exchange, currency: unit.currency, kind: 'chiusura barra TR', step };
     for (const bar of bars) {
       const t = bar.x + step;
-      if (!Number.isSafeInteger(t) || t > retrievedAt || retrievedAt - t > OBS_RETENTION ||
-          !Number.isFinite(bar.c) || !(bar.c > 0) || bar.empty || (exchange === 'TIB' && !regAperto(t - 1))) continue;
+      if (!Number.isSafeInteger(t) || t > retrievedAt || retrievedAt - t > OBS_LAST_AGE + OBS_RETENTION ||
+          !Number.isFinite(bar.c) || !(bar.c > 0) || bar.empty || bar.incomplete || (exchange === 'TIB' && !regAperto(t - 1))) continue;
       const last = s.times.length - 1;
       if (s.times[last] === t) s.prices[last] = bar.c;
       else { s.times.push(t); s.prices.push(bar.c); }
@@ -3438,9 +3586,9 @@
     return s.times.length ? s : null;
   }
 
-  function observedWindow(end, minutes, now, history = end, maxAge = OBS_WINDOW_AGE) {
+  function observedWindow(end, minutes, now, history = end, maxAge = OBS_WINDOW_AGE, index = -1) {
     if (!end || !end.times.length) return null;
-    const n = end.times.length - 1, tNow = end.times[n];
+    const n = index < 0 ? end.times.length - 1 : index, tNow = end.times[n];
     if (now < tNow || now - tNow > maxAge) return null;
     if (!history || history.kind !== end.kind || history.ex !== end.ex || history.currency !== end.currency) return null;
     const target = tNow - minutes * 60000, j = regCerca(history.times, target);
@@ -3453,7 +3601,35 @@
       source: end.kind, expiresAt: tNow + maxAge + 1 };
   }
 
+  const observedBarPairs = new WeakMap();
+  function lastVerifiedBar(series, minutes, now) {
+    // Completed chart arrays are immutable after ingestion. Repeated sorts use the same pair.
+    let pairs = observedBarPairs.get(series);
+    if (!pairs) { pairs = new Map(); observedBarPairs.set(series, pairs); }
+    if (!pairs.has(minutes)) {
+      let result = null;
+      if (Number.isFinite(series.step) && series.step <= minutes * 60000) {
+        for (let i = series.times.length - 1; i > 0; i--) {
+          const close = observedWindow(series, minutes, now, series, OBS_LAST_AGE, i);
+          if (close && close.tNow - close.tThen === minutes * 60000) { result = close; break; }
+        }
+      }
+      pairs.set(minutes, result);
+    }
+    const result = pairs.get(minutes);
+    return result && result.tNow <= now && now < result.expiresAt ? result : null;
+  }
+
   function observedIntraday(row, minutes, now = Date.now()) {
+    const native=observedIntradayNative(row,minutes,now);
+    if(Number.isFinite(native.v) || typeof recentExchangeSample !== 'function') return native;
+    const external=recentExchangeSample(row,minutes,now);
+    const local=native.delayed || native.lastVerified;
+    if(!external || (local && local.tNow>=external.tNow)) return native;
+    return {v:null,why:native.why,lastVerified:external};
+  }
+
+  function observedIntradayNative(row, minutes, now) {
     const isin = String(row && (row.isin || row.id) || '');
     const g = intraG.get(isin), bar = g && g.observed, tick = observedTicks.get(isin);
     const pending = pendingDayCharts.get(isin);
@@ -3462,15 +3638,15 @@
       pendingDayCharts.delete(isin);
       storeObservedHistory(isin, pending.exchange, pending.response, pending.at, observedDayHistory, now, true);
     }
-    const daily = observedDayHistory.get(isin), archived = observedHistory.get(isin);
-    if (!tick && !bar && !daily && !archived) return {v:null, why:'Ultimo prezzo con orario, valuta e sede verificabili assente o più vecchio di 2 minuti'};
+    const daily = observedDayHistory.get(isin), archived = observedHistory.get(isin), midpoint = observedMidpoints.get(isin);
+    if (!tick && !midpoint && !bar && !daily && !archived) return {v:null, why:'Ultimo prezzo con orario, valuta e sede verificabili assente o più vecchio di 2 minuti'};
     const last = s => s.times[s.times.length - 1];
     const charts = [bar, daily, archived].filter(Boolean).sort((a,b) => last(b) - last(a));
-    const recent = [tick, ...charts].filter(s => s && last(s) <= now && now - last(s) <= OBS_WINDOW_AGE).sort((a,b) => last(b) - last(a));
+    const recent = [tick, midpoint, ...charts].filter(s => s && last(s) <= now && now - last(s) <= OBS_WINDOW_AGE).sort((a,b) => last(b) - last(a));
     for (const series of recent) {
       const same = observedWindow(series, minutes, now);
       if (same) return same;
-      if (series === tick) continue;
+      if (series === tick || series === midpoint) continue;
       for (const history of charts) {
         if (history === series) continue;
         const bridged = observedWindow(series, minutes, now, history);
@@ -3479,7 +3655,7 @@
     }
     const why = !recent.length ? 'Ultimo prezzo con orario, valuta e sede verificabili assente o più vecchio di 2 minuti' :
       'Prezzo comparabile assente nei 2 minuti precedenti il riferimento di ' + minutes + ' minuti' + (minutes === 720 ? ' di calendario; una chiusura lontana non è un prezzo a 12 ore' : '');
-    if ([30,60,120,720].includes(minutes)) {
+    if ([15,20,30,60,90,120,720].includes(minutes)) {
       for (const end of charts) {
         const age = now - last(end);
         const limit = end.step + OBS_WINDOW_AGE;
@@ -3491,6 +3667,16 @@
         }
       }
     }
+    // Timestamped historical pairs also remain useful after the feed or venue closes.
+    // The rank for live observations only reads the top-level v.
+    let best = null;
+    for (const end of [tick, midpoint, ...charts].filter(Boolean)) {
+      if (now < last(end) || now - last(end) > OBS_LAST_AGE) continue;
+      const pair = end === tick || end === midpoint ? observedWindow(end, minutes, now, end, OBS_LAST_AGE) : lastVerifiedBar(end, minutes, now);
+      if (pair && pair.tNow - pair.tThen === minutes * 60000 && (!best || pair.tNow > best.tNow))
+        best = {...pair, status:'last_verified', sourceStepMs:end.step || null, maxAgeMs:OBS_LAST_AGE};
+    }
+    if (best) return {v:null, why, lastVerified:best};
     return {v: null, why};
   }
 
@@ -3560,12 +3746,21 @@
   }
   const intraVal = (r, min) => { const z = intraDati(r, min); return z === undefined ? undefined : z.v; };
   function observedNativeBars(data) {
-    // Some venues publish carry-forward bars with an explicit zero volume or trade count.
-    return (Array.isArray(data.aggregates) ? data.aggregates : []).filter(Boolean).map(bar => ({
-      x: Number(bar.time), c: Number(bar.close), o: Number(bar.open),
-      empty: [bar.volume, bar.tradeCount, bar.numberOfTrades].some(v => (typeof v === 'number' || typeof v === 'string' && v.trim()) && Number(v) === 0)
-        || bar.isSynthetic === true || bar.isCarryForward === true
-    })).filter(bar => Number.isSafeInteger(bar.x) && bar.x > 0 && Number.isFinite(bar.c) && bar.c > 0).sort((a,b) => a.x - b.x);
+    const numeric = v => typeof v === 'number' || typeof v === 'string' && v.trim() ? Number(v) : NaN;
+    return (Array.isArray(data.aggregates) ? data.aggregates : []).filter(Boolean).map(bar => {
+      const x = numeric(bar.time), c = numeric(bar.close), o = numeric(bar.open);
+      const hi = numeric(bar.high), lo = numeric(bar.low);
+      const hasRange = hi > lo && lo > 0 && c >= lo && c <= hi && (!Number.isFinite(o) || o >= lo && o <= hi);
+      const hasMove = o > 0 && o !== c && !Number.isFinite(hi) && !Number.isFinite(lo);
+      const counts = [bar.tradeCount, bar.numberOfTrades].map(numeric);
+      // A native quote bar can move even on feeds where the volume field is always zero.
+      // An unchanged zero-volume bar has no independent evidence of an observation.
+      const step = numeric(data.resolution), watermark = numeric(data.lastAggregateEndTime);
+      const incomplete = step > 0 && watermark > 0 && x + step > watermark;
+      const empty = bar.isSynthetic === true || bar.isCarryForward === true || counts.some(n => n === 0) ||
+        (numeric(bar.volume) === 0 && !counts.some(n => n > 0) && !hasRange && !hasMove);
+      return {x, c, o, empty, incomplete};
+    }).filter(bar => Number.isSafeInteger(bar.x) && bar.x > 0 && Number.isFinite(bar.c) && bar.c > 0).sort((a,b) => a.x - b.x);
   }
   // Un campione recente per classe, solo campi pubblici dei prezzi ricevuti.
   const observedMarketSamples = new Map();
@@ -3593,7 +3788,7 @@
         isSynthetic:bar.isSynthetic === true,isCarryForward:bar.isCarryForward === true}))});
   }
   function storeObservedHistory(isin, exchange, response, at, store = observedHistory, metadataTime = at, retry = false) {
-    if (!response || !cryptoResponseExchange(response, exchange)) return;
+    if (!observedPayloadMatches(isin, exchange, response)) return;
     const unit = cryptoCurrencyEvidence([['grafico', response], ['home', observedHome(isin, exchange, metadataTime)]]);
     if (store === observedDayHistory && !retry) observeChartSample(isin, exchange, response, at, unit);
     if (!unit.currency || unit.conflict) {
@@ -3609,7 +3804,7 @@
     // Prefer documented resolution. In its absence a repeated native cadence is also observable.
     const gaps = bars.slice(1).map((b,i) => b.x - bars[i].x).filter(n => n > 0 && n <= 900000).sort((a,b) => a - b);
     const cadence = gaps.length >= 2 ? gaps[gaps.length >> 1] : 0;
-    const series = observedBarSeries(bars, step >= 1000 && step <= 900000 ? step : cadence, at, exchange, unit);
+    const series = observedBarSeries(bars, response.resolution == null ? cadence : step, at, exchange, unit, store === observedHistory ? 3600000 : 900000);
     if (!series) return;
     const previous = store.get(isin);
     if (!previous || series.times.at(-1) >= previous.times.at(-1)) store.set(isin, series);
@@ -3617,36 +3812,37 @@
   // grafico 1 giorno; la borsa usata si ricorda (prima: 3 richieste a ogni giro per chi non ha il grafico su TIB)
   async function intraAggr(isin) {
     const one = (e) => q({ type: 'aggregateHistoryLight', range: '1d', id: isin + '.' + e }, 10000);
-    const pieno = (x) => !!x && Array.isArray(x.aggregates) && x.aggregates.length >= 8;
-    let ex = intraEx.get(isin) || 'TIB', a = await one(ex);
-    if (!pieno(a) && !intraEx.has(isin)) {
-      const he = await q({ type: 'homeInstrumentExchange', id: isin }, 5000), h = he && he.exchangeId;
-      if (he && (!h || h === 'TIB') && a) intraEx.set(isin, 'TIB');
-      if (h && h !== 'TIB') {
-        const b = await one(h);
-        if (b && Array.isArray(b.aggregates)) {
-          if (!a || !Array.isArray(a.aggregates) || b.aggregates.length > a.aggregates.length) { a = b; ex = h; intraEx.set(isin, h); }
-          else intraEx.set(isin, 'TIB');
-        }
+    const now = Date.now(), cached = pgQuoteMetadata.get(isin);
+    let home = cached && cached.payload && observedHome(isin, cached.payload.exchangeId, now);
+    let ex = home?.exchangeId || intraEx.get(isin) || 'TIB';
+    let a = await one(ex), fetched = Date.now();
+    const evidence = (chart, venue) => observedPayloadMatches(isin, venue, chart) &&
+      cryptoCurrencyEvidence([['grafico', chart], ['home', home && home.exchangeId === venue ? home : null]]);
+    let unit = evidence(a, ex);
+    if ((!unit?.currency || !a?.aggregates?.length) && !home) {
+      const response = await q({type:'homeInstrumentExchange', id:isin}, 4000);
+      if (response && typeof response.exchangeId === 'string' && response.exchangeId) {
+        home = {exchangeId:response.exchangeId, currencyId:response.currencyId, currency:response.currency};
+        pgQuoteMetadata.set(isin, {t:Date.now(), payload:home});
+        unit = evidence(a, ex);
+      }
+    }
+    const alternative = home && home.exchangeId !== ex ? home.exchangeId : ex !== 'TIB' ? 'TIB' : null;
+    if ((!unit?.currency || !a?.aggregates?.length) && alternative) {
+      const candidate = await one(alternative), candidateUnit = evidence(candidate, alternative);
+      if (candidate?.aggregates?.length && (candidateUnit?.currency || !a?.aggregates?.length)) {
+        a = candidate; ex = alternative; unit = candidateUnit; fetched = Date.now();
       }
     }
     if (!a) return null;
+    if (unit?.currency && a.aggregates?.length) intraEx.set(isin, ex);
     const out = observedNativeBars(a);
     out.ex = ex;
-    const fetched = Date.now();
-    const venue = cryptoResponseExchange(a, ex);
-    let unit = venue && cryptoCurrencyEvidence([['grafico', a], ['home', observedHome(isin, ex, fetched)]]);
-    if (unit && !unit.currency && !unit.conflict && !observedHome(isin, ex, fetched)) {
-      const home = await q({type: 'homeInstrumentExchange', id: isin}, 4000);
-      if (home && home.exchangeId === ex) {
-        pgQuoteMetadata.set(isin, {t: Date.now(), payload: {exchangeId: ex, currencyId: home.currencyId, currency: home.currency}});
-        unit = cryptoCurrencyEvidence([['grafico', a], ['home', home]]);
-      }
-    }
     out.observedUnit = unit;
     storeObservedHistory(isin, ex, a, fetched, observedDayHistory, Date.now());
-    const target = fetched - 720 * 60000, past = observedHistory.get(isin);
-    if (unit && unit.currency && out.length && out[0].x > target && regAperto(target) &&
+    const day = observedDayHistory.get(isin);
+    const target = (day?.times.at(-1) || fetched) - 720 * 60000, past = observedHistory.get(isin);
+    if (unit && unit.currency && out.length && (!day || day.times[0] > target) &&
         (!past || past.ex !== ex || past.currency !== unit.currency || past.times[0] > target) &&
         fetched - (observedHistoryTried.get(isin) || 0) > 7200000) {
       observedHistoryTried.set(isin, fetched);
@@ -3654,7 +3850,7 @@
       storeObservedHistory(isin, ex, chart, Date.now());
     }
     const resolution = Number(a.resolution);
-    out.observedStep = Number.isSafeInteger(resolution) && resolution >= 1000 && resolution <= 900000 ? resolution : null;
+    out.observedStep = a.resolution == null ? null : resolution;
     return out;
   }
   const usaIntra = (st) => !!st && (/^dIn/.test(st.key || '') || activeFilters(st).some(([id]) => /^dIn/.test(id)));
@@ -3714,6 +3910,8 @@
       const r = c.closest('[data-row-id]'), i = r && r.getAttribute('data-row-id');
       if (i && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) && serve(i, eta)) voglio.add(i);
     });
+    if (typeof algstoVisibleObservedIds === 'function')
+      for (const isin of algstoVisibleObservedIds()) if (serve(isin,eta)) voglio.add(isin);
     for (const i of regChart) if (!voglio.has(i) && serve(i, eta)) voglio.add(i); // primi dell'elenco «Rialzi recenti»
     // tabelle ordinate o filtrate per queste colonne: servono anche le righe fuori schermo (aggiornate ogni 15 minuti)
     for (const ast of astCache) if (usaIntra(state.get(ast))) for (const r of baseRows(ast)) {
@@ -3724,7 +3922,7 @@
     for (const [i, g] of intraG) if (now - g.t > 1800e3 && !visti.has(i)) intraG.delete(i);
     for (const [i, t] of intraKo) if (now - t > 900e3) intraKo.delete(i);
     // Reserve capacity for unranked RIA candidates, independently of visible rows.
-    const probes = aperto ? riaGraphDiscovery(i => serve(i, 900000)) : [];
+    const probes = riaGraphDiscovery(i => serve(i, aperto ? 900000 : 3600000));
     const lista = [...new Set([...probes, ...voglio, ...fuori])].slice(0, 40);
     if (!lista.length) return 0;
     intraBusy = true;
@@ -3739,7 +3937,7 @@
           // solo gli scambi della giornata dell'ultimo punto (il grafico 1 giorno puo iniziare dalla sera prima), ultime 2 ore
           const ultimo = new Date(A[A.length - 1].x).toDateString(), da = A[A.length - 1].x - 2 * 3600e3, D = A.filter((z) => new Date(z.x).toDateString() === ultimo);
           const fetched = Date.now();
-          const observedStep = A.observedStep || (d.length >= 2 ? step : null);
+          const observedStep = A.observedStep ?? (d.length >= 2 ? step : null);
           const observed = observedBarSeries(A, observedStep, fetched, A.ex, A.observedUnit);
           intraG.set(i, { observed, a: D.filter((z) => z.x >= da), sal: intraSalto(D), step: step > 0 && step <= 900e3 ? step : 60e3, t: Date.now(), ex: A.ex, ap: marketOpen(Date.now()), fin: !marketOpen(Date.now()) && !marketOpen(Date.now() - 600e3) });
           intraKo.delete(i); presi++;
@@ -4011,12 +4209,18 @@
     const uno = async () => {
       while (k < lista.length && ws && ws.readyState === 1) {
         const i = lista[k++];
-        let ex = tkEx.get(i) || 'TIB', tk = await q({ type: 'ticker', id: i + '.' + ex }, 4000);
+        let ex = pgStreamVenue(i, ora), tk = await q({ type: 'ticker', id: i + '.' + ex }, 4000);
         if (!tk && !tkEx.has(i)) {
           const he = await q({ type: 'homeInstrumentExchange', id: i }, 4000), e2 = he && he.exchangeId;
           if (e2) { tkEx.set(i, e2); if (e2 !== 'TIB') { ex = e2; tk = await q({ type: 'ticker', id: i + '.' + e2 }, 4000); } }
         }
         if (tk && tk.last) recordObservedTick(i, tk, ex, Date.now());
+        if (tk?.bid && tk.ask && cryptoResponseExchange(tk, ex)) {
+          const receivedAt = Date.now(), home = observedHome(i, ex, receivedAt);
+          const unit = cryptoCurrencyEvidence([['bid',tk.bid], ['ask',tk.ask], ['ticker',tk], ['home',home]]);
+          if (unit.currency) recordObservedMid(i, tk, ex, unit.currency, Number(tk.bid.price), Number(tk.ask.price),
+            Number(tk.bid.time), Number(tk.ask.time), receivedAt);
+        }
         const px = tk && tk.last ? parseFloat(tk.last.price) : NaN, pre = tk && tk.pre ? parseFloat(tk.pre.price) : NaN;
         if (px > 0) { regPrezzo(i, px, ex, pre > 0 && preVale ? pre : null); presi++; regKo.delete(i); }
         else { regKo.set(i, Date.now()); if (!aperto) regKoC.set(i, (regKoC.get(i) || 0) + 1); }
@@ -4071,7 +4275,9 @@
     };
     const uno = async () => {
       while (k < lista.length && ws && ws.readyState === 1) {
-        const [i, b] = lista[k++], ex = tkEx.get(i) || 'TIB';
+        const [i, b] = lista[k++], metadata = pgQuoteMetadata.get(i);
+        const home = metadata?.payload && observedHome(i, metadata.payload.exchangeId, ora);
+        const ex = home?.exchangeId || intraEx.get(i) || tkEx.get(i) || 'TIB';
         let risposta = false, preso = false;
         if ((b & 2) && (regNo5d < 8 || regSi5d > 0)) {
           const a = await q({ type: 'aggregateHistoryLight', range: '5d', id: i + '.' + ex }, 10000);
@@ -4238,13 +4444,22 @@
     if (z && z.expiresAt) trackObservedExpiry(z.expiresAt);
     return z ? (z.v === undefined ? null : z.v) : undefined;
   };
+  const riaRankVal = (r, min, mode = riaObservationMode) => {
+    if (!RIA_OBSERVED.has(min) || mode === 'live') return riaVal(r, min);
+    const result = riaZ(r, min);
+    const sample = Number.isFinite(result?.v) ? result : result?.delayed || result?.lastVerified;
+    if (sample?.expiresAt) trackObservedExpiry(sample.expiresAt);
+    return Number.isFinite(sample?.v) ? sample.v : null;
+  };
   const observedPriceFormat = new Intl.NumberFormat('it-IT', { maximumSignificantDigits: 9 });
   const observedTimeFormat = new Intl.DateTimeFormat('it-IT', { timeZone: 'Europe/Rome', hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const observedDateTimeFormat = new Intl.DateTimeFormat('it-IT', {timeZone:'Europe/Rome', day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit', second:'2-digit'});
-  function paintObservedReturn(cell, row, minutes) {
+  function paintObservedReturn(cell, row, minutes, rankMode) {
     const liveReturn = observedIntraday(row, minutes);
-    const delayed = !Number.isFinite(liveReturn.v) && liveReturn.delayed;
-    const observation = delayed || liveReturn;
+    const live = Number.isFinite(liveReturn.v);
+    const delayed = !live && rankMode !== 'live' && liveReturn.delayed;
+    const verified = !live && rankMode !== 'live' && !delayed && liveReturn.lastVerified;
+    const observation = delayed || verified || liveReturn;
     let span = cell.querySelector('.trsort-pv');
     if (!span) {
       span = document.createElement('span');
@@ -4253,20 +4468,23 @@
     }
     const available = Number.isFinite(observation.v);
     const pct = available ? fmtN(observation.v) + '%' : 'n.d.';
-    const text = delayed ? pct + ' · rit. ' + observedTimeFormat.format(observation.tNow).slice(0,5) : pct;
+    const text = verified ? pct + ' · ult. ' + observedDateTimeFormat.format(observation.tNow).replace(/\/\d{4}/, '').slice(0,-3) :
+      delayed ? pct + ' · rit. ' + observedTimeFormat.format(observation.tNow).slice(0,5) :
+      live && rankMode === 'verified' ? pct + ' · ' + observedTimeFormat.format(observation.tNow).slice(0,5) : pct;
     const color = !available || observation.v === 0 ? '' : observation.v > 0 ? '#138a43' : '#d32f2f';
     let title = observation.why || 'Prezzi insufficienti per questo intervallo.';
     if (available) {
       trackObservedExpiry(observation.expiresAt);
       const price = (p) => observedPriceFormat.format(p) + (observation.currency ? ' ' + observation.currency : '');
-      const clock = minutes === 720 ? observedDateTimeFormat : observedTimeFormat;
+      const clock = minutes === 720 || verified ? observedDateTimeFormat : observedTimeFormat;
       const timed = (t, p) => clock.format(t) + ' · ' + price(p);
       title = 'Variazione di prezzo osservata ' + (minutes === 720 ? 'nelle ultime 12 ore di calendario' : 'negli ultimi ' + minutes + ' minuti') +
         '\nDal prezzo delle ' + timed(observation.tThen, observation.pThen) +
         '\nal prezzo delle ' + timed(observation.tNow, observation.pNow) +
         '\nIntervallo effettivo ' + ((observation.tNow - observation.tThen) / 60000).toFixed(2).replace('.', ',') + ' min su ' + minutes + ' richiesti.' +
         '\n(prezzo finale / prezzo iniziale − 1) × 100 = ' + pct +
-        (delayed ? '\nUltima barra chiusa in ritardo. Esclusa da classifica e filtri live.' : '') +
+        (delayed ? '\nUltima barra chiusa in ritardo. Esclusa da classifica e filtri live.' :
+         verified ? '\nUltima osservazione verificata. Esclusa dalla classifica live.' : '') +
         '\n' + observation.source + ' · ' + observation.ex + ' · ora italiana';
     }
     if (span.textContent !== text) span.textContent = text;
@@ -5482,8 +5700,8 @@
     // solo nelle schede «rialzi recenti» (sel 3): un rialzo per orizzonte dal registro prezzi TR
     ...[15, 30, 60, 120, 720].map(min => ({ id: 'pgObsRet' + min, min, fmt: 'ria', sel: 2, unit: 'percent_price_return',
       lab: min === 720 ? '12 h' : min + ' min', size: 130, label: 'Rialzo ' + (min === 720 ? '12 h' : min + ' min') + ' (%)',
-      calc: r => riaVal(r, min) })),
-    ...RIA_H.map(([n, l]) => ({ id: 'rz' + n, calc: (r) => riaVal(r, n), min: n, lab: l, fmt: 'ria', sel: 3,
+      calc: r => riaRankVal(r, min, 'verified') })),
+    ...RIA_H.map(([n, l]) => ({ id: 'rz' + n, calc: (r) => riaRankVal(r, n), min: n, lab: l, fmt: 'ria', sel: 3,
       unit: RIA_OBSERVED.has(n) ? 'percent_price_return' : undefined,
       size: 145, label: 'Rialzo ultimi ' + l + (RIA_OBSERVED.has(n) ? ' (%)' : '') })),
     ...RIA_EXPECTED_H.map(period => ({ ...period, fmt: 'riaExpected', sel: 3, size: 165,
@@ -5764,6 +5982,11 @@
     }
     return true;
   }
+  function pgStreamVenue(isin, now) {
+    const meta = pgQuoteMetadata.get(isin);
+    return meta?.payload?.exchangeId && meta.t <= now && now - meta.t <= 6 * 3600000
+      ? meta.payload.exchangeId : tkEx.get(isin) || 'TIB';
+  }
   function pgSyncStreams(now = Date.now()) {
     if (now-pgStreamChecked < 700) return;
     pgStreamChecked = now;
@@ -5819,13 +6042,13 @@
       pgRotatedAt=now;
     }
     for (const id of pgRotation) wanted.add(id);
-    for (const sub of pgStreams.values()) if (!wanted.has(sub.isin) || sub.socket!==ws || sub.exchange !== (tkEx.get(sub.isin)||'TIB')) pgStopStream(sub);
+    for (const sub of pgStreams.values()) if (!wanted.has(sub.isin) || sub.socket!==ws || sub.exchange !== pgStreamVenue(sub.isin,now)) pgStopStream(sub);
     let remaining=4;
     for (const isin of wanted) {
       if (pgStreamIds.has(isin) || (pgStreamBackoff.get(isin)||0)>now) continue;
       pgStreamBackoff.delete(isin);
       if (!remaining--) break;
-      const exchange=tkEx.get(isin)||'TIB', id=nid++, sub={id,isin,exchange,socket:ws,previous:null};
+      const exchange=pgStreamVenue(isin,now), id=nid++, sub={id,isin,exchange,socket:ws,previous:null};
       pgStreams.set(id,sub);pgStreamIds.set(isin,id);
       try { ws.send('sub '+id+' '+JSON.stringify({type:'ticker',id:isin+'.'+exchange})); }
       catch(e) { pgStopStream(sub);pgStreamBackoff.set(isin,now+30000); }
@@ -7132,7 +7355,7 @@
     });
   }
   function paintCell(c, pc, rid, row) {
-    if (pc.fmt === 'ria' && RIA_OBSERVED.has(pc.min)) { paintObservedReturn(c, row, pc.min); return; }
+    if (pc.fmt === 'ria' && RIA_OBSERVED.has(pc.min)) { paintObservedReturn(c, row, pc.min, pc.id.startsWith('rz') ? riaObservationMode : undefined); return; }
     const e = perf[rid];
     const rejectedHistory = !pc.calc && historyQuarantine(row, pc.key, e, trC[dataQualityId(row)]);
     if (rejectedHistory) {
@@ -8453,12 +8676,12 @@
           const st9 = state.get(a9), v9 = (st9 && st9.view) || [], nome9 = isRiaStock(a9) ? 'Azioni rialzi recenti' : 'ETF rialzi recenti', guaste9 = [];
           let con9 = 0;
           const mk9 = /^rz(\d+)$/.exec(String((st9 && st9.key) || '')), min9 = mk9 ? +mk9[1] : riaH;
-          for (const r of v9) { const x = riaVal(r, min9); if (x !== null && x !== undefined) con9++; }
+          for (const r of v9) { const x = riaRankVal(r, min9); if (x !== null && x !== undefined) con9++; }
           for (const r of v9.slice(0, 200)) for (const pc of PERF_COLS) {
             if ((pc.fmt !== 'ria' && pc.fmt !== 'vol') || guaste9.length > 5) continue;
             try { const c = document.createElement('div'); paintCell(c, pc, String(r.isin || r.id), r); const s = c.querySelector('.trsort-pv'), t = (s && s.textContent) || ''; if (!t || SPORCO.test(t) || SPORCO.test(c.title || '')) guaste9.push(pc.id + ' ' + String(r.isin || r.id)); } catch (e) { guaste9.push(pc.id + ': ' + String((e && e.message) || e).slice(0, 50)); }
           }
-          add('Scheda ' + nome9, guaste9.length ? 'err' : !v9.length || (regAperto(Date.now()) && con9 < v9.length * 0.3) ? 'warn' : 'ok', v9.length + ' righe, ' + con9 + ' con il rialzo degli ultimi ' + (RIA_H.find((h) => h[0] === min9) || [0, min9 + ' min'])[1] + (guaste9.length ? '; celle guaste: ' + guaste9.join(', ') : '') + (v9[0] ? '; prima: ' + String(v9[0].name || v9[0].isin || '').slice(0, 30) + ' ' + fmtN(riaVal(v9[0], min9)) : ''));
+          add('Scheda ' + nome9, guaste9.length ? 'err' : !v9.length || (regAperto(Date.now()) && con9 < v9.length * 0.3) ? 'warn' : 'ok', v9.length + ' righe, ' + con9 + ' con il rialzo degli ultimi ' + (RIA_H.find((h) => h[0] === min9) || [0, min9 + ' min'])[1] + (guaste9.length ? '; celle guaste: ' + guaste9.join(', ') : '') + (v9[0] ? '; prima: ' + String(v9[0].name || v9[0].isin || '').slice(0, 30) + ' ' + fmtN(riaRankVal(v9[0], min9)) : ''));
         }
         add('Indicatori validati con fonti esterne', Object.keys(cnt).length ? 'ok' : 'warn', Object.keys(cnt).length ? Object.entries(cnt).sort().map(([a, b]) => a + ' ' + b).join(', ') : 'nessun dato esterno ancora letto'); }
       add('Convenienza prezzo', regole.convenienza ? 'err' : nConv ? 'ok' : 'warn', nConv + ' strumenti calcolati su ' + n + (regole.convenienza ? '; fuori regola: ' + es(regole.convenienza) : ''));
@@ -8668,8 +8891,9 @@
     if (c.fmt === 'ria' && RIA_OBSERVED.has(c.min)) {
       const o = observedIntraday(r, c.min, evaluatedAt);
       const available = Number.isFinite(o.v);
-      const sample = available ? o : o.delayed;
-      return { value: available ? o.v : null, status: available ? 'available' : sample ? 'delayed_excluded_from_live' : 'missing', sortKey: null,
+      const sample = available ? o : o.delayed || o.lastVerified;
+      const rankingUsesSample = c.id?.startsWith('pgObsRet') || c.id?.startsWith('rz') && riaObservationMode === 'verified';
+      return { value: available ? o.v : rankingUsesSample && sample ? sample.v : null, status: available ? 'available' : o.delayed ? 'delayed_excluded_from_live' : sample ? 'last_verified_excluded_from_live' : 'missing', sortKey: null,
         details: sample ? { minutes: c.min, priceNow: sample.pNow, priceThen: sample.pThen, timeNow: sample.tNow, timeThen: sample.tThen,
           currency: sample.currency, exchange: sample.ex, source: sample.source, expiresAt: sample.expiresAt,
           ...(!available ? {delayedValuePct: sample.v, excludedFromLiveRanking: true, sourceStepMs:sample.sourceStepMs, maxAgeMs:sample.maxAgeMs, reason: o.why} : {}) } : { minutes: c.min, reason: o.why } };
@@ -10356,9 +10580,16 @@ const ALGSTO_ENGINE = (() => {
     if(marketOpen(now)) for(const [id,q] of pgExecutableQuotes) if(a.byId.has(id)&&!algExcluded(a.byId.get(id))&&now-Math.min(q.askAt,q.bidAt)<=PG_EXECUTABLE_MAX_AGE) out.set(id,q);
     return out;
   }
+  function algstoVisibleObservedIds() {
+    if(!algActive || document.hidden)return [];
+    return (algActive.pageRows || []).filter(r=>!algExcluded(r)).map(r=>r.isin);
+  }
   function algstoQuoteIdsForStreams(now) {
-    const a=algActive; if(!a || a.mode!=='live' || document.hidden) return [];
-    const page=(a.pageRows||[]).filter(r=>!algExcluded(r)).slice(0,8).map(r=>r.isin), pool=a.fitted||[];
+    const a=algActive; if(!a || document.hidden) return [];
+    const visible=algstoVisibleObservedIds(), offset=visible.length ? Math.floor(now/15000)*8%visible.length : 0;
+    const page=Array.from({length:Math.min(8,visible.length)},(_,i)=>visible[(offset+i)%visible.length]);
+    if(a.mode!=='live')return page;
+    const pool=a.fitted || [];
     const start=pool.length ? Math.floor(now/15000)*4%pool.length : 0;
     for(let i=0;i<Math.min(4,pool.length);i++) {const row=pool[(start+i)%pool.length];if(!algExcluded(row))page.push(row.isin);}
     return [...new Set(page)];
@@ -10424,6 +10655,28 @@ const ALGSTO_ENGINE = (() => {
         5:'Prezzo medio stimato per il periodo selezionato. Origine: '+origin,11:origin+(record?.exchange?' · '+record.exchange:'')+' · '+(fit?.priceBasis||record?.priceBasis||'Base storica non disponibile')+' · '+quality,
         12:status+' · '+(z?.incomeBasis==='price_plus_cash_dividends'?'Distribuzioni documentate':'Dividendi ignoti o esclusi')+(a.mode==='close'?' · Spread di scenario ipotizzato 0,20%.':''),13:reference.note,14:reference.note,15:reference.note,16:reference.note}};
   }
+  const ALG_OBS_START=11;
+  const ALG_OBS_WINDOWS=[[15,'15 min'],[30,'30 min'],[60,'60 min'],[120,'120 min'],[720,'12 h']];
+  const algObservedKeys=new WeakMap();
+  function algPaintObserved(tr,row,now) {
+    for(let i=0;i<ALG_OBS_WINDOWS.length;i++){
+      const minutes=ALG_OBS_WINDOWS[i][0], cell=tr.children[ALG_OBS_START+i];
+      if(!cell)continue;
+      const o=typeof observedIntraday==='function' && !algExcluded(row) ? observedIntraday(row.native||{isin:row.isin},minutes,now) : null;
+      const live=Number.isFinite(o?.v), sample=live ? o : o?.delayed || o?.lastVerified;
+      const valid=Number.isFinite(sample?.v) && Number.isFinite(sample?.tNow) && Number.isFinite(sample?.tThen) && sample.tNow<=now && sample.tThen<sample.tNow && sample.pNow>0 && sample.pThen>0 && sample.ex && sample.currency;
+      const key=valid ? [row.isin,live,sample.v,sample.pNow,sample.pThen,sample.tNow,sample.tThen,sample.ex,sample.currency,sample.source,sample.status].join('|') : [row.isin,o?.why || ''].join('|');
+      if(algObservedKeys.get(cell)===key)continue;
+      algObservedKeys.set(cell,key);
+      if(!valid){cell.textContent='n.d.';cell.title=o?.why || 'Coppia di prezzi con orario, sede e valuta verificati non disponibile';continue;}
+      const status=live ? 'Live' : o?.delayed ? 'Ultima barra' : 'Ultimo dato';
+      const source=sample.source||'';
+      const value=(sample.v>0?'+':'')+algPct(sample.v);
+      cell.style.whiteSpace='pre-line';
+      cell.textContent=value+'\n'+status+' · '+algWhen(sample.tNow,true)+' · '+sample.ex+(source && source!==sample.ex ? '\n'+source : '');
+      cell.title=source+' · '+sample.ex+' · '+sample.currency+' · '+algWhen(sample.tThen,true)+' '+algPrice.format(sample.pThen)+' → '+algWhen(sample.tNow,true)+' '+algPrice.format(sample.pNow);
+    }
+  }
   function algRender(a) {
     if(algActive!==a || !algControls) return;
     const c=algControls, query=a.search.trim().toLocaleLowerCase('it');
@@ -10445,7 +10698,9 @@ const ALGSTO_ENGINE = (() => {
       let tr=c.body.children[i]; if(!tr) {tr=el('tr');c.body.appendChild(tr);}
       if(tr.dataset.algIsin!==row.isin) tr.dataset.algIsin=row.isin;
       const {values,tips}=algCells(a,row);
-      values.forEach((value,k)=>{let td=tr.children[k]; if(!td) {td=el('td');tr.appendChild(td);} const label=String(value),title=tips[k]||''; if(td.textContent!==label)td.textContent=label; if(td.title!==title)td.title=title;});
+      while(tr.children.length<values.length+ALG_OBS_WINDOWS.length)tr.appendChild(el('td'));
+      values.forEach((value,k)=>{const td=tr.children[k<ALG_OBS_START?k:k+ALG_OBS_WINDOWS.length],label=String(value),title=tips[k]||''; if(td.textContent!==label)td.textContent=label; if(td.title!==title)td.title=title;});
+      algPaintObserved(tr,row,Date.now());
     });
     c.empty.hidden=!!a.pageRows.length; c.empty.textContent=query?'Nessun risultato per questa ricerca.':a.onlyRanked?'Nessuna stima disponibile con questi criteri.':'Catalogo non ancora disponibile.';
   }
@@ -10502,12 +10757,19 @@ const ALGSTO_ENGINE = (() => {
       if(Object.keys(fits).length) {const item={kind:row.kind,fits,historySource:'Trade Republic aggregateHistoryLight',exchange};algFits.set(row.isin,item);algFeed.revision++;await algStore('native:'+ALGSTO_ENGINE.modelId+':'+row.isin,item);}
     } catch { /* keep the last verified fit */ } finally { algNativeBusy=false; }
   }
-  const ALG_BOARD_PATH='/boards/cdbb92c0-93ba-41cc-bb23-518c7a279cab';
+  const ALG_BOARD_PATHS=new Set(['/boards/cdbb92c0-93ba-41cc-bb23-518c7a279cab','/boards/5d7ffb97-f5c7-410c-a4f3-849f5b789040']);
+  const ALG_HASH = {'#azioni-algsto':'stock','#etfalgsto':'etf'};
+  const algBoardPath = () => location.pathname.replace(/\/$/,'');
+  const algBoardVisible = () => ALG_BOARD_PATHS.has(algBoardPath());
+  let algLastBoardPath;
+  let algSeenHash = null, algFallback = null;
   function algLayout() {
     const a=algActive; if(!a||!algPanel)return;
-    if(!a.widget.isConnected || location.pathname.replace(/\/$/,'')!==ALG_BOARD_PATH) {algClose(false);return;}
+    if(!a.widget.isConnected || !a.group.isConnected || !algBoardVisible()) {algClose(false);return;}
     const widget=a.widget.getBoundingClientRect(), group=a.group.getBoundingClientRect();
-    const top=Math.max(0,group.bottom+3), left=Math.max(0,widget.left), right=Math.min(innerWidth,widget.right), bottom=Math.min(innerHeight,widget.bottom);
+    const sourceTabs=a.widget===algFallback ? null : a.widget.querySelector('[role=radiogroup],[role=tablist]:not(.trsortAlgstoTabs)');
+    const tabsBottom=sourceTabs?.getBoundingClientRect().bottom || 0;
+    const top=Math.max(0,group.bottom+3,tabsBottom+3), left=Math.max(0,widget.left), right=Math.min(innerWidth,widget.right), bottom=a.widget===algFallback ? innerHeight : Math.min(innerHeight,widget.bottom);
     const key=[top,left,right,bottom].join('|');if(a.layoutKey===key)return;a.layoutKey=key;
     Object.assign(algPanel.style,{top:top+'px',left:left+'px',width:Math.max(0,right-left)+'px',height:Math.max(0,bottom-top)+'px'});
   }
@@ -10516,11 +10778,17 @@ const ALGSTO_ENGINE = (() => {
     if(!algActive.busy&&algActive.mode==='close'&&algActive.rankKey)algRecent.set(algActive.kind,algActive);
     algActive.seq++;algActive.widget.classList.remove('trsortAlgstoOpen');
     for(const b of algActive.group.querySelectorAll('[data-algsto-kind]')) b.setAttribute('aria-selected','false');
-    if(forget) algRemember('open.'+ALG_BOARD_PATH,'');
+    if(forget){
+      algRemember('open.'+algBoardPath(),'');
+      if(ALG_HASH[location.hash]){
+        history.replaceState(history.state,'',location.pathname+location.search);
+        algSeenHash=location.hash;
+      }
+    }
     algActive=null; if(algPanel) algPanel.hidden=true;
   }
   function algOpen(widget,group,kind,index,remember=true) {
-    if(!ALG_TABS[kind] || (algActive?.widget===widget && algActive.kind===kind))return;
+    if(!ALG_TABS[kind] || (algActive?.widget===widget && algActive.group===group && algActive.kind===kind))return;
     algClose(false);if(typeof cryptoClose==='function')cryptoClose();algPreparePanel();
     const h=algRead('h.'+kind,'1y'), basis=algRead('basis.'+kind,'price'), mode=algRead('mode.'+kind,'close');
     const a=algActive={widget,group,kind,h:ALG_PERIODS.some(item=>item[0]===h)?h:'1y',basis:basis==='income'?'income':'price',mode:mode==='live'?'live':'close',onlyRanked:false,
@@ -10529,7 +10797,13 @@ const ALGSTO_ENGINE = (() => {
     if(previous && a.mode==='close' && previous.rankKey===[algFeed.revision,a.h,a.mode,a.basis,PG_CAP,algWhen(Date.now())].join('|')) {
       for(const field of ['ordered','rows','ranks','results','byId','cache','fitted','catalogRevision','displayRevision','rankKey','fresh'])a[field]=previous[field];
     }
-    if(remember) algRemember('open.'+ALG_BOARD_PATH,JSON.stringify({kind,index}));
+    if(remember){
+      algRemember('open.'+algBoardPath(),JSON.stringify({kind,index}));
+      if(ALG_HASH[location.hash] && ALG_HASH[location.hash]!==kind){
+        const hash=Object.keys(ALG_HASH).find(value=>ALG_HASH[value]===kind);
+        history.replaceState(history.state,'',location.pathname+location.search+hash);algSeenHash=hash;
+      }
+    }
     widget.classList.add('trsortAlgstoOpen'); algPanel.hidden=false;
     for(const b of group.querySelectorAll('[data-algsto-kind]')) b.setAttribute('aria-selected',String(b.dataset.algstoKind===kind));
     const c=algControls; c.heading.textContent=ALG_TABS[kind]; c.h.value=a.h;c.mode.value=a.mode;c.basis.value=a.basis;c.cap.value=String(PG_CAP);c.search.value='';c.only.checked=false;
@@ -10569,7 +10843,7 @@ const ALGSTO_ENGINE = (() => {
     panel.appendChild(el('div',{className:'alg-pages'},[prev,page,next]));
     const table=el('table'), head=el('thead'), hr=el('tr');let priceHeading,timeHeading;
     const sort=el('button',{type:'button',textContent:'Netto atteso € ↓'});sort.setAttribute('aria-label','Ordina per netto atteso in euro');sort.onclick=()=>{const a=algActive;if(a){a.order=a.order==='asc'?'desc':'asc';a.page=0;algRender(a);}};
-    ['#','Strumento','ISIN','Prezzo di riferimento','Data e ora prezzo','Prezzo stimato','Rialzo stimato','Netto atteso € ↓','Netto atteso %','Prob. utile netto','P10 netto','Storico verificato','Copertura del modello','Verifica passata','Netto previsto allora','Netto osservato','Scarto'].forEach((label,i)=>{const th=el('th',{textContent:label});th.setAttribute('scope','col');if(i===3)priceHeading=th;if(i===4)timeHeading=th;if(i===7){th.replaceChildren(sort);}hr.appendChild(th);});
+    ['#','Strumento','ISIN','Prezzo di riferimento','Data e ora prezzo','Prezzo stimato','Rialzo prezzo atteso','Netto atteso € ↓','Netto atteso %','Prob. utile netto','P10 netto',...ALG_OBS_WINDOWS.map(([,label])=>'Rialzo osservato '+label),'Storico verificato','Copertura del modello','Verifica passata','Netto previsto allora','Netto osservato','Scarto'].forEach((label,i)=>{const th=el('th',{textContent:label});th.setAttribute('scope','col');if(i===3)priceHeading=th;if(i===4)timeHeading=th;if(i===7){th.replaceChildren(sort);}hr.appendChild(th);});
     head.appendChild(hr);const body=el('tbody');table.appendChild(head);table.appendChild(body);panel.appendChild(el('div',{className:'alg-table'},[table]));
     const empty=el('p');panel.appendChild(empty);document.body.appendChild(panel);
     algControls={heading,h,mode,basis,cap,search,only,status,basisNote,page,prev,next,body,empty,priceHeading,timeHeading,sort};
@@ -10579,42 +10853,84 @@ const ALGSTO_ENGINE = (() => {
     const text=String(node?.labels?.[0]?.textContent || node?.closest?.('label')?.textContent || node?.textContent || '').trim().toLowerCase();
     return Object.keys(ALG_TABS).find(k=>ALG_TABS[k]===text) || null;
   }
-  function algMount(group,index) {
-    const widget=group.closest('.widgetScreener'); if(!widget)return;
-    let state=algGroups.get(group);
+  function algMount(widget,index) {
+    let state=algGroups.get(widget);
     if(!state) {
-      state={native:null};algGroups.set(group,state);
-      group.addEventListener('click',e=>{if(algActive?.group===group&&e.target.closest('[data-trsort-crypto-tab]'))algClose();},true);
-      group.addEventListener('click',event=>{
-        const local=event.target.closest('[data-algsto-kind]');if(local) return;
-        const native=algNativeKind(event.target.closest('label,[role=radio],input[type=radio]'));
-        if(native){algOpen(widget,group,native,index);return;}
-        if(algActive?.group===group) algClose();
+      const strip=el('div',{className:'trsortAlgstoTabs'});
+      strip.setAttribute('role','tablist'); strip.setAttribute('aria-label','Classifiche Algsto');
+      Object.assign(strip.style,{display:'flex',flex:'0 0 auto',flexWrap:'wrap',gap:'4px',padding:'3px 6px',boxSizing:'border-box',maxWidth:'100%',gridColumn:'1 / -1'});
+      state={strip,native:null,index}; algGroups.set(widget,state);
+      for(const [kind,name] of Object.entries(ALG_TABS)) {
+        const button=el('button',{type:'button',textContent:name});
+        button.dataset.algstoKind=kind; button.setAttribute('role','tab'); button.setAttribute('aria-controls','trsort-algsto');
+        button.setAttribute('aria-selected','false');
+        Object.assign(button.style,{font:'inherit',fontWeight:'600',color:'inherit',background:'transparent',border:'1px solid currentColor',borderRadius:'6px',padding:'4px 10px',cursor:'pointer',whiteSpace:'nowrap'});
+        button.onclick=event=>{event.stopPropagation();algOpen(widget,strip,kind,state.index);};
+        strip.appendChild(button);
+      }
+      widget.addEventListener('click',event=>{
+        const target=event.target;
+        if(!target.closest || target.closest('.trsortAlgstoTabs'))return;
+        if(target.closest('[data-trsort-crypto-tab]')) {if(algActive?.widget===widget)algClose();return;}
+        const radio=target.closest('label,[role=radio],input[type=radio],[role=tab]');
+        if(!radio || !radio.closest('[role=radiogroup],[role=tablist]'))return;
+        const kind=algNativeKind(radio);
+        if(kind)algOpen(widget,strip,kind,state.index);
+        else if(algActive?.widget===widget)algClose();
       });
     }
-    const radios=[...group.querySelectorAll('input[type=radio],[role=radio]')], types=new Set(radios.map(algNativeKind));
-    for(const [kind,name] of Object.entries(ALG_TABS)) {
-      const button=group.querySelector('[data-algsto-kind="'+kind+'"]');
-      if(types.has(kind)){if(button)button.remove();continue;}
-      if(button) continue;
-      const b=el('button',{type:'button',textContent:name});b.dataset.algstoKind=kind;b.setAttribute('role','tab');b.setAttribute('aria-selected','false');
-      b.onclick=e=>{e.stopPropagation();algOpen(widget,group,kind,index);}; group.appendChild(b);
+    const strip=state.strip; state.index=index;
+    if(strip.parentElement!==widget){
+      const header=widget.querySelector(':scope > .ptWidgetHeader');
+      if(header)header.after(strip);else widget.prepend(strip);
     }
-    const current=algNativeKind(radios.find(n=>n.checked||n.getAttribute('aria-checked')==='true'));
-    if(current!==state.native){state.native=current;if(current)algOpen(widget,group,current,index);}
+    const selected=widget.querySelector('[role=radiogroup] input[type=radio]:checked,[role=radiogroup] [aria-checked=true],[role=tablist]:not(.trsortAlgstoTabs) [aria-selected=true]');
+    const nativeKind=algNativeKind(selected);
+    if(nativeKind!==state.native){state.native=nativeKind;if(nativeKind)algOpen(widget,strip,nativeKind,index);}
+    return strip;
   }
   function algUiTick() {
-    if(location.pathname.replace(/\/$/,'')!==ALG_BOARD_PATH){algClose(false);return;}
+    const currentPath=algBoardPath();
+    if(algLastBoardPath!==currentPath) {
+      if(algActive)algClose(false);
+      algLastBoardPath=currentPath;algSeenHash=null;
+    }
+    if(!algBoardVisible()){
+      algClose(false);algSeenHash=null;
+      for(const strip of document.querySelectorAll('.trsortAlgstoTabs'))strip.remove();
+      algFallback=null;return;
+    }
     if(document.hidden)return;
-    const groups=[...document.querySelectorAll('.widgetScreener [role="radiogroup"]')]; groups.forEach(algMount);
-    if(algActive&&!algActive.widget.isConnected)algClose(false);
-    if(!algActive && groups.length){
-      let prev=null;try{prev=JSON.parse(algRead('open.'+ALG_BOARD_PATH,'null'));}catch{}
-      if(prev && ALG_TABS[prev.kind] && groups[prev.index]) algOpen(groups[prev.index].closest('.widgetScreener'),groups[prev.index],prev.kind,prev.index,false);
+    const widgets=[...document.querySelectorAll('.widgetScreener')];
+    if(!widgets.length){
+      const host=document.querySelector('main,[role=main]');
+      if(host && !document.querySelector('input[type=password],input[type=tel],input[autocomplete=one-time-code]')){
+        if(algFallback && algFallback!==host){if(algActive?.widget===algFallback)algClose(false);algGroups.get(algFallback)?.strip.remove();}
+        algFallback=host;widgets.push(host);
+      }else if(algFallback){
+        if(algActive?.widget===algFallback)algClose();
+        algGroups.get(algFallback)?.strip.remove();algFallback=null;
+      }
+    } else if(algFallback) {
+      if(algActive?.widget===algFallback)algClose(false);
+      algGroups.get(algFallback)?.strip.remove();algFallback=null;
+    }
+    const strips=widgets.map(algMount);
+    if(algActive&&(!algActive.widget.isConnected||!algActive.group.isConnected))algClose(false);
+    if(widgets.length && location.hash!==algSeenHash){
+      algSeenHash=location.hash;
+      const direct=ALG_HASH[algSeenHash];
+      if(direct)algOpen(widgets[0],strips[0],direct,0);
+    }
+    if(!algActive && widgets.length){
+      let prev=null;try{prev=JSON.parse(algRead('open.'+algBoardPath(),'null'));}catch{}
+      if(prev && ALG_TABS[prev.kind] && widgets[prev.index])algOpen(widgets[prev.index],strips[prev.index],prev.kind,prev.index,false);
     }
     const a=algActive;if(!a)return;algLayout();if(algActive!==a)return;
     const now=Date.now();algLoadAssets();algLoadCatalog(a.kind);algRank(a,now);algRefreshHistory(a,now);
+    a.pageRows.forEach((row,i)=>{const tr=algControls.body.children[i];if(tr?.dataset.algIsin===row.isin)algPaintObserved(tr,row,now);});
   }
+  addEventListener('hashchange',algUiTick);
   setInterval(algUiTick,1000);
   addEventListener('resize',()=>{if(algActive)algLayout();});
   document.addEventListener('scroll',e=>{if(algActive&&!algPanel.contains(e.target))algLayout();},{capture:true,passive:true});
@@ -10626,5 +10942,7 @@ const ALGSTO_ENGINE = (() => {
   window.__trsortCryptoScreener = () => ({ version: CRYPTO_UI_VERSION, catalog: cryptoCatalog, count: cryptoRows.size, active: !!cryptoActiveWidget, busy: cryptoBusy, error: cryptoError, taxRate: cryptoTax, horizonYears: CRYPTO_UI_H[cryptoHorizon][0], capital: PG_CAP });
 
   setInterval(tick, 700);
+  setTimeout(recentFeedRefresh,0);
+  setInterval(recentFeedRefresh,60000);
 })();
 

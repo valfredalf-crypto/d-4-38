@@ -213,13 +213,37 @@ function usableBook(row,now){
 }
 const romeDate=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Rome'});
 function formerSwitches(last,fromId,days,now){
-  if(last?.status!=='last_observed'||!Number.isSafeInteger(last.sampledAt)||last.sampledAt<=0||last.sampledAt>now||
-     !Number.isSafeInteger(last.validUntil)||last.validUntil<=now||now-last.sampledAt>=86400000||
-     romeDate.format(last.sampledAt)!==romeDate.format(now)||last.scenarios?.length!==3)return [];
+  if(last?.status!=='last_observed'||!Number.isSafeInteger(last.sampledAt)||last.sampledAt<=0||last.sampledAt>now||last.scenarios?.length!==3)return [];
+  const extended=Object.hasOwn(last,'archiveUntil'),expiry=extended?last.archiveUntil:last.validUntil;
+  if(!Number.isSafeInteger(expiry)||expiry<=now)return [];
+  if(extended){
+    if(expiry<=last.sampledAt||expiry>last.sampledAt+7*86400000||now-last.sampledAt>=7*86400000)return [];
+  }else if(now-last.sampledAt>=86400000||romeDate.format(last.sampledAt)!==romeDate.format(now))return [];
   const rows=rankedSwitches(last,fromId,days);
   if(rows.length!==3 || rows.some(r=>r.decision!=='keep'||r.executable!==false||!Number.isSafeInteger(r.quoteAt)||r.quoteAt>last.sampledAt||last.sampledAt-r.quoteAt>120000))return [];
-  nextScenarioExpiry=Math.min(nextScenarioExpiry,last.validUntil,last.sampledAt+86400000,(Math.floor(now/60000)+1)*60000);
+  nextScenarioExpiry=Math.min(nextScenarioExpiry,expiry,(Math.floor(now/60000)+1)*60000);
   return rows;
+}
+function comparisonAvailability(plan,positions,now){
+  const byPosition=Array.isArray(plan?.byPosition)?plan.byPosition:[];
+  let live=0,archived=0;
+  for(const position of positions || []){
+    const holding=byPosition.find(entry=>entry?.fromId===position.id);
+    for(const days of [7,91,365]){
+      const group=Array.isArray(holding?.horizons)?holding.horizons.find(entry=>entry?.horizonDays===days):null;
+      for(const row of rankedSwitches(group,position.id,days)){
+        if(usableBook(row,now))live++;else archived++;
+      }
+      if(Array.isArray(group?.scenarios) && group.scenarios.length===0)archived+=formerSwitches(group.lastComparison,position.id,days,now).length;
+    }
+  }
+  return {live,archived,available:live+archived>0};
+}
+function archivedForecastText(sampledAt,rows){
+  const times=rows.map(row=>row.quoteAt).filter(Number.isSafeInteger);
+  const first=times.length?when(Math.min(...times)):null,last=times.length?when(Math.max(...times)):null;
+  const prices=first?' con prezzi del '+first+(last!==first?' – '+last:''):'';
+  return 'Previsioni calcolate il '+when(sampledAt)+prices+'. Per una nuova valutazione occorrono quotazioni aggiornate.';
 }
 function switchCards(parent,rows,opened,historical,ranking){
   for(const r of rows){
@@ -235,7 +259,7 @@ function switchCards(parent,rows,opened,historical,ranking){
       if(card.open&&!populated){
         populated=true;
         const now=Date.now(),old=historical||!usableBook(r,now);
-        const decision=old?'Simulazione storica. Per una nuova valutazione occorrono prezzi aggiornati.':
+        const decision=old?'Previsione archiviata. Per una nuova valutazione occorrono prezzi aggiornati.':
           r.decision==='conditional_review' && r.saleVenueConfirmed!==false?'Cambio da valutare nelle condizioni simulate.':'Il modello non ha confermato un vantaggio del cambio.';
         body.append(node('p',decision,'meta'));
         addSwitchDetail(body,r,key,opened,now,old);
@@ -257,26 +281,27 @@ function renderPositionAlternatives(root,plan,days,opened){
       root.append(section);continue;
     }
     const rows=rankedSwitches(group,p.id,days);
+    const previous=group.lastComparison,prior=Array.isArray(group.scenarios)&&group.scenarios.length===0?formerSwitches(previous,p.id,days,now):[];
     showSaleBasis(section,group,rows,opened,'basis-'+p.id+'-'+days);
     const live=rows.filter(r=>usableBook(r,now)),expired=rows.filter(r=>!usableBook(r,now));
-    section.append(node('p',rows.length+' alternative confrontabili su 3 richieste nella rilevazione · '+live.length+' con quotazioni entro 2 minuti.','meta'));
+    section.append(node('p',prior.length?prior.length+' alternative nell’ultima previsione del '+when(previous.sampledAt)+' · quotazioni da aggiornare · 0 con quotazioni entro 2 minuti.':
+      rows.length+' alternative confrontabili su 3 richieste nella rilevazione · '+live.length+' con quotazioni entro 2 minuti.','meta'));
     if(live.length){
       for(const r of live)nextScenarioExpiry=Math.min(nextScenarioExpiry,r.quoteAt+120000);
       const worthReview=group.decision!=='keep' && live.some(r=>r.decision==='conditional_review' && r.saleVenueConfirmed!==false && r.incrementalEUR>0);
       section.append(node('p',worthReview?'Valuta le alternative che superano i controlli su netto e rischio.':'Mantieni. Il modello non ha confermato un vantaggio del cambio.'));
       switchCards(section,live,opened,false,usesCommonLot(group)?rows:null);
-    }else if(!rows.length){
+    }else if(!rows.length && !prior.length){
       section.append(node('p',group.reason||'Nessuna vendita simulata ha un acquisto finanziabile e due stime confrontabili.'));
     }
     if(expired.length){
       const archive=node('section',undefined,'historical-switches');
-      archive.append(node('h4','Confronti della rilevazione con quotazioni scadute'));
+      archive.append(node('h4','Ultime previsioni disponibili'),node('p',archivedForecastText(plan?.scenarioCoverage?.asOf ?? snapshot.generatedAt,expired),'meta'));
       switchCards(archive,expired,opened,true,usesCommonLot(group)?rows:null);section.append(archive);
     }else if(Array.isArray(group.scenarios)&&group.scenarios.length===0){
-      const previous=group.lastComparison,prior=formerSwitches(previous,p.id,days,now);
       if(prior.length){
         const archive=node('section',undefined,'historical-switches');
-        archive.append(node('h4','Ultima terna storica · 3 alternative'),node('p','Calcolata il '+when(previous.sampledAt)+'. Lo storico documenta i prezzi osservati allora. Per un nuovo confronto servono quotazioni aggiornate.','meta'));
+        archive.append(node('h4','Ultime previsioni disponibili'),node('p',archivedForecastText(previous.sampledAt,prior),'meta'));
         showSaleBasis(archive,previous,prior,opened,'past-basis-'+p.id+'-'+days);
         switchCards(archive,prior,opened,true,usesCommonLot(previous)?prior:null);section.append(archive);
       }
@@ -296,11 +321,13 @@ function renderFundedScenarios(){
     empty(root,'In attesa del confronto del PC tra mantenere una posizione e finanziare un altro acquisto con la sua vendita.');
     return;
   }
+  const available=comparisonAvailability(plan,snapshot?.positions,Date.now()),archivedOnly=available.archived>0 && available.live===0;
   const counts=[];
   if(Number.isSafeInteger(coverage.totalPositions))counts.push(coverage.totalPositions+' posizioni in portafoglio');
   if(Number.isSafeInteger(coverage.examined))counts.push(coverage.examined+' candidati riprezzati');
-  if(Number.isSafeInteger(coverage.qualifiedPairs))counts.push(coverage.qualifiedPairs+' confronti idonei, contando gli orizzonti separatamente');
-  root.append(node('p','Calcolo del '+when(coverage.asOf)+(counts.length?' · '+counts.join(' · '):'')+'.','meta'));
+  if(Number.isSafeInteger(coverage.qualifiedPairs))counts.push(coverage.qualifiedPairs+(archivedOnly?' confronti correnti':' confronti idonei')+', contando gli orizzonti separatamente');
+  root.append(node('p',(archivedOnly?'Controllo del ':'Calcolo del ')+when(coverage.asOf)+(counts.length?' · '+counts.join(' · '):'')+'.','meta'));
+  if(archivedOnly)root.append(node('p','Le ultime previsioni disponibili conservano le date di calcolo e i prezzi originali. Le quotazioni sono da aggiornare.','meta'));
   if(!hasMatrix)root.append(node('p','Confronto sui lotti di vendita e acquisto simulati, rispetto al mantenimento.','meta'));
   if(plan.scenarios?.length && typeof coverage.reason==='string')root.append(node('p',coverage.reason,'meta'));
   const now=Date.now();
@@ -443,7 +470,7 @@ async function renderAlerts(){
     const old=merged.get(key);if(!old||item.body.length>old.body.length)merged.set(key,item);
   }
   const all=[...merged.values()].sort((a,b)=>b.at-a.at);
-  const review=all.find(item=>isReview(item)&&item.body.trim()),matrix=Array.isArray(snapshot?.reallocation?.byPosition)&&snapshot.reallocation.byPosition.length>0;
+  const review=all.find(item=>isReview(item)&&item.body.trim()),matrix=comparisonAvailability(snapshot?.reallocation,snapshot?.positions,Date.now()).available;
   if(review){
     const card=alertContent(review);card.open=!matrix||!!expanded;latest.append(card);
   }else{
@@ -451,7 +478,7 @@ async function renderAlerts(){
     empty(latest,(count?count+' posizioni sincronizzate. ':'')+(matrix?'La matrice di confronto è disponibile qui sotto. Il rapporto testuale di mezz’ora non è ancora arrivato.':
       'L’analisi non è ancora disponibile su questo dispositivo. Puoi rileggere i dati ricevuti o importare il file completo con Top 5 e riallocazioni.'));
   }
-  if($('analysis-recovery'))$('analysis-recovery').hidden=!!review||matrix;
+  if($('analysis-recovery'))$('analysis-recovery').hidden=matrix;
   if(!all.length){empty(root,'Nessun avviso ricevuto su questo telefono.');return;}
   for(const item of all)root.append(alertContent(item));
 }
@@ -512,7 +539,7 @@ function showImport() {
 window.addEventListener('hashchange',showImport);
 $('settings-import').addEventListener('click',()=>{if(location.hash==='#importa')showImport();});
 $('clear-data').onclick=async()=>{if(!confirm('Cancellare da questo telefono il portafoglio e gli avvisi salvati? La sottoscrizione alle notifiche e l’archivio principale TR Segnali restano attivi.'))return;await clearPrivateData();$('import-status').textContent='';$('import-file').value='';$('snapshot-text').value='';await refresh();$('action-status').textContent='Dati locali cancellati.';};
-function recheckVisibleFreshness(){if(document.hidden)return;if(Date.now()>=nextQuoteExpiry)renderRanks();if(Date.now()>=nextScenarioExpiry)renderFundedScenarios();if(snapshotState(snapshot).status===displayedFreshness)return;renderPortfolio();renderIndicativePlan();renderPlan();}
+function recheckVisibleFreshness(){if(document.hidden)return;if(Date.now()>=nextQuoteExpiry)renderRanks();if(Date.now()>=nextScenarioExpiry){renderFundedScenarios();renderAlerts().catch(showError);}if(snapshotState(snapshot).status===displayedFreshness)return;renderPortfolio();renderIndicativePlan();renderPlan();}
 setInterval(recheckVisibleFreshness,1000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh().catch(showError);});
 tab(new URLSearchParams(location.search).get('tab') || 'portfolio');showImport();setupPush().catch(showError);

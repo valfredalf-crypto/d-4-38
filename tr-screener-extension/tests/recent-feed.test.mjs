@@ -42,8 +42,8 @@ function engine({index, response, cache, path=board, hidden=false}={}) {
   const context = {
     Date:class extends Date {static now(){return time.now;}},Object,ArrayBuffer,Uint8Array,TextDecoder,crypto:webcrypto,Response,Blob,DecompressionStream,atob,
     algBoardVisible:()=>path===board, document:{hidden},location:{pathname:path},observedColumnsChanged(){calls.adoptions++;},
-    async algReadAsset(url){calls.index.push(url);return index;},
-    async fetch(url,options){calls.http.push({url,options});return response();},
+    async algReadAsset(url){calls.index.push(url);return typeof index==='function'?index(url):index;},
+    async fetch(url,options){calls.http.push({url,options});return response(url);},
     async algStore(key,...values){if(values.length)calls.store.push({key,value:values[0]});else return cache;}
   };
   const api=runInNewContext(boardScope+streams+feed+
@@ -109,7 +109,7 @@ test('limits compressed and uncompressed bytes, refreshes once and keeps the las
   assert.equal(calls.store.length,1);assert.equal(calls.adoptions,1);
   assert.equal(api.recentExchangeSample({isin:stockIsin},15,now).pNow,193.08);
   await api.recentFeedRefresh();assert.equal(calls.index.length,1);
-  time.now+=5*60000;await api.recentFeedRefresh();assert.equal(calls.index.length,2);assert.equal(calls.http.length,1);
+  time.now+=5*60000;await api.recentFeedRefresh();assert.equal(calls.index.filter(u=>u.includes('/slots/')).length,2);assert.equal(calls.http.length,1);
   const newer={...p.index,asOf:new Date(now+5*60000).toISOString(),sha256:'a'.repeat(64),file:'recent-aaaaaaaaaaaa.json'};
   const f=engine({index:newer,response:()=>new Response(p.bytes),cache:{index:p.index,bytes:p.bytes}});f.time.now+=5*60000;
   await f.api.recentFeedRefresh();assert.equal(f.calls.adoptions,1);assert.equal(f.calls.store.length,0);
@@ -146,4 +146,35 @@ test('live broker data takes priority, stale broker and external pairs compete b
   native={v:null,why:'quotazione assente'};
   assert.equal(result().lastVerified.tNow,msci.latestBarAt);
   assert.equal(resolve({isin:stockIsin},720,now),native);
+});
+
+test('current slot survives a negatively cached initially missing pointer; past slot and stable remain available',async()=>{
+  const past=packet({...data(),asOf:'2026-12-09T18:24:00.000Z'}), latest=packet();
+  let published=false;
+  const fixture=engine({index:u=>{
+    if(u.includes('slots/20261209T1830Z.json')) {
+      if(!published || !u.includes('?retry='))throw Error('HTTP 404 cached');
+      return latest.index;
+    }
+    if(u.includes('slots/20261209T1800Z.json')||u.endsWith('index.json'))return past.index;
+    throw Error('unexpected URL '+u);
+  }, response:u=>new Response(u.endsWith(latest.index.file)?latest.bytes:past.bytes)});
+  await fixture.api.recentFeedRefresh();
+  assert.equal(fixture.calls.adoptions,1);
+  assert.match(fixture.calls.index[0],/1830Z\.json$/);
+  assert.match(fixture.calls.index[1],/1800Z\.json$/);
+  assert.match(fixture.calls.index[2],/index\.json$/);
+  published=true;fixture.time.now+=60000;await fixture.api.recentFeedRefresh();
+  assert.equal(fixture.calls.adoptions,2);assert.match(fixture.calls.index.at(-1),/1830Z\.json\?retry=\d+$/);
+});
+test('does not request an imminent slot before grace or accept an index belonging to another half hour',async()=>{
+  const wrong=packet({...data(),asOf:'2026-12-09T18:05:00.000Z'});
+  const fixture=engine({index:u=>wrong.index,response:()=>new Response(wrong.bytes)});
+  fixture.time.now=Date.parse('2026-12-09T18:30:01Z');
+  await fixture.api.recentFeedRefresh();
+  assert.ok(fixture.calls.index.every(u=>!u.includes('slots/20261209T1830Z')));
+  await assert.rejects(fixture.api.recentReadVersion('https://example.test/',now,Date.parse('2026-12-09T18:30:00Z')),/altra mezz’ora/);
+  fixture.time.now=Date.parse('2026-12-09T18:33:01Z');await fixture.api.recentFeedRefresh();
+  assert.ok(fixture.calls.index.some(u=>u.includes('slots/20261209T1830Z')));
+  assert.equal(fixture.calls.adoptions,1);
 });

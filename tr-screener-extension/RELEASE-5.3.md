@@ -1,5 +1,9 @@
 # Note di rilascio
 
+## 5.4.3 · classifiche nello screener a schermo intero
+
+Le classifiche azioni algsto ed etfalgsto si aprono nel livello visibile della board anche quando Trade Republic espande lo screener. I collegamenti diretti selezionano lo screener in primo piano. Per le osservazioni esterne l’app verifica anche i pacchetti datati di ogni mezz’ora.
+
 ## 5.4.2 · schede Algsto e variazioni osservate
 
 Nella board le schede **azioni algsto** ed **etfalgsto** si aprono dalla barra sopra le schede native o dai collegamenti diretti. Le cinque variazioni osservate confrontano prezzi a 15, 30, 60 e 120 minuti e a 12 ore. Ogni confronto indica fonte, mercato e orario. La visualizzazione distingue le quotazioni Trade Republic aggiornate dalle ultime osservazioni datate.

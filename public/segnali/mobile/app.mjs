@@ -29,7 +29,7 @@ function renderPortfolio(){
 function renderPlan(){
   const root=$('proposals');root.replaceChildren();const state=snapshotState(snapshot),plan=snapshot?.reallocation;
   $('plan-status').textContent=!snapshot?'Attendi uno snapshot del portafoglio.':!plan?'Il PC non ha ancora inviato un confronto di riallocazione.':!state.canUseProposals?'Confronto da aggiornare: dati non recenti o portafoglio incompleto.':'Scenari del modello, da verificare prima di decidere. Non sono previsioni validate.';
-  const c=plan?.constraints;
+  const c=plan?.status==='blocked'?null:plan?.constraints;
   $('constraints').textContent=c?'Limiti usati nel calcolo: '+[c.maxPositionWeightPct!=null?'singola posizione '+percent(c.maxPositionWeightPct):null,c.maxCryptoWeightPct!=null?'crypto '+percent(c.maxCryptoWeightPct):null,c.maxTurnoverPct!=null?'capitale spostato '+percent(c.maxTurnoverPct):null,c.minCashWeightPct!=null?'liquidità '+percent(c.minCashWeightPct):null].filter(Boolean).join(' · ')+' · modificabili nel motore sul PC.':'';
   if(!plan){empty(root,'Nessuna proposta calcolata sui tuoi importi.');return;}
   if(plan.blockedReasons?.length){for(const reason of plan.blockedReasons)root.append(node('p',reason,'notice'));}

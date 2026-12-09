@@ -8,7 +8,7 @@ const percent=v=>Number.isFinite(v)?new Intl.NumberFormat('it-IT',{maximumFracti
 const when=t=>Number.isFinite(t)?new Date(t).toLocaleString('it-IT',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}):'ora non disponibile';
 const node=(tag,text,className)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(className)e.className=className;return e;};
 const empty=(parent,text)=>parent.replaceChildren(node('p',text,'empty'));
-let snapshot=null,registration=null,classifications={},displayedFreshness=null;
+let snapshot=null,registration=null,classifications={},displayedFreshness=null,nextQuoteExpiry=Infinity;
 function tab(name){if(!['portfolio','reallocate','rankings','alerts'].includes(name))name='portfolio';for(const el of document.querySelectorAll('.tab'))el.hidden=el.id!==name;for(const b of document.querySelectorAll('nav button'))b.setAttribute('aria-selected',String(b.dataset.tab===name));}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
 function metric(parent,label,value){const d=node('div');d.append(node('span',label),node('strong',value));parent.append(d);}
@@ -74,8 +74,71 @@ function renderPlan(){
   if(!proposals.length){root.append(node('p',plan.reason || 'Nessuno spostamento supera i controlli di costo, rischio e qualità dei dati. Mantenere il portafoglio resta un risultato possibile.','empty'));return;}
   for(const p of proposals){const card=node('article',undefined,'proposal');card.append(node('div',state.canUseProposals?'SCENARIO DA VALUTARE':'SCENARIO NON AGGIORNATO','eyebrow'),node('h3',(p.fromName || p.fromId || 'Liquidità')+' → '+(p.toName || p.toId || 'Alternativa')),node('p','Capitale considerato: '+euro(p.amountEUR)));const metrics=node('div',undefined,'metrics');metric(metrics,'Vantaggio netto atteso',euro(p.expectedIncrementalNetEUR));metric(metrics,'Imposte vendita oggi',euro(p.saleTaxEUR));metric(metrics,'Costi di esecuzione',euro(p.immediateExecutionCostsEUR));metric(metrics,'Mantenere: netto atteso',euro(p.holdNetExpectedEUR));metric(metrics,'Riallocare: netto atteso',euro(p.reallocateNetExpectedEUR));metric(metrics,'Differenziale prudenziale',euro(p.downsideIncrementalEUR));card.append(metrics);if(p.why)card.append(node('p',p.why,'meta'));if(p.riskNote)card.append(node('p',p.riskNote,'meta'));if(p.concentrationBefore && p.concentrationAfter)card.append(node('p','Posizione maggiore: '+percent(p.concentrationBefore.largestPositionWeight*100)+' → '+percent(p.concentrationAfter.largestPositionWeight*100)+' · quota crypto: '+percent(p.concentrationAfter.cryptoWeight*100)+' · liquidità: '+percent(p.concentrationAfter.cashWeight*100),'meta'));for(const reason of p.blockedReasons || [])card.append(node('p',reason,'notice'));card.append(node('p','Imposte e costi sono già inclusi nel vantaggio netto. Il differenziale prudenziale confronta scenari marginali, non un intervallo di confidenza validato. Nessun ordine automatico.','meta'));root.append(card);}
 }
-function renderRanks(){const type=$('asset-type').value,h=Number($('horizon').value),rows=(snapshot?.rankings || []).filter(r=>r.assetType===type && r.horizonDays===h).sort((a,b)=>a.rank-b.rank).slice(0,5),root=$('rank-list');root.replaceChildren();$('rank-meta').textContent=snapshot?'Calcolo del '+when(snapshot.generatedAt)+'. '+(snapshot.coverage?.rankingsIncluded!=null?snapshot.coverage.rankingsIncluded+' righe trasmesse.':''):'';if(!rows.length){empty(root,'Questa classifica non è presente nello snapshot ricevuto. Nessuna stima viene sostituita con zero.');return;}for(const r of rows){const row=node('article',undefined,'item'),head=node('div',undefined,'item-head'),left=node('div');left.append(node('h3',r.rank+'. '+(r.name || r.id)),node('div',r.id,'meta'));head.append(left,node('strong',euro(r.netMeanEUR),'amount'));row.append(head,node('p','Netto medio su '+euro(r.capitalEUR)+' · probabilità di guadagno del modello: '+percent(Number.isFinite(r.probabilityGain)?r.probabilityGain*100:null),'meta'),node('p','Intervallo del modello 10–90%: '+euro(r.netP10EUR)+' / '+euro(r.netP90EUR),'meta'));root.append(row);}}
-async function renderAlerts(){const list=await getAlerts(),root=$('alert-list');root.replaceChildren();if(!list.length){empty(root,'Nessun avviso ricevuto su questo telefono.');return;}for(const item of list){const card=node('details',undefined,'alert'),summary=node('summary',item.title);card.append(summary,node('div',when(item.at),'meta'));const body=node('p',[item.body,alternativeText(item)].filter(Boolean).join('\n\n'));body.style.whiteSpace='pre-wrap';if(/^tr-review-\d{13}$/.test(item.tag||''))reviewSourceLinks(body);card.append(body);root.append(card);}}
+function renderRanks(){
+  const type=$('asset-type').value,days=Number($('horizon').value),root=$('rank-list'),coverage=snapshot?.coverage;
+  const rows=(snapshot?.rankings||[]).filter(r=>r?.assetType===type && r.horizonDays===days && Number.isFinite(r.netMeanEUR))
+    .sort((a,b)=>b.netMeanEUR-a.netMeanEUR || a.rank-b.rank).slice(0,5);
+  const group=coverage?.rankGroups?.find(g=>g.assetType===type && g.horizonDays===days);
+  const screen=coverage?.screeners?.find(s=>s.assetType===type);
+  const omitted=coverage?.omittedGroups?.some(g=>g.assetType===type && g.horizonDays===days);
+  const covered=screen && [7,91,365].includes(days);
+  const description=[];
+  if(covered){
+    description.push(screen.sourceScreen+' · rilevazione del '+when(coverage.screenerAsOf)+'.');
+    if(Number.isInteger(screen.members)){
+      description.push(screen.members+' strumenti identificati'+(Number.isInteger(screen.expected)?' su '+screen.expected+' attesi':'')+'.');
+    }
+    if(Number.isInteger(screen.examined))description.push(screen.examined+' riprezzati nella scheda.');
+    else if(Number.isInteger(coverage.screenerExamined))description.push(coverage.screenerExamined+' riprezzati complessivamente tra azioni ed ETF.');
+    if(Number.isInteger(group?.eligible))description.push(group.eligible+' con stime idonee per questo orizzonte.');
+  } else if(snapshot)description.push('Snapshot del '+when(snapshot.generatedAt)+'.');
+  $('rank-meta').textContent=description.join(' ');
+  root.replaceChildren();nextQuoteExpiry=Infinity;
+  if(!rows.length){
+    const message=omitted?'Il limite di invio ha escluso questo gruppo dal messaggio ricevuto.':
+      covered && group?.eligible===0?'Nel campione riprezzato nessuno strumento supera i controlli di netto, rischio e prezzo per questo orizzonte.':
+      'Questa classifica non è disponibile nello snapshot ricevuto.';
+    empty(root,message);return;
+  }
+  const now=Date.now();
+  for(const [i,r] of rows.entries()){
+    const row=node('article',undefined,'item'),head=node('div',undefined,'item-head'),left=node('div');
+    left.append(node('h3',(i+1)+'. '+(r.name||r.id)),node('div',r.id,'meta'));
+    head.append(left,node('strong',euro(r.netMeanEUR),'amount'));row.append(head);
+    row.append(node('p','Guadagno netto medio stimato su '+euro(r.capitalEUR)+
+      (covered?' di nuovo capitale, dividendi esclusi.':'.'),'meta'));
+    const risk=[];
+    if(Number.isFinite(r.priceGrowthPct))risk.push('Crescita stimata del prezzo '+percent(r.priceGrowthPct));
+    if(Number.isFinite(r.probabilityGain))risk.push('Probabilità di guadagno del modello '+percent(r.probabilityGain*100));
+    if(Number.isFinite(r.netP10EUR))risk.push('10° percentile '+euro(r.netP10EUR));
+    if(Number.isFinite(r.netP90EUR))risk.push('90° percentile '+euro(r.netP90EUR));
+    if(risk.length)row.append(node('p',risk.join(' · '),'meta'));
+    if(Number.isFinite(r.askEUR) && Number.isFinite(r.quoteAt)){
+      const expiry=r.quoteAt+120000,recent=r.quoteAt<=now && now<expiry;
+      if(recent)nextQuoteExpiry=Math.min(nextQuoteExpiry,expiry);
+      row.append(node('p','Prezzo in acquisto '+euro(r.askEUR)+' del '+when(r.quoteAt)+
+        (recent?' · quotazione entro 2 minuti.':' · quotazione da aggiornare.'),'meta'));
+    }
+    root.append(row);
+  }
+}
+const isReview=item=>/^tr-review-\d{13}$/.test(item?.tag||'');
+function alertContent(item){
+  const card=node('details',undefined,'alert'),body=node('p',[item.body,alternativeText(item)].filter(Boolean).join('\n\n'));
+  body.style.whiteSpace='pre-wrap';if(isReview(item))reviewSourceLinks(body);
+  card.append(node('summary',item.title+' · '+when(item.at)),body);
+  return card;
+}
+async function renderAlerts(){
+  const list=await getAlerts(),root=$('alert-list'),latest=$('latest-review');
+  const expanded=latest.querySelector('details')?.open;
+  root.replaceChildren();latest.replaceChildren();
+  const review=list.find(isReview);
+  if(review){const card=alertContent(review);card.open=!!expanded;latest.append(card);}
+  else empty(latest,'In attesa della prima revisione di mezz’ora su questo dispositivo.');
+  if(!list.length){empty(root,'Nessun avviso ricevuto su questo telefono.');return;}
+  for(const item of list)root.append(alertContent(item));
+}
 async function refresh(){[snapshot,classifications]=await Promise.all([getSnapshot(),getClassifications()]);renderPortfolio();renderIndicativePlan();renderPlan();renderRanks();await renderAlerts();}
 $('refresh').onclick=()=>refresh().then(()=>{$('action-status').textContent='Letti i dati già ricevuti. L’aggiornamento dal PC arriva tramite notifica.';}).catch(showError);
 $('asset-type').onchange=renderRanks;$('horizon').onchange=renderRanks;
@@ -86,7 +149,7 @@ async function setupPush(){
   if(!('serviceWorker' in navigator)){$('push-state').textContent='Notifiche non supportate';$('enable-push').hidden=true;return;}
   registration=await navigator.serviceWorker.register('../sw.js',{type:'module',scope:'../',updateViaCache:'none'});
   await navigator.serviceWorker.ready;
-  navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='snapshot-error'){showError('Ultimo aggiornamento del PC non salvato. Sono visibili gli ultimi dati disponibili.');return;}if(['snapshot','nuovo','apri','segnale'].includes(e.data?.type)){if(e.data.tab)tab(e.data.tab);refresh().catch(showError);}});
+  navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='snapshot-error'){showError('Ultimo aggiornamento del PC non salvato. Sono visibili gli ultimi dati disponibili.');return;}if(['snapshot','nuovo','apri','segnale','portfolio-review'].includes(e.data?.type)){if(e.data.tab)tab(e.data.tab);refresh().catch(showError);}});
   const sub=await registration.pushManager?.getSubscription();
   $('setup-hint').textContent='Notifiche e identificazione del telefono sono gestite da TR Segnali. La consegna richiede anche il PC connesso.';
   $('push-state').textContent=sub && typeof Notification!=='undefined' && Notification.permission==='granted'?'Consenso notifiche attivo':'Notifiche da attivare in TR Segnali';
@@ -139,7 +202,7 @@ function showImport() {
 window.addEventListener('hashchange',showImport);
 $('settings-import').addEventListener('click',()=>{if(location.hash==='#importa')showImport();});
 $('clear-data').onclick=async()=>{if(!confirm('Cancellare da questo telefono il portafoglio e gli avvisi salvati? La sottoscrizione alle notifiche e l’archivio principale TR Segnali restano attivi.'))return;await clearPrivateData();$('import-status').textContent='';$('import-file').value='';$('snapshot-text').value='';await refresh();$('action-status').textContent='Dati locali cancellati.';};
-function recheckVisibleFreshness(){if(document.hidden || snapshotState(snapshot).status===displayedFreshness)return;renderPortfolio();renderIndicativePlan();renderPlan();}
+function recheckVisibleFreshness(){if(document.hidden)return;if(Date.now()>=nextQuoteExpiry)renderRanks();if(snapshotState(snapshot).status===displayedFreshness)return;renderPortfolio();renderIndicativePlan();renderPlan();}
 setInterval(recheckVisibleFreshness,1000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh().catch(showError);});
 await migrateLegacyAlerts();await refresh();tab(new URLSearchParams(location.search).get('tab') || 'portfolio');showImport();setupPush().catch(showError);

@@ -86,6 +86,8 @@ self.addEventListener('push', (e) => {
       }catch{text='Revisione ricevuta senza dettaglio leggibile. Il rapporto completo è conservato sul PC.';}
       const item={kind:'portfolio_review',src:'tr',tag,title,body:text,at:m.at};
       await Promise.allSettled([queueArchive(item),saveAlert(item)]);
+      const clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});
+      for(const client of clients)if(client.url.startsWith(self.registration.scope))client.postMessage({type:'portfolio-review'});
     })();
     const show=trackSystemNotification(title,{body,tag,icon:'icona-192.png',badge:'icona-192.png',data:{at:m.at}});
     e.waitUntil(Promise.all([show,store]));return;
@@ -137,7 +139,7 @@ self.addEventListener('notificationclick', (e) => {
 });
 
 
-const SHELL='tr-segnali-shell-20261209-push4';
+const SHELL='tr-segnali-shell-20261209-ranks2';
 const ASSETS=['./','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/app.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs','mobile/balanced-plan.mjs'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{await (await caches.open(SHELL)).addAll(ASSETS);})()));
 self.addEventListener('fetch',e=>{const url=new URL(e.request.url),scope=new URL(self.registration.scope);if(e.request.method!=='GET'||url.origin!==scope.origin||!url.pathname.startsWith(scope.pathname))return;const relative=url.pathname.slice(scope.pathname.length);if(!['','index.html','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/index.html','mobile/app.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs','mobile/balanced-plan.mjs'].includes(relative))return;e.respondWith((async()=>{const c=await caches.open(SHELL);try{const r=await fetch(e.request);if(r.ok&&!url.search)await c.put(e.request,r.clone());return r;}catch{return await c.match(e.request,{ignoreSearch:true}) || new Response('Pagina non disponibile offline',{status:503});}})());});

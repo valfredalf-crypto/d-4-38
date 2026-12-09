@@ -4,11 +4,13 @@ import {getSnapshot,getAlerts,clearPrivateData,migrateLegacyAlerts,getClassifica
 import {buildBalancedPlan,positionClass} from './balanced-plan.mjs';
 const $=id=>document.getElementById(id);
 const euro=v=>Number.isFinite(v)?new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR',maximumFractionDigits:2}).format(v):'n.d.';
+const units=v=>new Intl.NumberFormat('it-IT',{maximumFractionDigits:8}).format(v);
+const unitEuro=v=>new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR',minimumFractionDigits:2,maximumFractionDigits:6}).format(v);
 const percent=v=>Number.isFinite(v)?new Intl.NumberFormat('it-IT',{maximumFractionDigits:1}).format(v)+'%':'n.d.';
 const when=t=>Number.isFinite(t)?new Date(t).toLocaleString('it-IT',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}):'ora non disponibile';
 const node=(tag,text,className)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(className)e.className=className;return e;};
 const empty=(parent,text)=>parent.replaceChildren(node('p',text,'empty'));
-let snapshot=null,registration=null,classifications={},displayedFreshness=null,nextQuoteExpiry=Infinity;
+let snapshot=null,registration=null,classifications={},displayedFreshness=null,nextQuoteExpiry=Infinity,nextScenarioExpiry=Infinity;
 function tab(name){if(!['portfolio','reallocate','rankings','alerts'].includes(name))name='portfolio';for(const el of document.querySelectorAll('.tab'))el.hidden=el.id!==name;for(const b of document.querySelectorAll('nav button'))b.setAttribute('aria-selected',String(b.dataset.tab===name));}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
 function metric(parent,label,value){const d=node('div');d.append(node('span',label),node('strong',value));parent.append(d);}
@@ -59,7 +61,67 @@ function renderIndicativePlan(){
     select.value=classifications[pos.id]?.assetClass || 'unknown';select.onchange=async()=>{try{await setClassification(pos.id,select.value);classifications=await getClassifications();renderIndicativePlan();}catch(e){showError(e);}};label.append(select);choices.append(label);}
 }
 
+function renderFundedScenarios(){
+  const root=$('funded-scenarios'),plan=snapshot?.reallocation,coverage=plan?.scenarioCoverage;
+  const opened=new Set(Array.from(root.querySelectorAll('details[open]'),el=>el.dataset.horizon));
+  root.replaceChildren();nextScenarioExpiry=Infinity;
+  if(!coverage){
+    empty(root,'In attesa del confronto del PC tra mantenere una posizione e finanziare un altro acquisto con la sua vendita.');
+    return;
+  }
+  const counts=[];
+  if(Number.isSafeInteger(coverage.totalPositions))counts.push(coverage.totalPositions+' posizioni in portafoglio');
+  if(Number.isSafeInteger(coverage.examined))counts.push(coverage.examined+' candidati riprezzati');
+  if(Number.isSafeInteger(coverage.qualifiedPairs))counts.push(coverage.qualifiedPairs+' confronti idonei, contando gli orizzonti separatamente');
+  root.append(node('p','Calcolo del '+when(coverage.asOf)+(counts.length?' · '+counts.join(' · '):'')+'.','meta'));
+  root.append(node('p','Per ciascun orizzonte è mostrato il maggior vantaggio medio tra i lotti di vendita e acquisto simulati, rispetto al mantenimento.','meta'));
+  if(plan.scenarios?.length && typeof coverage.reason==='string')root.append(node('p',coverage.reason,'meta'));
+  const rows=Array.isArray(plan.scenarios)?plan.scenarios:[],now=Date.now();
+  for(const [h,label] of [[7,'7 giorni'],[91,'3 mesi'],[365,'1 anno']]){
+    const r=rows.find(item=>item?.horizonDays===h && item.fromId && item.toId && item.fromId!==item.toId);
+    const card=node('article',undefined,'proposal');
+    card.append(node('div',label,'eyebrow'));
+    if(!r){
+      card.append(node('h3','Confronto indisponibile'),node('p',!rows.length && typeof coverage.reason==='string' && coverage.reason.trim()?coverage.reason:'Nessuna coppia ha due quotazioni recenti, stime confrontabili e lotti finanziabili per questo orizzonte.','meta'));
+      root.append(card);continue;
+    }
+    const current=r.fromName||r.fromId,target=r.toName||r.toId;
+    const title=r.decision==='keep'?'Mantieni '+current:'Confronta il passaggio a '+target;
+    card.append(node('h3',title));
+    const amount=r.amountEUR,buy=r.buyValueEUR;
+    card.append(node('p','Vendita ipotizzata · '+current+' ('+r.fromId+')'+(Number.isFinite(amount)?' per '+euro(amount):'')+'.'));
+    card.append(node('p','Acquisto finanziato dalla vendita · '+target+' ('+r.toId+')'+(Number.isFinite(buy)?' per '+euro(buy):'')+'.'));
+    const metrics=node('div',undefined,'metrics');
+    for(const [title,v] of [['Netto atteso mantenendo',r.holdNetEUR],['Netto atteso con il cambio',r.switchNetEUR],['Differenza media del cambio',r.incrementalEUR]])
+      if(Number.isFinite(v))metric(metrics,title,euro(v));
+    card.append(metrics);
+    if(r.taxBasisKnown===false)card.append(node('p','Costo fiscale sconosciuto. La stima centrale ipotizza zero plusvalenza tassabile sulla vendita di oggi.','meta'));
+    if(r.quantityKnown===false)card.append(node('p','Lotto simulato. Verifica nell’app la quantità effettivamente posseduta.','meta'));
+    if(Number.isFinite(r.quoteAt)){
+      const expiry=r.quoteAt+120000,recent=r.quoteAt<=now && now<expiry;
+      if(recent)nextScenarioExpiry=Math.min(nextScenarioExpiry,expiry);
+      card.append(node('p','Book del '+when(r.quoteAt)+(recent?' · quotazione entro 2 minuti.':' · quotazione da aggiornare.'),'meta'));
+    }
+    const detail=node('details');detail.dataset.horizon=String(h);detail.open=opened.has(String(h));
+    detail.append(node('summary','Prezzi, rischio e condizioni'));
+    if(r.sourceScreen)detail.append(node('p','Acquisto selezionato da '+r.sourceScreen+'.'));
+    if(Number.isFinite(r.sellQty)&&Number.isFinite(r.sellBidEUR))detail.append(node('p','Vendita simulata di '+units(r.sellQty)+' unità al denaro di '+unitEuro(r.sellBidEUR)+'.'));
+    if(Number.isFinite(r.buyQty)&&Number.isFinite(r.buyAskEUR))detail.append(node('p','Acquisto simulato di '+units(r.buyQty)+' unità alla lettera di '+unitEuro(r.buyAskEUR)+'.'));
+    if(Number.isFinite(r.feesNowEUR))detail.append(node('p','Commissioni di vendita e acquisto oggi '+euro(r.feesNowEUR)+'.'));
+    if(Number.isFinite(r.reserveEUR)&&r.reserveEUR>0)detail.append(node('p','Importo accantonato '+euro(r.reserveEUR)+'.'));
+    if(Number.isFinite(r.saleTaxEUR)&&r.taxBasisKnown)detail.append(node('p','Imposta stimata sulla vendita oggi '+euro(r.saleTaxEUR)+'.'));
+    if(Number.isFinite(r.taxMaxEUR)&&r.taxBasisKnown===false)detail.append(node('p','Imposta sulla vendita oggi fino a '+euro(r.taxMaxEUR)+' nelle ipotesi considerate.'));
+    if(Number.isFinite(r.deltaMinEUR)&&Number.isFinite(r.deltaMaxEUR))detail.append(node('p','Differenza netta del cambio al variare del costo fiscale da '+euro(r.deltaMinEUR)+' a '+euro(r.deltaMaxEUR)+'.'));
+    if(Number.isFinite(r.holdP10EUR)&&Number.isFinite(r.switchP10EUR))detail.append(node('p','10° percentile del guadagno mantenendo '+euro(r.holdP10EUR)+', con il cambio '+euro(r.switchP10EUR)+'.'));
+    if(Number.isFinite(r.prudentDeltaEUR))detail.append(node('p','Differenza prudenziale '+euro(r.prudentDeltaEUR)+' confrontando il 10° percentile del cambio con il 90° del mantenimento.'));
+    if(Number.isFinite(r.positionWeightAfterPct))detail.append(node('p','Peso stimato della posizione acquistata dopo il cambio '+percent(r.positionWeightAfterPct)+'.'));
+    if(Number.isFinite(r.portfolioAt))detail.append(node('p','Portafoglio osservato il '+when(r.portfolioAt)+'.','meta'));
+    card.append(detail);root.append(card);
+  }
+}
+
 function renderPlan(){
+  renderFundedScenarios();
   const root=$('proposals');root.replaceChildren();const state=snapshotState(snapshot),plan=snapshot?.reallocation;
   $('plan-status').textContent=!snapshot?'Attendi uno snapshot del portafoglio.':!plan?'Il PC non ha ancora inviato un confronto di riallocazione.':!state.canUseProposals?'Confronto da aggiornare: dati non recenti o portafoglio incompleto.':'Scenari del modello, da verificare prima di decidere. Non sono previsioni validate.';
   if(Number.isFinite(snapshot?.cashEUR) && snapshot.cashEUR<0){
@@ -75,7 +137,18 @@ function renderPlan(){
   for(const p of proposals){const card=node('article',undefined,'proposal');card.append(node('div',state.canUseProposals?'SCENARIO DA VALUTARE':'SCENARIO NON AGGIORNATO','eyebrow'),node('h3',(p.fromName || p.fromId || 'Liquidità')+' → '+(p.toName || p.toId || 'Alternativa')),node('p','Capitale considerato: '+euro(p.amountEUR)));const metrics=node('div',undefined,'metrics');metric(metrics,'Vantaggio netto atteso',euro(p.expectedIncrementalNetEUR));metric(metrics,'Imposte vendita oggi',euro(p.saleTaxEUR));metric(metrics,'Costi di esecuzione',euro(p.immediateExecutionCostsEUR));metric(metrics,'Mantenere: netto atteso',euro(p.holdNetExpectedEUR));metric(metrics,'Riallocare: netto atteso',euro(p.reallocateNetExpectedEUR));metric(metrics,'Differenziale prudenziale',euro(p.downsideIncrementalEUR));card.append(metrics);if(p.why)card.append(node('p',p.why,'meta'));if(p.riskNote)card.append(node('p',p.riskNote,'meta'));if(p.concentrationBefore && p.concentrationAfter)card.append(node('p','Posizione maggiore: '+percent(p.concentrationBefore.largestPositionWeight*100)+' → '+percent(p.concentrationAfter.largestPositionWeight*100)+' · quota crypto: '+percent(p.concentrationAfter.cryptoWeight*100)+' · liquidità: '+percent(p.concentrationAfter.cashWeight*100),'meta'));for(const reason of p.blockedReasons || [])card.append(node('p',reason,'notice'));card.append(node('p','Imposte e costi sono già inclusi nel vantaggio netto. Il differenziale prudenziale confronta scenari marginali, non un intervallo di confidenza validato. Nessun ordine automatico.','meta'));root.append(card);}
 }
 function renderRanks(){
-  const type=$('asset-type').value,days=Number($('horizon').value),root=$('rank-list'),coverage=snapshot?.coverage;
+  const type=$('asset-type').value,days=Number($('horizon').value),root=$('rank-list'),meta=$('rank-meta');
+  root.replaceChildren();meta.textContent='';nextQuoteExpiry=Infinity;
+  if(type!=='both'){renderRankGroup(type,days,root,meta);return;}
+  for(const [kind,title] of [['etf','ETF'],['stock','Azioni']]){
+    const section=node('section',undefined,'rank-group');
+    const label=node('h3','Top 5 '+title),details=node('p',undefined,'meta'),items=node('div');
+    section.dataset.assetType=kind;section.append(label,details,items);root.append(section);
+    renderRankGroup(kind,days,items,details);
+  }
+}
+function renderRankGroup(type,days,root,meta){
+  const coverage=snapshot?.coverage;
   const rows=(snapshot?.rankings||[]).filter(r=>r?.assetType===type && r.horizonDays===days && Number.isFinite(r.netMeanEUR))
     .sort((a,b)=>b.netMeanEUR-a.netMeanEUR || a.rank-b.rank).slice(0,5);
   const group=coverage?.rankGroups?.find(g=>g.assetType===type && g.horizonDays===days);
@@ -92,8 +165,7 @@ function renderRanks(){
     else if(Number.isInteger(coverage.screenerExamined))description.push(coverage.screenerExamined+' riprezzati complessivamente tra azioni ed ETF.');
     if(Number.isInteger(group?.eligible))description.push(group.eligible+' con stime idonee per questo orizzonte.');
   } else if(snapshot)description.push('Snapshot del '+when(snapshot.generatedAt)+'.');
-  $('rank-meta').textContent=description.join(' ');
-  root.replaceChildren();nextQuoteExpiry=Infinity;
+  meta.textContent=description.join(' ');
   if(!rows.length){
     const message=omitted?'Il limite di invio ha escluso questo gruppo dal messaggio ricevuto.':
       covered && group?.eligible===0?'Nel campione riprezzato nessuno strumento supera i controlli di netto, rischio e prezzo per questo orizzonte.':
@@ -113,10 +185,12 @@ function renderRanks(){
     if(Number.isFinite(r.netP10EUR))risk.push('10° percentile '+euro(r.netP10EUR));
     if(Number.isFinite(r.netP90EUR))risk.push('90° percentile '+euro(r.netP90EUR));
     if(risk.length)row.append(node('p',risk.join(' · '),'meta'));
+    if(r.quoteStatus==='last_estimate' && Number.isFinite(r.sampledAt))row.append(node('p','Ultima stima disponibile del '+when(r.sampledAt)+'.','meta'));
+    if(r.eligibleForPurchase===false)row.append(node('p','Fuori dai criteri di acquisto del modello.','meta'));
     if(Number.isFinite(r.askEUR) && Number.isFinite(r.quoteAt)){
-      const expiry=r.quoteAt+120000,recent=r.quoteAt<=now && now<expiry;
+      const expiry=r.quoteAt+120000,recent=r.quoteStatus!=='last_estimate' && r.quoteAt<=now && now<expiry;
       if(recent)nextQuoteExpiry=Math.min(nextQuoteExpiry,expiry);
-      row.append(node('p','Prezzo in acquisto '+euro(r.askEUR)+' del '+when(r.quoteAt)+
+      row.append(node('p','Prezzo in acquisto '+unitEuro(r.askEUR)+' del '+when(r.quoteAt)+
         (recent?' · quotazione entro 2 minuti.':' · quotazione da aggiornare.'),'meta'));
     }
     root.append(row);
@@ -141,6 +215,7 @@ async function renderAlerts(){
 }
 async function refresh(){[snapshot,classifications]=await Promise.all([getSnapshot(),getClassifications()]);renderPortfolio();renderIndicativePlan();renderPlan();renderRanks();await renderAlerts();}
 $('refresh').onclick=()=>refresh().then(()=>{$('action-status').textContent='Letti i dati già ricevuti. L’aggiornamento dal PC arriva tramite notifica.';}).catch(showError);
+$('see-top-five').onclick=()=>{$('asset-type').value='both';renderRanks();tab('rankings');$('rankings').scrollIntoView({block:'start'});};
 $('asset-type').onchange=renderRanks;$('horizon').onchange=renderRanks;
 function showError(e){$('action-status').textContent=String(e?.message || e);}
 const b64u=bytes=>btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -170,7 +245,7 @@ function showImport() {
 window.addEventListener('hashchange',showImport);
 $('settings-import').addEventListener('click',()=>{if(location.hash==='#importa')showImport();});
 $('clear-data').onclick=async()=>{if(!confirm('Cancellare da questo telefono il portafoglio e gli avvisi salvati? La sottoscrizione alle notifiche e l’archivio principale TR Segnali restano attivi.'))return;await clearPrivateData();$('import-status').textContent='';$('import-file').value='';$('snapshot-text').value='';await refresh();$('action-status').textContent='Dati locali cancellati.';};
-function recheckVisibleFreshness(){if(document.hidden)return;if(Date.now()>=nextQuoteExpiry)renderRanks();if(snapshotState(snapshot).status===displayedFreshness)return;renderPortfolio();renderIndicativePlan();renderPlan();}
+function recheckVisibleFreshness(){if(document.hidden)return;if(Date.now()>=nextQuoteExpiry)renderRanks();if(Date.now()>=nextScenarioExpiry)renderFundedScenarios();if(snapshotState(snapshot).status===displayedFreshness)return;renderPortfolio();renderIndicativePlan();renderPlan();}
 setInterval(recheckVisibleFreshness,1000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh().catch(showError);});
 await migrateLegacyAlerts();await refresh();tab(new URLSearchParams(location.search).get('tab') || 'portfolio');showImport();setupPush().catch(showError);

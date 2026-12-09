@@ -251,6 +251,9 @@ test('legacy history and an explicitly supplied immutable snapshot recover only 
  assert.equal(migrated.schema,2);assert.equal(Object.keys(migrated.groups).length,8);
  const recovered=collectSwitchHistory(current,{priorSnapshot:original},current.generatedAt);
  assert.equal(Object.keys(recovered.groups).length,8);
+ const invalid=collectSwitchHistory({...current,positions:null},{history:recovered},current.generatedAt);
+ assert.equal(invalid.signature,null);assert.equal(Object.keys(invalid.groups).length,0);
+ assert.equal(Object.values(invalid.portfolios).reduce((n,p)=>n+Object.keys(p.groups).length,0),8);
  current.positions[0].quantity++;
  assert.equal(Object.keys(collectSwitchHistory(current,{priorSnapshot:original},current.generatedAt).groups).length,0);
 });
@@ -265,5 +268,8 @@ test('observed old quote times give a concrete refresh reason without guessing m
  a.report.asOf=now-121000;a.report.held.asOf=now-121000;
  assert.ok(calculateSwitchScenarios(a).byPosition[0].horizons.every(g=>/oltre 2 minuti/.test(g.reason)));
  a.heldData.coverage[id].askAt=now+1000;
+ assert.ok(calculateSwitchScenarios(a).byPosition[0].horizons.every(g=>!/oltre 2 minuti/.test(g.reason)));
+ a.heldData.coverage[id].bidAt=-Number.MAX_SAFE_INTEGER;a.heldData.coverage[id].askAt=0;
+ assert.doesNotThrow(()=>calculateSwitchScenarios(a));
  assert.ok(calculateSwitchScenarios(a).byPosition[0].horizons.every(g=>!/oltre 2 minuti/.test(g.reason)));
 });

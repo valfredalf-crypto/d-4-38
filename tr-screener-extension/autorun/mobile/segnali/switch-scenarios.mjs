@@ -172,7 +172,7 @@ function compareNet(a,b){
 }
 const quoteClock=new Intl.DateTimeFormat('it-IT',{timeZone:'Europe/Rome',dateStyle:'short',timeStyle:'medium'});
 function expiredQuoteReason(quote,now){
- const times=[quote?.bidAt,quote?.askAt].filter(Number.isSafeInteger);
+ const times=[quote?.bidAt,quote?.askAt].filter(at=>Number.isSafeInteger(at)&&at>0);
  if(!times.length || times.some(at=>at>now) || !times.some(at=>now-at>120000))return null;
  const oldest=Math.min(...times);
  return 'Quotazioni da aggiornare: almeno un prezzo bid/ask è del '+quoteClock.format(oldest)+' (Roma), oltre 2 minuti. Per un confronto corrente occorrono nuovi prezzi.';
@@ -288,18 +288,25 @@ function portfolioKey(s){
  const observation=positions.some(p=>p[1]===null)?s.source.collectedAt:null;
  return createHash('sha256').update(JSON.stringify([s.source.kind,s.source.scope,s.source.portfolioWidgetComplete===true,s.source.portfolioComplete===true,s.cashEUR,observation,positions])).digest('hex');
 }
-function recentTriple(record,id,days,now){
- const rows=record?.scenarios,at=record?.sampledAt;
+export function comparisonArchiveTimeValid(record,now){
+ const at=record?.sampledAt;
  const expiry=record?.archiveUntil;
- const archiveCurrent=expiry!==undefined?
+ return expiry!==undefined?
   Number.isSafeInteger(expiry)&&expiry<=at+ARCHIVE_MAX_AGE&&expiry>at&&age(at,now,ARCHIVE_MAX_AGE)&&now<expiry:
   age(at,now,86400000)&&now<record?.validUntil&&dayInRome.format(at)===dayInRome.format(now);
- return archiveCurrent&&Array.isArray(rows)&&rows.length===3&&new Set(rows.map(s=>s.toId)).size===3&&
+}
+function recentTriple(record,id,days,now){
+ const rows=record?.scenarios,at=record?.sampledAt;
+ return comparisonArchiveTimeValid(record,now)&&Array.isArray(rows)&&rows.length===3&&new Set(rows.map(s=>s.toId)).size===3&&
   rows.every(s=>s.fromId===id&&s.horizonDays===days&&isId(s.toId)&&s.portfolioAt===record.portfolioAt&&age(s.quoteAt,at,120000)&&s.executable===false);
 }
 export function collectSwitchHistory(snapshot,inputs,now){
  const signature=portfolioKey(snapshot),groups={},portfolios={};
- if(!signature)return {schema:2,signature:null,groups,portfolios};
+ const result=()=>{
+  const latest=entry=>Math.max(...Object.values(entry.groups).map(group=>group.sampledAt));
+  const retained=Object.fromEntries(Object.entries(portfolios).sort((a,b)=>latest(b[1])-latest(a[1])).slice(0,8));
+  return {schema:2,signature,groups,portfolios:retained};
+ };
  // A temporary acquisition with missing quantities has a different fingerprint.
  // Keep each dated analysis separately so it can reappear only after an exact
  // match of every portfolioKey input. Never fill quantities or cash from history.
@@ -316,6 +323,7 @@ export function collectSwitchHistory(snapshot,inputs,now){
  const old=inputs?.history;
  if(old?.schema===2)for(const [key,entry] of Object.entries(old.portfolios||{}))retain(key,entry?.groups);
  if(old?.schema===1 || old?.schema===2)retain(old.signature,old.groups);
+ if(!signature)return result();
  const ids=new Set(snapshot.positions.map(p=>p.id));
  const add=(id,days,record)=>{const key=id+'|'+days;
   if(ids.has(id)&&DAYS.includes(days)&&recentTriple(record,id,days,now)&&(!groups[key]||groups[key].sampledAt<record.sampledAt))groups[key]=record;
@@ -330,9 +338,7 @@ export function collectSwitchHistory(snapshot,inputs,now){
   }
  }
  retain(signature,groups);
- const latest=entry=>Math.max(...Object.values(entry.groups).map(group=>group.sampledAt));
- const retained=Object.fromEntries(Object.entries(portfolios).sort((a,b)=>latest(b[1])-latest(a[1])).slice(0,8));
- return {schema:2,signature,groups,portfolios:retained};
+ return result();
 }
 function archivedPerformance(row){
  const reason='Lo snapshot storico non contiene questo confronto ai prezzi originari.';

@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {comparisonArchiveTimeValid} from './mobile/segnali/switch-scenarios.mjs';
 
 const periods=new Map([[7,'7 giorni'],[91,'3 mesi'],[365,'1 anno']]);
 const targetPeriods=new Map([['1m','1 mese'],['3m','3 mesi'],['6m','6 mesi'],['1y','1 anno'],['3y','3 anni']]);
@@ -65,18 +66,18 @@ export function formatPortfolioReport(snapshot,review,lastComplete=null){
    for(const p of positions){
     const group=snapshot.reallocation?.byPosition?.find(entry=>entry.fromId===p.id)?.horizons?.find(entry=>entry.horizonDays===days);
     const targets=new Set();
-    const reference=group && !group.scenarios?.length && group.lastComparison?.status==='last_observed' && group.lastComparison.validUntil>=at ? group.lastComparison : null;
+    const reference=group && !group.scenarios?.length && group.lastComparison?.status==='last_observed' && comparisonArchiveTimeValid(group.lastComparison,at) ? group.lastComparison : null;
     const rows=(reference?.scenarios||group?.scenarios||[]).filter(row=>row.fromId===p.id && row.horizonDays===days && row.toId!==p.id && Number.isFinite(row.incrementalEUR))
      .sort((a,b)=>b.incrementalEUR-a.incrementalEUR).filter(row=>{if(targets.has(row.toId))return false;targets.add(row.toId);return true;}).slice(0,3);
-    add('',clean(p.name)+' ('+p.id+') · '+(rows.length?(group.decision==='conditional_review'?'Valuta il cambio':'Mantieni'):'Confronto indisponibile')+' · '+rows.length+' alternative.');
+    add('',clean(p.name)+' ('+p.id+') · '+(rows.length?(reference?'Previsioni precedenti':group.decision==='conditional_review'?'Valuta il cambio':'Mantieni'):'Confronto indisponibile')+' · '+rows.length+' alternative.');
     if(!rows.length){add(clean(group?.reason||snapshot.reallocation?.scenarioCoverage?.reason||'Mancano dati confrontabili.'));continue;}
-    if(reference)add('Ultimo confronto disponibile del '+when(reference.sampledAt)+' (Roma). Quotazioni da aggiornare.');
+    if(reference)add('Previsioni calcolate il '+when(reference.sampledAt)+' (Roma), con i prezzi originali indicati sotto. Quotazioni da aggiornare.');
     rows.forEach((r,i)=>{
-     add((i+1)+'. '+clean(r.toName)+' ('+r.toId+'). Vendi '+r.sellQty+' a '+eur(r.sellBidEUR)+' = '+eur(r.amountEUR)+'. Acquista '+r.buyQty+' a '+eur(r.buyAskEUR)+' = '+eur(r.buyValueEUR)+'.',
+     add((i+1)+'. '+clean(r.toName)+' ('+r.toId+'). '+(reference?'Vendita simulata: ':'Vendi ')+r.sellQty+' a '+eur(r.sellBidEUR)+' = '+eur(r.amountEUR)+'. '+(reference?'Acquisto simulato: ':'Acquista ')+r.buyQty+' a '+eur(r.buyAskEUR)+' = '+eur(r.buyValueEUR)+'.',
       '   Netto atteso sulla quota: mantenendo '+eur(r.holdNetEUR)+', cambiando '+eur(r.switchNetEUR)+', differenza '+eur(r.incrementalEUR)+'.',
       '   Differenza nelle ipotesi fiscali da '+eur(r.deltaMinEUR)+' a '+eur(r.deltaMaxEUR)+'. Decimo percentile: mantenendo '+eur(r.holdP10EUR)+', cambiando '+eur(r.switchP10EUR)+'.',
-      '   Commissioni oggi '+eur(r.feesNowEUR)+', saldo residuo ipotizzato '+eur(r.cashAfterEUR)+'. Prezzi del '+when(r.quoteAt)+' (Roma).'+
-      (r.taxBasisKnown?'':' Stime centrali con plusvalenza tassabile nulla alla vendita di oggi.')+
+      '   '+(reference?'Commissioni nella simulazione ':'Commissioni oggi ')+eur(r.feesNowEUR)+', saldo residuo ipotizzato '+eur(r.cashAfterEUR)+'. Prezzi del '+when(r.quoteAt)+' (Roma).'+
+      (r.taxBasisKnown?'':reference?' Stime centrali con plusvalenza tassabile nulla alla vendita simulata.':' Stime centrali con plusvalenza tassabile nulla alla vendita di oggi.')+
       (r.quantityKnown?'':' Quantità vendibile da verificare.')+
       (r.saleVenueConfirmed===false?' Sede di vendita sul conto da confermare.':'')+
       (r.cashReserveTargetMet===false?' Riserva del 5% non raggiunta in tutte le ipotesi fiscali.':''));

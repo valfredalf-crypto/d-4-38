@@ -6,6 +6,8 @@ import {createHash, randomUUID} from 'node:crypto';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {Wire, accountRoute, listedVenue, sessionForQuote, quoteRow} from './collect-market.mjs';
 import {refreshHeldScenarios, heldWeeklyFit} from './balanced-holdings.mjs';
+import {privatePathScenario} from './balanced-paths.mjs';
+import {rankedSourceGroups, latestObservations} from './rank-observations.mjs';
 
 const dir=path.dirname(fileURLToPath(import.meta.url)), req=createRequire(import.meta.url);
 const clock=Date.now, DAY=86400000, BOOK=120000, CAPITAL=5000;
@@ -40,7 +42,7 @@ function signedRoute(row,isin,now){
 // Check every verified membership, then reprice the highest screen ranks and a rotating
 // sample on each side. Counts disclose the live subset and the older ordering used to seed it.
 export function selectCandidates(ref,now) {
-  const picks=[],routes={},scopeCounts={etf2:null,stock2:null},routedCounts={etf2:0,stock2:0},screenCoverage=[];
+  const picks=[],routes={},scopeCounts={etf2:null,stock2:null},routedCounts={etf2:0,stock2:0},screenCoverage=[],sourceGroups=[],members=new Map();
   for(const type of ['etf','stock']){
     const label=labels[type],key=screenKey[type];
     const screens=(ref?.screens||[]).filter(s=>String(s?.kind).toLowerCase()===type && String(s.name).trim().toUpperCase()===label && s.verified===true && (typeof s.id==='string'||(s.source==='authenticated_rendered_screen' && s.uiEvidence?.at===s.membershipAsOf)) && validTime(s.membershipAsOf,now,DAY));
@@ -52,6 +54,8 @@ export function selectCandidates(ref,now) {
       unique.set(row.isin,row);
     }
     scopeCounts[key]=unique.size;const eligible=[];
+    sourceGroups.push(...rankedSourceGroups(unique,type,label,screen.membershipAsOf,now));
+    for (const id of unique.keys()) members.set(type+'|'+id,screen.membershipAsOf);
     for(const [isin,row] of unique){
       const proof=signedRoute(row,isin,now);if(!proof)continue;
       routes[isin]=proof;
@@ -64,14 +68,17 @@ export function selectCandidates(ref,now) {
     const add=(entry)=>selected.set(entry.item.isin,entry.item);
     const ordered=(h,metric)=>eligible.filter(x=>x.forecasts?.[h]?.capitalEUR===CAPITAL && number(x.forecasts[h][metric]))
       .sort((a,b)=>b.forecasts[h][metric]-a.forecasts[h][metric]||a.item.isin.localeCompare(b.item.isin));
-    const priorities=['netEUR','priceGrowthPct'].flatMap(metric=>['1w','1y'].map(h=>ordered(h,metric))).filter(list=>list.length);
-    for(let rank=0;rank<8 && selected.size<8;rank++)for(const list of priorities){if(list[rank] && selected.size<8)add(list[rank]);}
+    const priorities=['netEUR','priceGrowthPct'].flatMap(metric=>['1w','3m','1y'].map(h=>ordered(h,metric))).filter(list=>list.length);
+    for(let rank=0;rank<5 && selected.size<15;rank++)for(const list of priorities){if(list[rank] && selected.size<15)add(list[rank]);}
     const rest=eligible.filter(x=>!selected.has(x.item.isin)).sort((a,b)=>a.item.isin.localeCompare(b.item.isin));
-    if(rest.length){const start=(Math.floor(now/60000)*4)%rest.length,count=Math.min(12-selected.size,rest.length);for(let n=0;n<count;n++)add(rest[(start+n)%rest.length]);}
+    if(rest.length){const count=Math.min(28-selected.size,rest.length),start=(Math.floor(now/60000)*count)%rest.length;for(let n=0;n<count;n++)add(rest[(start+n)%rest.length]);}
     picks.push(...selected.values());screenCoverage.push({name:label,id:screen.id,membershipAsOf:screen.membershipAsOf,expected:screen.expected??null,received:unique.size,
       withAccountRoute:eligible.length,selectedLive:selected.size});
   }
-  return {picks,routes,scopeCounts,routedCounts,screenCoverage};
+  // Interleave the two queues so a deadline also permits stock requests.
+  const pools=['etf','stock'].map(type=>picks.filter(p=>p.assetType===type));
+  const queue=[];for(let i=0;i<Math.max(...pools.map(p=>p.length));i++)for(const pool of pools)if(pool[i])queue.push(pool[i]);
+  return {picks:queue,routes,scopeCounts,routedCounts,screenCoverage,sourceGroups,members};
 }
 export function riskForWeekly(chart){
   const closes=chart?.aggregates?.slice(0,-1).slice(-53).map(x=>Number(x.close));
@@ -91,36 +98,40 @@ function checkInstrument(identity,item){
 async function readReference(root,now){
   const file=path.join(root,'data','cache','screener-reference.json');
   let ref=await read(file).catch(()=>null);
-  if(!ref || !validTime(ref.asOf,now,30*60000)){
+  if(!ref || ref.rankFields!==2 || !validTime(ref.asOf,now,30*60000)){
     try{const source=await import('./screener-reference.mjs');const next=await source.readScreenReferences({nativeRoot:path.dirname(root),now});if(Array.isArray(next?.screens))ref=next;}catch{}
   }
   return ref;
 }
-async function one(item,{wire,model,routes,stored,today}){
+async function one(item,{wire,model,routes,stored,today,privateRows}){
   const {isin,assetType}=item, id=isin+'.TIB',old=stored[isin]?.assetType===assetType&&stored[isin]?.date===today&&stored[isin]?.fits?stored[isin]:null;
   const [identity,intraday,tick,chart]=await Promise.all([old?old.identity:wire.get({type:'instrument',id:isin,jurisdiction:'IT'}),
     wire.get({type:'aggregateHistoryLight',id,range:'1d'}),wire.get({type:'ticker',id}),old?null:wire.get({type:'aggregateHistoryLight',id,range:'5y'})]);
-  if(!checkInstrument(identity,item))return null;
+  if(identity?.isin!==isin || (assetType==='stock' ? identity.typeId!=='stock' || identity.derivativeInfo :
+      identity.typeId!=='fund' || identity.legalTypeId!=='FUND' || identity.fundInfo?.category!=='etf'))return null;
+  const balancedInstrument=checkInstrument(identity,item);
   const now=clock(),proof=accountRoute(isin,routes[isin],now),listing=listedVenue(isin,proof,identity);
   const fits=old?.fits||Object.fromEntries(horizons.map(([days,key])=>[days,heldWeeklyFit(model,isin,chart,now,assetType,key)]));
   const risk=old?.risk??riskForWeekly(chart);
-  if(!Object.values(fits).some(Boolean)||!number(risk))return [];
+  if(!Object.values(fits).some(Boolean))return [];
   if(!old){
     const {typeId,legalTypeId,jurisdictions,tradable,sanctioned,listings,fundInfo,riskIndicator,shortName,name}=identity;
     stored[isin]={date:today,assetType,fits,risk,identity:{isin,typeId,legalTypeId,jurisdictions,tradable,sanctioned,listings,fundInfo,riskIndicator,shortName,name}};
   }
   const quote=quoteRow(isin,sessionForQuote(listing,intraday,tick,now),tick,now);
-  if((CAPITAL-1)/quote.ask>quote.askSize || (CAPITAL-1)/quote.ask>quote.bidSize)return null;
+  const depthOK=(CAPITAL-1)/quote.ask<=quote.askSize && (CAPITAL-1)/quote.ask<=quote.bidSize;
   const spreadBps=10000*(quote.ask-quote.bid)/((quote.ask+quote.bid)/2);
-  if(spreadBps>75 || risk>.25)return [];
   const values=[];
   for(const [days] of horizons){
     const fit=fits[days];if(!fit||Math.abs((quote.bid+quote.ask)/2/fit.referenceCloseEUR-1)>.15)continue;
     const z=model.price(fit,{asOf:now,assetType,capital:CAPITAL,marketOpen:true,quote});
-    if(z.status!=='available'||!number(z.meanNetEUR)||z.meanNetEUR<=0||!number(z.p10NetEUR)||z.p10NetEUR<-.15*CAPITAL||z.probabilityProfitPct<=50)continue;
+    if(z.status!=='available'||!number(z.meanNetEUR)||!number(z.p10NetEUR)||z.p10NetEUR< -CAPITAL||!number(z.probabilityProfitPct)||z.probabilityProfitPct<0||z.probabilityProfitPct>100)continue;
+    const paths=privatePathScenario(fit,quote,z,true);
+    if(paths){privateRows[isin]??={};privateRows[isin][days]=paths;}
+    const eligibleForPurchase=balancedInstrument && depthOK && spreadBps<=75 && number(risk) && risk<=.25 && z.meanNetEUR>0 && z.p10NetEUR>=-.15*CAPITAL && z.probabilityProfitPct>50;
     values.push({...item,name:identity.shortName||item.name,capitalEUR:CAPITAL,horizonDays:days,exchange:'TIB',currency:'EUR',bid:quote.bid,ask:quote.ask,bidSize:quote.bidSize,askSize:quote.askSize,quoteAt:z.quoteAt,fitAt:fit.fitAt,
       netEUR:z.meanNetEUR,p10EUR:z.p10NetEUR,probability:z.probabilityProfitPct/100,probabilityPct:z.probabilityProfitPct,priceGrowthPct:z.priceReturnPct,validation:'scenario_only',incomeBasis:'price_only',
-      spreadBps,maxDrawdownPct:risk*100,historyCount:fit.historyCount,venueVerified:true});
+      spreadBps,maxDrawdownPct:number(risk)?risk*100:null,historyCount:fit.historyCount,venueVerified:true,eligibleForPurchase});
   }
   return values;
 
@@ -128,20 +139,24 @@ async function one(item,{wire,model,routes,stored,today}){
 export async function refreshBalancedCandidates({root=nativeRoot()}={}){
   const at=clock(),d=cacheDir(root),today=new Date(at).toISOString().slice(0,10),file=path.join(d,'screen-fits.json');
   await fs.mkdir(d,{recursive:true,mode:0o700});
-  const [ref,model,previous]=await Promise.all([readReference(root,at),modelApi(),read(file).catch(()=>null)]);
-  const {picks,routes,scopeCounts,routedCounts,screenCoverage}=selectCandidates(ref,at), stored=previous?.date===today?previous.rows:{};
-  const wire=new Wire(),rows=[],errors={},context={wire,model,routes,stored,today};let index=0,examined=0,held=null;
+  const [ref,model,previous,priorObservations]=await Promise.all([readReference(root,at),modelApi(),read(file).catch(()=>null),read(path.join(d,'rank-observations.json')).catch(()=>null)]);
+  const {picks,routes,scopeCounts,routedCounts,screenCoverage,sourceGroups,members}=selectCandidates(ref,at), stored=previous?.date===today?previous.rows:{};
+  const wire=new Wire(),observed=[],errors={},privateRows={},context={wire,model,routes,stored,today,privateRows};let index=0,examined=0,held=null;
+  const examinedByType={stock:0,etf:0};
   try{
     await wire.ready();
-    const worker=async()=>{while(index<picks.length && clock()-at<35000){const item=picks[index++];examined++;try{const row=await one(item,context);if(row)rows.push(...row);}catch(e){errors[item.isin]=String(e.message).slice(0,100);}}};
+    const worker=async()=>{while(index<picks.length && clock()-at<35000){const item=picks[index++];examined++;examinedByType[item.assetType]++;try{const row=await one(item,context);if(row)observed.push(...row);}catch(e){errors[item.isin]=String(e.message).slice(0,100);}}};
     const result=await Promise.allSettled([refreshHeldScenarios({root,wire,model,accountVenues:{rows:routes}}),...Array.from({length:4},worker)]);
     if(result[0].status==='fulfilled')held=result[0].value;
   }catch(e){errors.market=String(e.message).slice(0,100);}
   finally{wire.close();}
-  const asOf=clock();rows.sort((a,b)=>b.netEUR-a.netEUR||a.isin.localeCompare(b.isin));
-  const report={schema:1,asOf,scopeCounts,routedCounts,screenCoverage,examined,rows,eligible:rows.length,errors,held,
+  const asOf=clock(),rows=observed.filter(r=>r.eligibleForPurchase).sort((a,b)=>b.netEUR-a.netEUR||a.isin.localeCompare(b.isin));
+  const rankingRows=latestObservations(priorObservations,observed,members,asOf);
+  const report={schema:1,rankSchema:2,asOf,scopeCounts,routedCounts,screenCoverage,examined,examinedByType,rows,rankingRows,sourceGroups,eligible:rows.length,errors,held,
     reason:rows.length?'live_price_scenarios':!ref?'balanced_cache_unavailable':'no_eligible_alternative'};
-  await write(file,{date:today,rows:stored});await write(path.join(d,'screen-live.json'),report);
+  await write(file,{date:today,rows:stored});await write(path.join(d,'rank-observations.json'),{schema:1,asOf,rows:rankingRows});
+  await write(path.join(d,'screen-gross.json'),{schema:1,asOf,rows:privateRows});
+  await write(path.join(d,'screen-live.json'),report);
   let mobile;
   try {
     const {updateScreenSnapshot}=await import('./mobile/segnali/mobile-host.mjs');

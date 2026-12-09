@@ -40,10 +40,13 @@ function nativeQuote(r,snapshotAt,now){
 }
 function scores(r,now){
   const out={};
-  for(const [h,horizonDays] of [['1w',7],['1y',365]]){
+  for(const [h,horizonDays] of [['1w',7],['3m',91],['1y',365]]){
     const f=r.pg?.[h],capital=f?.input?.capital??r.capitalEUR;
     if(!f||!Number.isFinite(capital)||capital<=0||![f.meanNetEUR,f.p10NetEUR,f.probabilityProfitPct].every(Number.isFinite)||f.probabilityProfitPct<0||f.probabilityProfitPct>100||!stamp(r.calculatedAt,now))continue;
-    out[h]={netEUR:f.meanNetEUR,p10EUR:f.p10NetEUR,probability:f.probabilityProfitPct/100,capitalEUR:capital,horizonDays,forecastAt:r.calculatedAt,modelStatus:f.status};
+    out[h]={netEUR:f.meanNetEUR,p10EUR:f.p10NetEUR,p90EUR:f.p90NetEUR,probability:f.probabilityProfitPct/100,capitalEUR:capital,horizonDays,forecastAt:r.calculatedAt,modelStatus:f.status,
+      comparable:f.status==='conditional_uncalibrated' && capital===5000 && Number.isFinite(f.meanNetPct) &&
+        Math.abs(f.meanNetEUR-capital*f.meanNetPct/100)<0.01 && Number.isFinite(f.medianNetEUR) && Number.isFinite(f.p90NetEUR) &&
+        f.p10NetEUR<=f.medianNetEUR && f.medianNetEUR<=f.p90NetEUR && f.p10NetEUR>=-capital && f.meanNetEUR>=-capital};
   }
   return out;
 }
@@ -61,7 +64,7 @@ export async function readScreenReferences({nativeRoot,now=Date.now()}){
   const [exp,audit,saved]=await Promise.all([completed(nativeRoot,now),optional(path.join(nativeRoot,'ultima-verifica.json')),optional(destination)]);
   const etfPath=path.join(nativeRoot,'dati-etf.json'), etfStat=await fs.stat(etfPath).catch(()=>null);
   const signature=JSON.stringify([exp.id,audit?.t??null,etfStat?.size??null,etfStat?.mtimeMs??null]);
-  if(saved?.schema===2&&saved.signature===signature)return saved;
+  if(saved?.schema===2&&saved.rankFields===2&&saved.signature===signature)return saved;
   const etf=etfStat?await read(etfPath):null;
   const screens=[],uiByKind={},ids={};
   for(const [kind,name] of Object.entries(names)){
@@ -100,7 +103,7 @@ export async function readScreenReferences({nativeRoot,now=Date.now()}){
     s.complete=s.expected!=null&&s.received===s.expected;
     delete s.acceptNativeEtf;
   }
-  const result={schema:2,asOf:now,snapshotAt:exp.at,exportId:exp.id,signature,screens};
+  const result={schema:2,rankFields:2,asOf:now,snapshotAt:exp.at,exportId:exp.id,signature,screens};
   const tmp=destination+'.'+randomUUID()+'.tmp';await fs.mkdir(path.dirname(destination),{recursive:true});
   try{await fs.writeFile(tmp,JSON.stringify(result),{mode:0o600});await fs.rename(tmp,destination);}finally{await fs.rm(tmp,{force:true});}
   return result;

@@ -34,6 +34,7 @@ export function formatProposalTerms(scenario,{compact=false}={}){
    }
    if(!compact && [c.holdP10EUR,c.switchP10EUR].every(Number.isFinite))line+=' · decimo percentile mantieni '+eur(c.holdP10EUR)+', cambia '+eur(c.switchP10EUR);
   }else{
+   if(c?.heldStatus==='available' && Number.isFinite(c.holdNetEUR))line+=' · mantieni '+eur(c.holdNetEUR);
    line+=' · confronto con il titolo attuale indisponibile';
    if(!compact)line+=' · '+clean(c?.reason||row?.reason||'La revisione non contiene una stima confrontabile per questa durata.');
   }

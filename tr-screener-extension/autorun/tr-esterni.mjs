@@ -70,20 +70,22 @@ async function cercaYahoo(q) {
 async function simbolo(isin, mappa) {
   const m = mappa[isin];
   if (m && Date.now() - m.t < (m.s ? ETA.mappa : 7 * 86400e3)) return m; // non trovato: nuova ricerca dopo 7 giorni
-  let out = null;
+  let out = null, risposto = false; // almeno una ricerca ha risposto davvero (non solo errori di rete)
   try {
-    const j = await cercaYahoo(isin);
+    const j = await cercaYahoo(isin); risposto = true;
     const q = (j.quotes || []).find((x) => x.quoteType === 'EQUITY') || null;
     if (q && q.symbol) out = { s: q.symbol, nome: q.longname || q.shortname || '', ex: q.exchange || '', fonte: 'Yahoo', t: Date.now() };
   } catch (e) { /* prova OpenFIGI */ }
   if (!out) {
     try {
       const r = await getJ('https://api.openfigi.com/v3/mapping', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify([{ idType: 'ID_ISIN', idValue: isin }]) });
-      const d = ((await r.json())[0] || {}).data || [];
+      if (!r.ok) throw new Error('OpenFIGI HTTP ' + r.status);
+      const d = ((await r.json())[0] || {}).data || []; risposto = true;
       const c = d.find((x) => x.securityType === 'Common Stock' && SUFF[x.exchCode] !== undefined) || d.find((x) => SUFF[x.exchCode] !== undefined);
       if (c) out = { s: c.ticker.replace(/\//g, '-') + SUFF[c.exchCode], nome: c.name || '', ex: c.exchCode, fonte: 'OpenFIGI', t: Date.now() };
     } catch (e) { /* nessuna mappa */ }
   }
+  if (!out && !risposto) throw new Error('ricerca del simbolo fallita (rete)'); // si riprova al giro dopo, non fra 7 giorni
   if (!out) out = { s: null, t: Date.now(), fonte: 'non trovato' };
   mappa[isin] = out;
   return out;
@@ -370,7 +372,7 @@ const lista = arg.length ? arg.map((i) => [i.replace(/^E:/, ''), '', 0, i.starts
 lista.sort((a, b) => b[2] - a[2]); // prima portafoglio e preferiti, poi i primi della classifica, poi il resto
 const db = readJ('esterni.json', { t: 0, dati: {} }), mappa = readJ('esterni-mappa.json', {});
 ALTRI = new Set(Object.values(db.dati).map((d) => chiavi(d && d.nome, null).d2).filter((d) => d && d.includes(' ')));
-const daFare = lista.filter(([i, , , tipo]) => { const o = db.dati[i]; if (o && o.err && /non trovato|HTTP 404/.test(o.err) && Date.now() - (o.td || o.t || 0) < 7 * 86400e3) return false; /* non trovati su Yahoo: si riprova dopo 7 giorni (errori di rete: al giro dopo) */ if (tipo === 'E') return !o || !o.etf || !o.td || Date.now() - o.td > ETA.dati || o.err; return !o || !o.td || Date.now() - o.td > ETA.dati || o.fd === undefined || !o.tn || Date.now() - o.tn > ETA.notizie || o.regole !== 4 || o.err; });
+const daFare = lista.filter(([i, , , tipo]) => { const o = db.dati[i]; if (o && o.err && /non trovato|HTTP 404/.test(o.err) && Date.now() - (o.te || o.t || o.td || 0) < 7 * 86400e3) return false; /* non trovati su Yahoo: si riprova dopo 7 giorni (errori di rete: al giro dopo) */ if (tipo === 'E') return !o || !o.etf || !o.td || Date.now() - o.td > ETA.dati || o.err; return !o || !o.td || Date.now() - o.td > ETA.dati || o.fd === undefined || !o.tn || Date.now() - o.tn > ETA.notizie || o.regole !== 4 || o.err; });
 log('giro: ' + daFare.length + ' da aggiornare su ' + lista.length);
 let fatti0 = 0, errori = 0, ultimoSalvo = Date.now();
 const salva = () => { db.t = Date.now(); writeJ('esterni.json', db); writeJ('esterni-mappa.json', mappa); try { fs.utimesSync(LOCK, new Date(), new Date()); } catch (e) { /* lock */ } };

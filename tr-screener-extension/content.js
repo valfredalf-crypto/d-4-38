@@ -453,7 +453,7 @@
     else if ((campo === 'pe' || campo === 'pb') && nb <= 0) stato = 'discordi: tenuto TR (in perdita)';
     else if (ys !== null && g !== null && ok(ys, g)) { v = ys; stato = 'TR scartato'; }
     else { v = prud([nb, ...[ys, g].filter((z) => z !== null)]); stato = 'discordi: prudente'; }
-    if (stato) VALX.stato.set(isin + '|' + campo, { stato, tr: n, y: ys, k: kk, kt, g, v, nota });
+    if (stato) VALX.stato.set(isin + '|' + campo, { stato, tr: n, y: ys, k: kk, kt, g, v, nota }); else VALX.stato.delete(isin + '|' + campo);
     VALX.memo.set(key, v);
     return v;
   }
@@ -469,13 +469,13 @@
   // come SN ma senza l'adeguamento al prezzo live (P/E e P/B si adeguano dello stesso fattore: il loro rapporto non cambia)
   function SNb(r, k) {
     let n = SN0(r, k);
-    if ((k === 'peRatio' || k === 'pbRatio') && n !== null) { const fx = peFix(r); if (fx) { n = k === 'peRatio' ? fx.pe : fx.pb; if (n === null) return null; } }
+    if ((k === 'peRatio' || k === 'pbRatio') && n !== null) { const fx = peFix(r); if (fx) { n = k === 'peRatio' ? fx.pe : fx.pb; if (n === null) { VALX.stato.delete(String(r.isin || r.id || '') + (k === 'peRatio' ? '|pe' : '|pb')); return null; } } }
     return VAL_K[k] ? valida(r, k, n) : n;
   }
   const SN = (r, k, senzaVal) => {
     let n = SN0(r, k);
     const t = LIVE_K[k];
-    if ((k === 'peRatio' || k === 'pbRatio') && n !== null) { const fx = peFix(r); if (fx) { n = k === 'peRatio' ? fx.pe : fx.pb; if (n === null) return null; } }
+    if ((k === 'peRatio' || k === 'pbRatio') && n !== null) { const fx = peFix(r); if (fx) { n = k === 'peRatio' ? fx.pe : fx.pb; if (n === null) { VALX.stato.delete(String(r.isin || r.id || '') + (k === 'peRatio' ? '|pe' : '|pb')); return null; } } }
     if (VAL_K[k] && !senzaVal) { n = valida(r, k, n); if (n === null) return null; }
     if (!t || n === null) return n;
     try {
@@ -2468,12 +2468,20 @@
     const salto = ap !== null && rif.t < ap && ap <= ora ? { t: ap, da: sal.da } : null; // la finestra comprende il salto d'apertura
     return { v: r2(r2(dOra) - r2(dPrima)), P, ora, rif, tRif: rif.ult ? rif.t : rif.tv, fermo: rif.ult ? Math.min(fine(ult), g.t) : null, salto, pre, dOra, dPrima, preTk: !!(k && k.pre > 0 && stessa), ex: g.ex || 'TIB', scaricato: g.t };
   }
-  // salto d'apertura: dalla prima barra del giorno il prezzo resta entro lo 0,1% per almeno 30 minuti (mercato di
-  // riferimento chiuso), poi una barra si muove di almeno lo 0,2%. Dati del 9/12: 08:00-08:50 fermo a 39,85, 09:00 40,27.
+  // salto d'apertura: una barra che inizia all'apertura del mercato di riferimento (09:00-09:05 Europa, 15:30-15:35 USA,
+  // ora italiana) si muove di almeno lo 0,2% dopo almeno 30 minuti di prezzo quasi fermo (entro lo 0,15%).
+  // Dati del 9/12: 08:00-08:50 fermo a 39,85, 09:00 40,27. Una salita a meta giornata dopo un tratto calmo non e un'apertura.
   function intraSalto(D) {
     if (!D || D.length < 3) return null;
-    let j = 1; while (j < D.length && Math.abs(D[j].c / D[0].c - 1) < 1e-3) j++;
-    return j < D.length && D[j].x - D[0].x >= 30 * 60e3 && Math.abs(D[j].c / D[j - 1].c - 1) >= 2e-3 ? { t: D[j].x, da: D[j - 1].c } : null;
+    for (let j = 1; j < D.length; j++) {
+      const d = new Date(D[j].x), m = d.getHours() * 60 + d.getMinutes();
+      if (!((m >= 540 && m <= 545) || (m >= 930 && m <= 935))) continue;
+      if (Math.abs(D[j].c / D[j - 1].c - 1) < 2e-3) continue;
+      const ref = D[j - 1].c; let i = j - 1;
+      while (i > 0 && Math.abs(D[i - 1].c / ref - 1) < 1.5e-3) i--;
+      if (D[j].x - D[i].x >= 30 * 60e3) return { t: D[j].x, da: ref };
+    }
+    return null;
   }
   const intraVal = (r, min) => { const z = intraDati(r, min); return z === undefined ? undefined : z.v; };
   // grafico 1 giorno; la borsa usata si ricorda (prima: 3 richieste a ogni giro per chi non ha il grafico su TIB)

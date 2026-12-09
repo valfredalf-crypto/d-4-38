@@ -8,7 +8,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
-import {calculateSwitchScenarios,readSwitchInputs,includeLastComparisons} from './switch-scenarios.mjs';
+import {calculateSwitchScenarios,readSwitchInputs,includeLastComparisons,switchTargetPerformance} from './switch-scenarios.mjs';
 import {includeScreenRankings,readScreenReport} from './screen-rankings.mjs';
 import {gzipSync} from 'node:zlib';
 import {planBalancedReallocation,rankNewInvestments,BALANCED_DEFAULTS} from '../reallocation.mjs';
@@ -59,6 +59,9 @@ export function summarize(source,now=Date.now(),screenReport=null,switchInputs=n
   const valued=positions.filter(p=>num(p.marketValueEUR)!==null&&p.marketValueEUR>=0),observedTotal=valued.reduce((sum,p)=>sum+p.marketValueEUR,0);
   snapshot.observedAllocation={totalObservedEUR:round(observedTotal),denominator:'observed_positions_only',coverageKnown:source.source.portfolioComplete===true,marketValuesComplete:valued.length===positions.length,label:'Pesi rispetto alle sole posizioni osservate; non sono pesi del portafoglio globale.',positions:positions.map(p=>({id:p.id,weightObservedPositionsPct:observedTotal>0&&num(p.marketValueEUR)!==null?Math.round(p.marketValueEUR/observedTotal*10000)/100:null}))};
   includeScreenRankings(snapshot,screenReport,now);
+  for(const proposal of snapshot.reallocation.proposals){
+    proposal.targetPerformance=switchTargetPerformance(proposal,{...switchInputs,report:screenReport,now});
+  }
   if(switchInputs && (screenReport || switchInputs.history || switchInputs.priorSnapshot?.reallocation?.byPosition)){
     Object.assign(snapshot.reallocation,calculateSwitchScenarios({source,report:screenReport,now,...switchInputs}));
     includeLastComparisons(snapshot,switchInputs,now);

@@ -11,12 +11,12 @@ const age=(v,n,max)=>Number.isSafeInteger(v)&&v>0&&v<=n&&n-v<=max;
 const labels={stock:'Azioni selezione 2',etf:'ETF selezione 2'};
 const sameName=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.trim().toLowerCase()===b.toLowerCase();
 const terminalTax=(gross,base,type,exitFee=fee)=>tax*Math.max(0,gross-(type==='stock'?exitFee:0)-base);
-function checkLeg(v,now,requireRoute=true){
+function checkLeg(v,now,requireRoute=true,maxStampYears=1.01){
  const b=v?.book,g=v?.gross;
  return typeof v?.venueVerified==='boolean'&&(!requireRoute||v.venueVerified)&&age(v.quoteAt,now,120000)&&age(v.fitAt,now,14*86400000)&&b?.exchange==='TIB'&&b.currency==='EUR'&&
   [b.bid,b.ask,b.bidSize,b.askSize].every(x=>finite(x)&&x>0)&&b.ask>=b.bid&&age(b.bidAt,now,120000)&&age(b.askAt,now,120000)&&
   Math.abs(b.bidAt-b.askAt)<=60000&&g?.kind==='terminal_mid_ratio'&&g.factors?.length===48&&g.factors.every(x=>finite(x)&&x>0)&&
-  finite(g.stampYears)&&g.stampYears>0&&g.stampYears<=1.01;
+  finite(g.stampYears)&&g.stampYears>0&&g.stampYears<=maxStampYears;
 }
 function terminal(leg,units,base,type,cache,exitFee=fee){
  let curves=cache.get(leg);if(!curves){curves=new Map();cache.set(leg,curves);}
@@ -27,6 +27,42 @@ function terminal(leg,units,base,type,cache,exitFee=fee){
  }).sort((a,b)=>a-b);
  const result={mean:values.reduce((a,b)=>a+b,0)/values.length,p10:values[Math.ceil(values.length*.1)-1],p90:values[Math.ceil(values.length*.9)-1]};
  curves.set(key,result);return result;
+}
+const performanceHorizons=[['1m',30,1/12],['6m',183,.5],['1y',365,1],['3y',1095,3]];
+function missingPerformance(horizon,horizonDays,capitalEUR,reason){
+ return {horizon,horizonDays,status:'unavailable',capitalEUR,netEUR:null,netPct:null,p10EUR:null,p10Pct:null,quoteAt:null,fitAt:null,reason};
+}
+function missingPerformanceTable(row,reason){
+ const cost=Number.isSafeInteger(row.buyQty)&&row.buyQty>0&&finite(row.buyAskEUR)&&row.buyAskEUR>0?round(row.buyQty*row.buyAskEUR+fee):null;
+ return performanceHorizons.map(([key,days])=>missingPerformance(key,days,cost,reason));
+}
+function sameBook(leg,anchor){
+ if(leg?.isin!==anchor?.isin||leg?.assetType!==anchor?.assetType||leg?.quoteAt!==anchor?.quoteAt)return false;
+ return ['bid','ask','bidAt','askAt','currency','exchange'].every(k=>leg.book?.[k]===anchor.book?.[k]);
+}
+export function switchTargetPerformance(row,{candidateData,targetData,report,now,cache=new WeakMap()}){
+ const anchor=candidateData?.rows?.[row.toId]?.[row.horizonDays];
+ if(!anchor||candidateData.asOf!==report?.asOf||!checkLeg(anchor,now)||anchor.isin!==row.toId||anchor.book.ask!==row.buyAskEUR||!Number.isSafeInteger(row.buyQty)||row.buyQty<=0||row.buyQty>anchor.book.askSize){
+  return missingPerformanceTable(row,'Quantità o book originario di acquisto non verificati.');
+ }
+ const buy=row.buyQty*row.buyAskEUR,capital=buy+fee,basis=buy+(anchor.assetType==='stock'?fee:0);
+ const matchingCycle=targetData?.asOf===report.asOf;
+ const perTerm=matchingCycle?targetData?.rows?.[row.toId]:null;
+ return performanceHorizons.map(([horizon,horizonDays,years])=>{
+  // Keep the verified annual path already used by this switch; the new file adds coverage and diagnostics.
+  const detailed=perTerm?.[horizonDays],annual=horizon==='1y'?candidateData.rows[row.toId]?.[365]:null;
+  const leg=annual??detailed,unavailable=reason=>missingPerformance(horizon,horizonDays,round(capital),reason);
+  if(!leg || leg.status==='unavailable')return unavailable(typeof detailed?.reason==='string'?detailed.reason.slice(0,200):'Distribuzione storica specifica per questa durata assente nel ciclo.');
+  if(leg.horizonDays!==horizonDays||anchor.modelId!=='algsto-whs-eur-1.0.0'||leg.modelId!==anchor.modelId||!sameBook(leg,anchor)||!checkLeg(leg,now,true,3.01)||Math.abs(leg.gross.stampYears-years)>1e-7)return unavailable('Il modello o il book di questa durata non corrisponde al prezzo lettera della proposta.');
+  const wealth=terminal(leg,row.buyQty,basis,anchor.assetType,cache),mean=wealth.mean-capital,tail=wealth.p10-capital;
+  const result={horizon,horizonDays,status:'available',netEUR:round(mean),netPct:round(100*mean/capital),p10EUR:round(tail),p10Pct:round(100*tail/capital),
+   capitalEUR:round(capital),quoteAt:leg.quoteAt,fitAt:leg.fitAt,quality:horizon==='3y'?'exploratory':'historical_scenario',incomeBasis:'price_only',modelId:leg.modelId};
+  const metadata=detailed?.fitAt===leg.fitAt&&detailed.modelId===leg.modelId&&sameBook(detailed,leg)?detailed:leg;
+  for(const [field,key] of [['historyBars','historyCount'],['historyAt','historyAt'],['outcomeCount','outcomeCount'],['nonOverlappingOutcomes','nonOverlappingOutcomes'],['effectiveBlocks','effectiveBlocks'],['walkForwardCount','walkForwardCount'],['walkForwardPriceMaePct','walkForwardPriceMaePct']]){
+   if(finite(metadata[key]))result[field]=metadata[key];
+  }
+  return result;
+ });
 }
 function evaluate(from,to,held,target,sellQty,buyQty,source,nav,cache){
  const sale=sellQty*held.book.bid,buy=buyQty*to.book.ask,fromType=held.assetType,stock=fromType==='stock';
@@ -65,7 +101,7 @@ function evaluate(from,to,held,target,sellQty,buyQty,source,nav,cache){
   riskProfileConfirmed:profileRisk,saleVenueConfirmed:held.venueVerified===true,cashAfterEUR:round(source.cashEUR+central.cash),cashReserveTargetMet:minimumCashAfter>=minReserve-1e-8,
   decision:profileRisk&&held.venueVerified&&minimumCashAfter>=minReserve-1e-8&&worst>hurdle&&prudent>0?'conditional_review':'keep',executable:false};
 }
-export function calculateSwitchScenarios({source,report,heldData,candidateData,now}){
+export function calculateSwitchScenarios({source,report,heldData,candidateData,targetData,now}){
  const reason='Dati insufficienti per confrontare i due strumenti sulla medesima scadenza.';
  const byPosition=(Array.isArray(source?.positions)?source.positions:[]).map(p=>({fromId:p.id,fromName:p.name,horizons:DAYS.map(horizonDays=>({horizonDays,scenarios:[],decision:'keep',reason}))}));
  const output={scenarios:[],byPosition,scenarioCoverage:{asOf:report?.asOf??null,examined:report?.examined??null,totalPositions:source?.positions?.length??0,qualifiedPairs:0,unavailableHorizons:[...DAYS],reason:'Dati del portafoglio, del book o del modello insufficienti.'}};
@@ -128,6 +164,8 @@ export function calculateSwitchScenarios({source,report,heldData,candidateData,n
   if(group.scenarios.length)group.reason='Alternative indipendenti. Il mantenimento resta il riferimento.';
  }
  output.scenarios=DAYS.map(h=>best.get(h)).filter(Boolean);
+ const selected=new Set([...output.scenarios,...byPosition.flatMap(p=>p.horizons.flatMap(group=>group.scenarios))]);
+ for(const scenario of selected)scenario.targetPerformance=switchTargetPerformance(scenario,{candidateData,targetData,report,now,cache:curves});
  Object.assign(output.scenarioCoverage,{qualifiedPairs:pairResults.size,lotSearch:exhaustive?'all_integer_sales_and_exact_purchase_breakpoints':'sampled_sales_and_exact_purchase_breakpoints',unavailableHorizons:DAYS.filter(h=>!best.has(h)),reason:output.scenarios.length?'Scenari indipendenti su lotti interi. Prezzi dei titoli, dividendi esclusi. Fiscalità italiana ipotizzata al 26%, bollo annuo 0,2%.':'Nessuna coppia con due book verificati entro 120 secondi, stime comparabili e lotti finanziabili coi proventi della vendita.'});
  return output;
 }
@@ -175,13 +213,13 @@ export function includeLastComparisons(snapshot,inputs,now){
   if(group.scenarios.length)continue;
   const entry=archive.groups[p.fromId+'|'+group.horizonDays];if(!entry)continue;
   group.lastComparison={status:'last_observed',sampledAt:entry.sampledAt,portfolioAt:entry.portfolioAt,validUntil:entry.validUntil,
-   reason:'Ultimo confronto verificato. Aggiorna le quotazioni prima di rivalutare un cambio.',scenarios:entry.scenarios.map(s=>({...s,decision:'keep',executable:false}))};
+   reason:'Ultimo confronto verificato. Aggiorna le quotazioni prima di rivalutare un cambio.',scenarios:entry.scenarios.map(s=>({...s,decision:'keep',executable:false,targetPerformance:s.targetPerformance??missingPerformanceTable(s,'Lo snapshot storico non contiene stime per questa durata al prezzo originario.')}))};
  }
  return archive;
 }
 export async function readSwitchInputs(pushRoot){
  const read=async file=>{try{return JSON.parse(await fs.readFile(file,'utf8'));}catch(e){if(e.code==='ENOENT'||e instanceof SyntaxError)return null;throw e;}};
  const market=path.join(pushRoot,'data','cache','balanced-candidates'),dir=path.join(path.dirname(pushRoot),'mobile','private');
- const [heldData,candidateData,history,priorSnapshot]=await Promise.all([read(path.join(market,'held-scenarios.json')),read(path.join(market,'screen-gross.json')),read(path.join(dir,'switch-history.json')),read(path.join(dir,'portfolio-snapshot.json'))]);
- return {heldData,candidateData,history,priorSnapshot};
+ const [heldData,candidateData,targetData,history,priorSnapshot]=await Promise.all([read(path.join(market,'held-scenarios.json')),read(path.join(market,'screen-gross.json')),read(path.join(market,'screen-target-horizons.json')),read(path.join(dir,'switch-history.json')),read(path.join(dir,'portfolio-snapshot.json'))]);
+ return {heldData,candidateData,targetData,history,priorSnapshot};
 }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612090039
+// @version      5.1.202612090100
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -1462,11 +1462,14 @@
       const isin = String(r.isin || r.id || ''), e = estRec(isin), p = perf[isin], o = { e };
       const y = e && e.eps ? [e.eps.y1, e.eps.y0].find((z) => z && estN(z.now) !== null && estN(z.d90) !== null && Math.abs(z.d90) > 1e-6) : null;
       if (y) {
-        o.r90 = clamp((y.now - y.d90) / Math.abs(y.d90) * 100, -60, 60);
-        o.r30 = estN(y.d30) !== null && Math.abs(y.d30) > 1e-6 ? clamp((y.now - y.d30) / Math.abs(y.d30) * 100, -60, 60) : null;
+        // 9/12: % sul valore piu grande fra stima vecchia e nuova; con una perdita attesa la % non conta (resta il saldo degli analisti)
+        const pc = (a, b) => (estN(b) !== null && Math.max(Math.abs(a), Math.abs(b)) > 1e-6 ? clamp((a - b) / Math.max(Math.abs(a), Math.abs(b)) * 100, -60, 60) : null);
+        o.perdita = y.now <= 0;
+        o.r90 = o.perdita ? null : pc(y.now, y.d90);
+        o.r30 = o.perdita ? null : pc(y.now, y.d30);
         o.up30 = y.up30 || 0; o.dn30 = y.dn30 || 0;
         o.nAn = estN(y.n);
-        o.rev = (o.r90 / 10 + 2 * (o.up30 - o.dn30) / (o.up30 + o.dn30 + 2)) * (o.nAn !== null && o.nAn > 0 ? o.nAn / (o.nAn + 2) : 1); // 9/12: pochi analisti = segnale debole
+        o.rev = ((o.r90 === null ? 0 : o.r90 / 10) + 2 * (o.up30 - o.dn30) / (o.up30 + o.dn30 + 2)) * (o.nAn !== null && o.nAn > 0 ? o.nAn / (o.nAn + 2) : 1); // 9/12: pochi analisti = segnale debole
       }
       const tr = e && e.rec && Array.isArray(e.rec.tr) ? e.rec.tr : [];
       const sc = (t) => { const n = t[1] + t[2] + t[3] + t[4] + t[5]; return n >= 3 ? (2 * t[1] + t[2] - t[4] - 2 * t[5]) / n : null; };
@@ -1548,7 +1551,7 @@
     });
   }
   function estDesc(k, s) {
-    if (k === 'rev') return fmtN(s.r90) + '% in 90 g, ' + s.up30 + ' su / ' + s.dn30 + ' giu in 30 g' + (s.nAn ? ', ' + s.nAn + ' analisti' : '');
+    if (k === 'rev') return (s.r90 === null ? 'in perdita' : fmtN(s.r90) + '% in 90 g') + ', ' + s.up30 + ' su / ' + s.dn30 + ' giu in 30 g' + (s.nAn ? ', ' + s.nAn + ' analisti' : '');
     if (k === 'mom') return fmtN(s.mom) + '%';
     if (k === 'rec') return (s.rec >= 0 ? '+' : '') + virg(r2(s.rec)) + ' in ' + s.recMesi + ' mesi (scala -2..+2)';
     if (k === 'tp') return s.tpi.valido ? fmtN(s.tpi.up) + '% (' + s.tpi.fonti.length + ' fonti)' : s.tpi.fonti.map((f) => (f[0] === 'Trade Republic' ? 'TR' : f[0]) + ' ' + fmtN(f[1]) + '%').join(', ');

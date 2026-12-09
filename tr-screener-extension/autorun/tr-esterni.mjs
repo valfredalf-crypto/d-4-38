@@ -95,19 +95,21 @@ const NEG = [
   ['obiettivo tagliato', /\b(cuts?|lowers?|slash(es)?|reduces?)\b[^.]{0,40}\b(price )?target|target[^.]{0,20}\b(cut|lowered)|taglia[^.]{0,30}(target|prezzo obiettivo)|abbassa[^.]{0,30}(target|obiettivo)/i],
   ['previsioni tagliate', /\b(cuts?|lowers?|slash(es)?|withdraws?|pulls?)\b[^.]{0,30}\b(guidance|outlook|forecast)|profit warning|guidance (cut|miss)|rivede al ribasso|taglia[^.]{0,30}(stime|guidance|previsioni)/i],
   ['conti sotto le attese', /\bmiss(es|ed)?\b[^.]{0,30}\b(estimates|expectations|forecasts?)|below (estimates|expectations)|disappoint|sotto (le )?(attese|stime)|delude/i],
+  ['bocciatura regolatoria', /\b(fda|ema|aifa)\b[^.]{0,40}\b(rejects?|rejection|crl|complete response)|complete response letter|bocciat[^.]{0,20}(fda|ema|aifa)/i],
+  ['avviso di borsa', /\b(nasdaq|nyse)\b[^.]{0,20}\b(notice|deficiency)|delayed[^.]{0,30}(10-[qk]|filing)|delisting (notice|warning)|faces delisting|non-?compliance notice/i],
   ['indagine o causa', /\b(investigation|probe|subpoena|lawsuit|sued|charges|fraud|indictment)\b|\bantitrust\b[^.]{0,30}\b(probe|investigat|lawsuit|fine|charges|sues)|\bindagin|inchiest|sequestr|\bfrode\b|denunci/i],
   ['diluizione', /\b(stock|share|equity|common) offering|public offering of (common )?(stock|shares)|secondary offering|\bdilut|at-the-market|accelerated bookbuild|aumento di capitale|collocamento[^.]{0,30}azion/i],
   ['dirigenti in uscita', /\b(ceo|cfo|chief executive|chief financial)\b[^.]{0,40}\b(resigns?|steps? down|departs?|ousted|fired|exit)|dimission|lascia l'incarico/i],
   ['crollo', /\b(plunge|plummet|tumble|sink|slump|crash|nosedive|tank)(s|ed|ing)?\b|\bshares? (fall|drop)\w* \d|crolla|affonda|tonfo|scivola/i],
-  ['problemi operativi', /\brecall\b|\bhalt(s|ed)?\b|\bfda\b[^.]{0,30}\b(rejects?|complete response)|warning letter|bankrupt|chapter 11|going concern|\bdefaults? on\b|delisting (notice|warning)|faces delisting|nasdaq (deficiency|notice)|non-?compliance notice|short (seller|report)|restat|richiamo|fallimento|insolvenz/i],
-  ['vendite dei dirigenti', /insider[^.]{0,30}\b(sell|sold|sale)|\b(ceo|cfo|director|executive)\b[^.]{0,30}\b(sells?|sold)\b[^.]{0,20}shares/i]
+  ['problemi operativi', /\brecall\b|\bhalt(s|ed)?\b|warning letter|bankrupt|chapter 11|going concern|\bdefaults? on\b|short (seller|report)|restat|richiamo|fallimento|insolvenz/i],
+  ['vendite dei dirigenti', /insider[^.]{0,30}\b(sell|sold|sale)|\b(ceo|cfo|director|executive|chairman|founder)\b[^.]{0,30}\b(sells?|sold|dumps?|unloads?)\b[^.]{0,30}\b(shares|stock|stake)/i]
 ];
 const POS = [
-  ['promosso', /\bupgrad|\braised to (buy|outperform|overweight)|promoss/i],
+  ['promosso', /\bupgrad(e|es|ed)\b[^.]{0,40}\b(to|at)\b|\braised to (buy|outperform|overweight)|promoss/i],
   ['obiettivo alzato', /\b(raises?|lifts?|boosts?|hikes?|ups)\b[^.]{0,40}\b(price )?target|alza[^.]{0,30}(target|prezzo obiettivo)/i],
-  ['previsioni alzate', /\b(raises?|lifts?|boosts?)\b[^.]{0,30}\b(guidance|outlook|forecast)|alza[^.]{0,30}(stime|guidance|previsioni)/i],
+  ['previsioni alzate', /\b(raises?|lifts?|boosts?|upgrades?)\b[^.]{0,30}\b(guidance|outlook|forecast|profits?|earnings)|alza[^.]{0,30}(stime|guidance|previsioni)/i],
   ['conti sopra le attese', /\b(beats?|tops?|surpass(es)?|exceeds?)\b[^.]{0,30}\b(estimates|expectations|forecasts?)|above (estimates|expectations)|sopra (le )?(attese|stime)|batte le (attese|stime)/i],
-  ['riacquisto di azioni', /\bbuyback|repurchase|riacquisto di azioni/i],
+  ['riacquisto di azioni', /\b(share|stock|equity)s? (buyback|repurchase)|\b(buyback|repurchase) (plan|program|programme|authori[sz]ation)|riacquisto di azioni|buy-?back of (up to )?[\$€£]/i],
   ['offerta di acquisto', /\b(to be acquired|takeover bid|tender offer|agrees? to (be )?acquire)|\bopa\b|offerta pubblica di acquisto/i],
   ['approvazione o contratto', /\bfda approv|\bapproval\b|\bwins?\b[^.]{0,30}\bcontract|awarded|commessa|approvazione/i]
 ];
@@ -118,7 +120,35 @@ function classifica(title) {
   if (SPAM.test(title)) return { neg: [], pos: [], rum: false, spam: true };
   // cause chiuse, archiviate o vinte e via libera delle autorita: non sono notizie negative
   const chiusa = /\bsettle(s|d|ment)?\b|\bdismiss(ed|es|al)\b|\bwins? (lawsuit|case|appeal)|\bdrops? (the |its )?(lawsuit|suit|case|charges)|\bcleared\b|\bclears\b|\bapprov|via libera|\bok d|archiviat|assolt/i.test(title);
-  const neg = NEG.filter(([c, re]) => re.test(title) && !(chiusa && c === 'indagine o causa')).map(([c]) => c), pos = POS.filter(([, re]) => re.test(title)).map(([c]) => c);
+  // titoli che non sono notizie: riepiloghi, domande, schede enciclopediche, commenti automatici di valutazione
+  if (/^(weekly recap|recap|week in review)|\bshould know\b|could be \d+% (under|over)valued|investment case|\| history|company profile|stock price, news, quote|fairly valued|\?\s*$/i.test(title)) return { neg: [], pos: [], rum: false, rif: true };
+  const guida = /\b(guidance|outlook|forecast|previsioni)\b|\b(target|stime) 20\d\d\b|\b20\d\d (earnings |profit |eps )?(target|goal)s?\b|\b(earnings|profit) (target|goal)s?\b/i.test(title);
+  const credito = /\b(moody'?s|s&p global ratings|fitch|dbrs)\b|\b(baa\d|aa\d|investment grade|credit rating)\b/i.test(title);
+  const mantiene = /\b(maintains?|keeps?|reiterates?|confirms?|conferma)\b/i.test(title);
+  const neg = NEG.filter(([c, re]) => {
+    if (!re.test(title)) return false;
+    if (c === 'indagine o causa' && chiusa) return false;
+    if (c === 'conti sotto le attese' && guida) return false; // e la guidance, non il trimestre: va in "previsioni tagliate"
+    if (c === 'previsioni tagliate' && /\banalysts?\b|fair value|estimates? (cut|lowered) by/i.test(title)) return false; // stime degli analisti, non della societa
+    if (c === 'crollo' && /\b(bounce|rebound|recover|rall(y|ie)|jump|soar|surge|rimbalz|recuper)\w*/i.test(title)) return false;
+    if (c === 'crollo') { const p = title.match(/(\d+(?:[.,]\d+)?)\s?%/); if (p && parseFloat(p[1].replace(',', '.')) < 10) return false; }
+    if (c === 'declassato' && credito) return false;
+    if (c === 'obiettivo tagliato' && mantiene && /\b(buy|outperform|overweight|accumulate|acquistare)\b/i.test(title)) return false; // taglio con giudizio positivo confermato: neutro
+    if (c === 'vendite dei dirigenti' && /trading plan|10b5-1|form 144|plans to sell|sell-to-cover|to cover taxes|tax withholding|option exercise/i.test(title)) return false;
+    if (c === 'vendite dei dirigenti') { const m = title.match(/\$\s?([\d,.]+)\s?(k|m|million|mln|b|billion)?/i); if (m) { let v = parseFloat(m[1].replace(/,/g, '')); const u = (m[2] || '').toLowerCase(); v *= u === 'k' ? 1e3 : /^m/.test(u) ? 1e6 : /^b/.test(u) ? 1e9 : 1; if (v < 5e6) return false; } }
+    return true;
+  }).map(([c]) => c);
+  if (guida && /\b(miss(es|ed)?|disappoint\w*|below|weak(er)?|delud\w*|sotto)\b/i.test(title) && !neg.includes('previsioni tagliate')) neg.push('previsioni tagliate');
+  const pos = POS.filter(([c, re]) => {
+    if (!re.test(title)) return false;
+    if (c === 'promosso' && (credito || /\bupgrades?\s+(profit|profits|earnings|outlook|guidance|forecast)/i.test(title))) return false;
+    if (c === 'obiettivo alzato' && mantiene && /\b(hold|neutral|sector perform|market perform|equal ?weight|in line)\b/i.test(title)) return false;
+    if (c === 'riacquisto di azioni' && /royalty|\bnsr\b|\bbonds?\b|\bnotes\b|\bdebt\b|progress|update|transactions? in own shares|complet(e|es|ed)|conclude|tranche|weekly|avanzamento|azioni proprie.*(settimana|periodo)/i.test(title)) return false;
+    return true;
+  }).map(([c]) => c);
+  // variazioni dell'obiettivo sotto il 5%: nessun fatto
+  const vt = title.match(/\bto\s*[\$€£]?\s?([\d.,]+)\s*(?:from|da)\s*[\$€£]?\s?([\d.,]+)/i);
+  if (vt) { const a = parseFloat(vt[1].replace(/,/g, '')), b = parseFloat(vt[2].replace(/,/g, '')); if (a > 0 && b > 0 && Math.abs(a / b - 1) < 0.05) { for (const L of [neg, pos]) for (const c of ['obiettivo tagliato', 'obiettivo alzato']) { const i = L.indexOf(c); if (i >= 0) L.splice(i, 1); } } }
   return { neg, pos, rum: RUM.test(title) };
 }
 const normTit = (s) => String(s || '').toLowerCase().replace(/\s+-\s+[^-]{2,60}$/, '').replace(/[^a-z0-9àèéìòù ]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
@@ -158,18 +188,34 @@ const STOPN = new Set(['inc', 'corp', 'corporation', 'company', 'co', 'plc', 'lt
 function chiavi(nome, s) {
   const w = String(nome || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9& ]/g, ' ').split(/\s+/).filter((x) => x.length >= 3 && !STOPN.has(x));
   const k = w.slice(0, 2); const t = String(s || '').split('.')[0];
-  return { k, t: t && t.length >= 2 ? t.toUpperCase() : null };
+  // sigla delle prime parole (British American Tobacco -> BAT), cercata come parola intera
+  const p = String(nome || '').replace(/[^A-Za-z ]/g, ' ').split(/\s+/).filter((x) => x.length > 1 && !STOPN.has(x.toLowerCase()));
+  const sig = p.length >= 3 ? p.slice(0, 3).map((x) => x[0]).join('').toUpperCase() : null;
+  return { k, t: t && t.length >= 2 ? t.toUpperCase() : null, sig };
 }
 function parla(title, ch) {
   if (!ch) return true;
+  // ticker diverso fra parentesi, es. «Blue Owl Capital Inc. (OWL)» per Blue Owl Capital Corporation (OBDC)
+  const tp = [...title.matchAll(/\((?:NYSE|NASDAQ|Nasdaq|NYSEARCA|TSX|LSE|XETRA|ETR)?:?\s?([A-Z]{1,5})(?:\.[A-Z]{1,3})?\)/g)].map((m) => m[1]);
+  if (tp.length && ch.t && !tp.includes(ch.t.replace(/-.*/, ''))) return false;
   if (ch.t && new RegExp('(^|[^A-Za-z0-9])\\$?' + ch.t.replace(/[^A-Z0-9]/g, '\\$&') + '([^A-Za-z0-9]|$)').test(title)) return true;
+  if (ch.sig && new RegExp('(^|[^A-Za-z])' + ch.sig + '([^A-Za-z]|$)').test(title)) return true;
   const t = title.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   return ch.k.length ? ch.k.some((w) => t.includes(w)) : true;
 }
 function fatti(news, sec, ch) {
   const da = Date.now() - 10 * 864e5, cat = new Map();
-  const add = (tipo, c, src, t, title) => { const k = tipo + '|' + c; const z = cat.get(k) || { tipo, cat: c, fonti: new Set(), t: 0, titoli: [] }; z.fonti.add(src); z.t = Math.max(z.t, t); if (z.titoli.length < 3) z.titoli.push(title); cat.set(k, z); };
-  for (const n of news) { if (!(n.t >= da) || !parla(n.title, ch)) continue; for (const c of n.cls.neg) add('neg', c, normSrc(n.src) || n.via, n.t, n.title); for (const c of n.cls.pos) add('pos', c, normSrc(n.src) || n.via, n.t, n.title); }
+  // data del fatto = primo titolo dell'evento (una notizia vecchia rilanciata non ringiovanisce il fatto)
+  const add = (tipo, c, src, t, title) => { const k = tipo + '|' + c; const z = cat.get(k) || { tipo, cat: c, fonti: new Set(), t: Infinity, titoli: [] }; z.fonti.add(src); z.t = Math.min(z.t, t); if (z.titoli.length < 3) z.titoli.push(title); cat.set(k, z); };
+  const NOGIORN = /britannica|wikipedia|investopedia|stockanalysis|macrotrends|companiesmarketcap/i;
+  for (const n of news) {
+    if (!(n.t >= da) || !parla(n.title, ch) || NOGIORN.test(n.src || '')) continue;
+    // crollo: il soggetto deve essere la societa (nome prima del verbo), non «Credo Sinks as Marvell launches...»
+    if (n.cls.neg.includes('crollo') && ch && ch.k.length) {
+      const t = n.title.toLowerCase(), iv = t.search(/plunge|plummet|tumble|sink|slump|crash|nosedive|tank|fall|drop|crolla|affonda|tonfo|scivola/), iw = Math.min(...ch.k.map((w) => { const i = t.indexOf(w); return i < 0 ? 1e9 : i; }), ch.t ? (n.title.indexOf(ch.t) < 0 ? 1e9 : n.title.indexOf(ch.t)) : 1e9);
+      if (!(iw < iv)) n.cls = Object.assign({}, n.cls, { neg: n.cls.neg.filter((c) => c !== 'crollo') });
+    }
+    for (const c of n.cls.neg) add('neg', c, normSrc(n.src) || n.via, n.t, n.title); for (const c of n.cls.pos) add('pos', c, normSrc(n.src) || n.via, n.t, n.title); }
   // documenti SEC (9/12): 424B3 e S-3 sono programmi di titoli o registrazioni generiche, l'8-K 5.02 copre anche nomine e
   // compensi -> non contano da soli. 424B5 conta come emissione solo per chi ne deposita al massimo 2 al mese (le banche
   // ne depositano decine per le obbligazioni strutturate). Un fatto per tipo, non uno per documento.
@@ -225,7 +271,7 @@ async function uno(isin, nomeTR, vecchio, mappa) {
     }
   }
   // notizie: piu spesso dei dati degli analisti
-  const notVecchie = vecchio && vecchio.s === s && vecchio.tn && Date.now() - vecchio.tn < ETA.notizie && vecchio.regole === 2;
+  const notVecchie = vecchio && vecchio.s === s && vecchio.tn && Date.now() - vecchio.tn < ETA.notizie && vecchio.regole === 3;
   if (notVecchie) Object.assign(out, { news: vecchio.news, fatti: vecchio.fatti, sec: vecchio.sec, tn: vecchio.tn });
   else {
     let news = [];
@@ -242,7 +288,7 @@ async function uno(isin, nomeTR, vecchio, mappa) {
     const ch = chiavi(out.nome || nomeTR, s);
     out.fatti = fatti(news, sec, ch);
     out.news = news.slice(0, 20).map((n) => [n.t, n.src || n.via, n.title.slice(0, 200), n.cls.neg.concat(n.cls.pos.map((c) => '+' + c)).concat(n.cls.rum ? ['indiscrezione'] : []).concat(n.cls.spam ? ['pubblicita legale'] : []).concat(parla(n.title, ch) ? [] : ['altra societa']).join(','), n.url, n.via]);
-    out.regole = 2;
+    out.regole = 3;
     out.sec = sec;
     out.tn = Date.now();
   }
@@ -256,7 +302,7 @@ const ric = readJ('esterni-richieste.json', { isin: {} });
 const lista = arg.length ? arg.map((i) => [i, '', 0]) : Object.entries(ric.isin || {}).map(([i, z]) => [i, z.nome || '', z.pr || 0]);
 lista.sort((a, b) => b[2] - a[2]); // prima portafoglio e preferiti, poi i primi della classifica, poi il resto
 const db = readJ('esterni.json', { t: 0, dati: {} }), mappa = readJ('esterni-mappa.json', {});
-const daFare = lista.filter(([i]) => { const o = db.dati[i]; return !o || !o.td || Date.now() - o.td > ETA.dati || !o.tn || Date.now() - o.tn > ETA.notizie || o.regole !== 2 || o.err; });
+const daFare = lista.filter(([i]) => { const o = db.dati[i]; return !o || !o.td || Date.now() - o.td > ETA.dati || !o.tn || Date.now() - o.tn > ETA.notizie || o.regole !== 3 || o.err; });
 log('giro: ' + daFare.length + ' da aggiornare su ' + lista.length);
 let fatti0 = 0, errori = 0, ultimoSalvo = Date.now();
 const salva = () => { db.t = Date.now(); writeJ('esterni.json', db); writeJ('esterni-mappa.json', mappa); try { fs.utimesSync(LOCK, new Date(), new Date()); } catch (e) { /* lock */ } };

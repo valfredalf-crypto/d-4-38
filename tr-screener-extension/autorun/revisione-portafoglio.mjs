@@ -13,7 +13,7 @@ const tidy=s=>String(s||'').replace(/[\r\n\t]+/g,' ').trim();
 const fresh=(t,at,ttl)=>Number.isSafeInteger(t)&&t<=at+1000&&t>=at-ttl;
 function provenScreen(screen,label) {
  return screen && screen.verified===true && tidy(screen.name).toLowerCase()===label.toLowerCase() &&
-   typeof screen.id==='string' && !!screen.id && Array.isArray(screen.rows);
+   ((typeof screen.id==='string' && !!screen.id) || (screen.source==='authenticated_rendered_screen' && screen.uiEvidence?.at===screen.membershipAsOf)) && Array.isArray(screen.rows);
 }
 async function external(module,fn,params,empty) {
  try {return await (await import(module))[fn](params) || empty;} catch {return empty;}
@@ -108,10 +108,13 @@ export async function buildReview({source,refs,market,markets,context,asOf,root,
   }
   positions.push({isin:p.id,name:tidy(p.name||p.id),action,detail,alternative,marketValueEUR:p.marketValueEUR,weightPct:weight*100,sourceScenario:candidate});
  }
- const news=(Array.isArray(context?.items)?context.items:[]).filter(item=>{
+ const datedNews=(Array.isArray(context?.items)?context.items:[]).filter(item=>{
    const t=typeof item.publishedAt==='number'?item.publishedAt:Date.parse(item.publishedAt);
    return fresh(t,asOf,7*86400000) && typeof item.url==='string' && /^https:\/\//.test(item.url) && item.source && item.title;
- }).sort((a,b)=>Number(!!b.isin)-Number(!!a.isin) || new Date(b.publishedAt)-new Date(a.publishedAt)).slice(0,3);
+ }).sort((a,b)=>Number(!!b.isin)-Number(!!a.isin) || new Date(b.publishedAt)-new Date(a.publishedAt));
+ const sources=new Set();
+ const distinct=datedNews.filter(n=>!sources.has(n.source)&&sources.add(n.source));
+ const news=[...distinct,...datedNews.filter(n=>!distinct.includes(n))].slice(0,3);
  const bookCoverage=allowedRows.filter(r=>fresh(r.quoteAt,asOf,120000)).length;
  const summary=!panelOK||!valid?'Portafoglio da aggiornare dal PC.':(recent?'Portafoglio letto dal PC. ':'Ultimo portafoglio disponibile. ')+
   held.length+' posizioni, titoli '+euro(total)+'. '+(cash===null?'Liquidità non rilevata.':'Saldo '+euro(cash)+', spendibile '+euro(Math.max(cash,0))+'.');

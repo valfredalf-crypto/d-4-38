@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {readHeldScenario} from './balanced-holdings.mjs';
 
 const HORIZON=365, CAPITAL=5000, BOOK_AGE=120000;
 const finite=Number.isFinite;
@@ -27,7 +28,7 @@ function alertIsins(tag,body,positions) {
   }))];
 }
 function newMoneyRows(market,excluded,now) {
-  const normalized=(Array.isArray(market?.rows)?market.rows:[]).filter(r=>r && isinOK(r.isin) && !excluded.has(r.isin) &&
+  const normalized=(Array.isArray(market?.rows)?market.rows:[]).map(r=>r&&Object.hasOwn(r,'probabilityPct')?{...r,probability:r.probabilityPct/100}:r).filter(r=>r && isinOK(r.isin) && !excluded.has(r.isin) &&
     clean(r.name,75) && r.capitalEUR===CAPITAL && r.exchange==='TIB' && recent(r.quoteAt,now,BOOK_AGE) &&
     finite(r.netEUR)&&r.netEUR>0 && finite(r.p10EUR) && r.p10EUR>=-CAPITAL && r.p10EUR<=r.netEUR &&
     finite(r.probability) && r.probability>.5 && r.probability<=1 &&
@@ -90,6 +91,10 @@ export async function resolveRivaluta({tag,body='',root,now=Date.now,readPortfol
   const proposal=held?await replacement(source,held,rows,asOf).catch(()=>null):null;
   if(proposal)return {...meta,...proposal};
   const r=rows[0];
-  return {...meta,kind:'new_money',quality:r.validation,toIsin:r.isin,name:clean(r.name,75),capitalEUR:CAPITAL,netEUR:round(r.netEUR),p10EUR:round(r.p10EUR),
+  const sourceScenario=held&&root?await readHeldScenario(root,held.id,asOf,r.quoteAt):null;
+  return {...meta,kind:'new_money',quality:r.validation,exchange:r.exchange,venueVerified:true,
+    ...(sourceScenario?{sourceScenario}:{}),
+    ...(Number.isInteger(r.sri)?{sri:r.sri}:{}),...(Number.isFinite(r.recommendedYears)?{recommendedYears:r.recommendedYears}:{}),
+    ...(['global_multi_asset','global_bond','global_equity'].includes(r.assetClass)?{class:r.assetClass}:{}),toIsin:r.isin,name:clean(r.name,75),capitalEUR:CAPITAL,netEUR:round(r.netEUR),p10EUR:round(r.p10EUR),
     probability:r.probability,quoteAt:r.quoteAt,fitAt:r.fitAt,reason:clean(motive+' Confronto per nuova liquidità, senza vendere la posizione.',180)};
 }

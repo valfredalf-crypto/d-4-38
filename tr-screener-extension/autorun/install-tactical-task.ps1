@@ -12,7 +12,7 @@ if ($Workload -eq 'Balanced') {
     $taskName = 'TR-Segnali-Candidati-Bilanciati-1min'
     $entry = Join-Path $NativeDirectory 'balanced-candidates.mjs'
     $arguments = '"' + $entry + '" --refresh'
-    $dependencies = @('collect-market.mjs', 'tactical-account-venues.mjs', 'balanced-products.json', 'algsto-model.cjs')
+    $dependencies = @('collect-market.mjs', 'tactical-account-venues.mjs', 'balanced-holdings.mjs', 'balanced-products.json', 'algsto-model.cjs')
     $deadline = New-TimeSpan -Seconds 55
     $description = 'TR Segnali. Aggiorna i prezzi e le stime degli ETF per le proposte bilanciate.'
 } else {

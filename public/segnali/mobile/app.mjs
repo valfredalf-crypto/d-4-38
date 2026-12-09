@@ -96,7 +96,7 @@ function showTargetPerformance(card,scenario,historical=false){
   for(const [key,label] of targetHorizons){
     const r=records.find(x=>x?.horizon===key),c=r?.comparison;
     const th=node('th',label);th.scope='col';th.dataset.horizon=key;head.append(th);
-    if(r?.quality==='exploratory'){
+    if(r?.quality==='exploratory' || (key==='3y' && (c?.heldStatus==='available'||c?.status==='available'))){
       th.append(node('small','Esplorativa','meta'));
       if(Number.isSafeInteger(r.walkForwardCount))th.append(node('small','Verifiche fuori campione: '+r.walkForwardCount,'meta'));
       if(Number.isSafeInteger(r.nonOverlappingOutcomes))th.append(node('small','Intervalli non sovrapposti: '+r.nonOverlappingOutcomes,'meta'));

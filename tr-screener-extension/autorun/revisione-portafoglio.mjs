@@ -1,0 +1,110 @@
+// Read-only portfolio review. The private snapshot and the full audit stay on this PC.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+const nativeRoot = path.dirname(fileURLToPath(import.meta.url));
+const HALF_HOUR = 1800000;
+const names = ['ETF selezione 2','Azioni selezione 2'];
+const euro = n => new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR'}).format(n);
+const pct = n => new Intl.NumberFormat('it-IT',{maximumFractionDigits:1}).format(n)+'%';
+const finite=Number.isFinite;
+const tidy=s=>String(s||'').replace(/[\r\n\t]+/g,' ').trim();
+const fresh=(t,at,ttl)=>Number.isSafeInteger(t)&&t<=at+1000&&t>=at-ttl;
+function provenScreen(screen,label) {
+ return screen && screen.verified===true && tidy(screen.name).toLowerCase()===label.toLowerCase() &&
+   typeof screen.id==='string' && !!screen.id && Array.isArray(screen.rows);
+}
+async function external(module,fn,params,empty) {
+ try {return await (await import(module))[fn](params) || empty;} catch {return empty;}
+}
+export async function buildReview({source,refs,market,context,asOf,root,resolve,readHeld}){
+ const slotAt=asOf-asOf%HALF_HOUR;
+ const sourceAt=source?.source?.collectedAt;
+ const stamped=Number.isSafeInteger(sourceAt) && sourceAt<=asOf+1000;
+ const panelOK=stamped && ['trade-republic-session','trade-republic-export'].includes(source?.source?.kind) &&
+   (source.source.portfolioWidgetComplete===true || source.source.portfolioComplete===true);
+ const rows=panelOK && Array.isArray(source.positions)?source.positions:[];
+ const valid=rows.length<=500 && rows.every(p=>p && typeof p.id==='string' && finite(p.marketValueEUR) && p.marketValueEUR>=0) &&
+   new Set(rows.map(p=>p.id)).size===rows.length;
+ const held=valid?rows:[];
+ const recent=panelOK && valid && fresh(sourceAt,asOf,900000);
+ const cash=panelOK && finite(source.cashEUR)?source.cashEUR:null;
+ const total=held.reduce((s,p)=>s+p.marketValueEUR,0);
+ const maxWeight=source?.constraints?.maxPositionWeight;
+ const limit=finite(maxWeight)&&maxWeight>0&&maxWeight<=1?maxWeight:.15;
+ const available=new Map(),screenCoverage={}, ids=new Map();
+ for(const name of names){
+  const screen=refs?.screens?.find(s=>provenScreen(s,name));
+  if(!screen){screenCoverage[name]='scheda non verificata';continue;}
+  const rawStamp=screen.membershipAsOf??refs.snapshotAt??refs.asOf;
+  const stamp=typeof rawStamp==='string'?Date.parse(rawStamp):rawStamp;
+  if(!fresh(stamp,asOf,24*3600000)){screenCoverage[name]='appartenenza da aggiornare';continue;}
+  const unique=new Set(screen.rows.map(p=>p.isin).filter(Boolean));
+  for(const id of unique){if(!ids.has(id))ids.set(id,[]);ids.get(id).push(name);}
+  available.set(name,screen);
+  const label=n=>Number.isSafeInteger(n)&&n>=0?n:'n.d.';
+  screenCoverage[name]=unique.size+' ISIN verificati su '+label(screen.expected)+' attesi; '+label(screen.ranked)+' con stima alla fonte';
+ }
+ const allowedRows=(market?.rows||[]).filter(r=>ids.has(r.isin));
+ const checkedMarket={...market,rows:allowedRows,examined:allowedRows.length,reason:available.size?'Nessuna alternativa delle schede con dati comparabili, recenti e adatti al profilo.':'Appartenenza alle schede da verificare.'};
+ const readMarket=async()=>checkedMarket,readPortfolio=async()=>source;
+ const positions=[];
+ for(const p of held){
+  const weight=total>0?p.marketValueEUR/total:0;
+  let action=recent?(weight>limit?'Rivedi il peso':'Mantieni in osservazione'):'Aggiorna i dati';
+  let detail=euro(p.marketValueEUR)+' · '+pct(weight*100)+' dei titoli.';
+  if(recent && weight>limit)detail+=' Oltre il '+pct(limit*100)+' per strumento del profilo.';
+  if(!recent)detail+=' Ultima lettura disponibile; valutazione sospesa.';
+  let alternative=null;
+  if(recent && typeof resolve==='function'){
+   try{
+    const a=await resolve({tag:'tr-portafoglio-calo-'+p.id,root,now:()=>asOf,readPortfolio,readMarket});
+    if(a && ['switch','new_money'].includes(a.kind) && ids.has(a.toIsin) && allowedRows.some(r=>r.isin===a.toIsin)){
+     alternative={...a,sourceScreen:ids.get(a.toIsin).join(' / ')};
+     if(a.kind==='switch')action='Valuta la riallocazione';
+     detail+=' Alternativa da '+alternative.sourceScreen+'.';
+    } else if(a?.reason) detail+=' '+tidy(a.reason).slice(0,150);
+   } catch {detail+=' Confronto netto indisponibile.';}
+  }
+  let candidate=null;
+  if(recent && typeof readHeld==='function')try{candidate=await readHeld(root,p.id,asOf,asOf);}catch{}
+  if(candidate && finite(candidate.netEUR) && finite(candidate.p10EUR)){
+   detail+=' Scenario su 5.000 € nuovi a 1 anno: media '+euro(candidate.netEUR)+', 10° percentile '+euro(candidate.p10EUR)+'.';
+  }
+  positions.push({isin:p.id,name:tidy(p.name||p.id),action,detail,alternative,marketValueEUR:p.marketValueEUR,weightPct:weight*100,sourceScenario:candidate});
+ }
+ const news=(Array.isArray(context?.items)?context.items:[]).filter(item=>{
+   const t=typeof item.publishedAt==='number'?item.publishedAt:Date.parse(item.publishedAt);
+   return fresh(t,asOf,7*86400000) && typeof item.url==='string' && /^https:\/\//.test(item.url) && item.source && item.title;
+ }).sort((a,b)=>Number(!!b.isin)-Number(!!a.isin) || new Date(b.publishedAt)-new Date(a.publishedAt)).slice(0,3);
+ const bookCoverage=allowedRows.filter(r=>fresh(r.quoteAt,asOf,120000)).length;
+ const summary=!panelOK||!valid?'Portafoglio da aggiornare dal PC.':(recent?'Portafoglio letto dal PC. ':'Ultimo portafoglio disponibile. ')+
+  held.length+' posizioni, titoli '+euro(total)+'. '+(cash===null?'Liquidità non rilevata.':'Saldo '+euro(cash)+', spendibile '+euro(Math.max(cash,0))+'.');
+ const coverage=bookCoverage+' alternative delle due schede con book recente nel confronto. '+
+  (held.some(p=>p.costBasisKnown!==true)?'Costo fiscale mancante per una o più vendite. ':'')+
+  (news.length?'Notizie con fonte e data.':'Nessuna notizia recente verificata in questo ciclo.');
+ return {slotAt,asOf,sourceAt:stamped?sourceAt:null,positions,summary,coverage,news,screenCoverage,marketContext:context||null,portfolioFresh:recent};
+}
+export async function runReview({directory=nativeRoot,preview=false,now=Date.now}={}){
+ const root=path.join(directory,'push');
+ let source=null;try{source=JSON.parse(await fs.readFile(path.join(directory,'mobile','private','portfolio-source.json'),'utf8'));}catch{}
+ const initial=now();const positions=Array.isArray(source?.positions)?source.positions:[];
+ const [refs,market,context,engine,holding]=await Promise.all([
+  external('./screener-reference.mjs','readScreenReferences',{nativeRoot:directory,now:initial},{}),
+  external('./balanced-candidates.mjs','getBalancedCandidates',{root,asOf:initial,excludeIsins:positions.map(p=>p.id),capitalEUR:5000,deadlineMs:6500},{}),
+  external('./review-market-context.mjs','getReviewMarketContext',{nativeRoot:directory,positions,asOf:initial},{}),
+  import('./rivaluta-alternative.mjs').catch(()=>null),import('./balanced-holdings.mjs').catch(()=>null)
+ ]);
+ const asOf=now(),review=await buildReview({source,refs,market,context,asOf,root,resolve:engine?.resolveRivaluta,readHeld:holding?.readHeldScenario});
+ const dir=path.join(directory,'mobile','private','revisioni-portafoglio');await fs.mkdir(dir,{recursive:true,mode:0o700});
+ const file=path.join(dir,new Date(review.asOf).toISOString().replace(/:/g,'-')+'.json'),temp=file+'.'+process.pid+'.tmp';
+ await fs.writeFile(temp,JSON.stringify(review),{mode:0o600});await fs.rename(temp,file);
+ const result=preview?{status:'preview',sent:0}:await (await import('./portfolio-review-push.mjs')).sendPortfolioReview({root,review,now:asOf});
+ return {slotAt:review.slotAt,asOf,sourceAt:review.sourceAt,positions:review.positions.length,screens:review.screenCoverage,news:review.news.length,status:result.status,sent:result.sent,delivery:result};
+}
+if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+ try{
+  const result=await runReview({preview:process.argv.includes('--preview')});console.log(JSON.stringify(result));
+  if(!process.argv.includes('--preview') && !result.sent && !/already|duplicate|unchanged/i.test(result.status||''))process.exitCode=1;
+ }catch(error){console.error(tidy(error.message).slice(0,220));process.exitCode=1;}
+}

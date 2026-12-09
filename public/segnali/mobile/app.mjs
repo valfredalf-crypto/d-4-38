@@ -80,6 +80,11 @@ function showTargetPerformance(card,scenario){
     const coherent=same&&Number.isFinite(record?.netEUR)&&Number.isFinite(record?.netPct)&&Math.abs(record.netEUR*100/capital-record.netPct)<=.015+.5/capital;
     if(record?.status==='available' && coherent){
       if(Number.isFinite(record.quoteAt))quoteDates.add(record.quoteAt);
+      if(record.quality==='exploratory'){
+        th.append(node('small','Stima esplorativa','meta'));
+        if(Number.isSafeInteger(record.walkForwardCount))th.append(node('small',record.walkForwardCount+' verifiche fuori campione','meta'));
+        if(Number.isSafeInteger(record.nonOverlappingOutcomes))th.append(node('small',record.nonOverlappingOutcomes+' intervalli storici non sovrapposti','meta'));
+      }
       row.insertCell().textContent=euro(record.netEUR);
       row.insertCell().textContent=precisePct(record.netPct);
     }else{
@@ -91,6 +96,7 @@ function showTargetPerformance(card,scenario){
     }
   }
   box.append(table);
+  if(scenario.targetPerformance?.some?.(entry=>entry?.incomeBasis==='price_only'))box.append(node('p','Guadagno di prezzo dopo costi e imposte. I dividendi monetari sono esclusi.','meta'));
   if(quoteDates.size)box.append(node('p','Quotazione del titolo acquistato del '+when(Math.min(...quoteDates))+'.','meta'));
   card.append(box);
 }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.4.2
+// @version      5.4.3
 // @description  Screener Trade Republic per azioni ed ETF con netti attesi, rialzi osservati e schede Algsto su dati storici.
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -3122,7 +3122,7 @@
     selBar();
     return true;
   }
-  window.__trsortNetUi = { version: 'netmean-live-quality-5.4.2', capital: () => PG_CAP };
+  window.__trsortNetUi = { version: 'netmean-live-quality-5.4.3', capital: () => PG_CAP };
   const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
   // Cella: media netta in % ed euro, probabilita sullo stesso payoff e mediana distinta.
   const pgNetText = (z) => fmtN(z.g) + '% · ' + pgEur(z.g);
@@ -3296,6 +3296,12 @@
   const recentFeedStable = recentFeedBase + 'algsto-intraday/v1/';
   const recentFeedInitial = recentFeedBase + recentFeedPin + '/v1/';
   const recentFeedMaxAge = 4 * 86400000;
+  const recentSlotMs = 30 * 60000;
+  const recentSlotGraceMs = 3 * 60000;
+  const recentFailedSlots = new Set();
+  function recentSlotFile(slot) {
+    return 'slots/'+new Date(slot).toISOString().slice(0,16).replace(/[-:]/g,'')+'Z.json';
+  }
   let recentFeedRows = null, recentFeedAsOf = 0, recentFeedHash = '';
   let recentFeedPending = false, recentFeedNext = 0, recentFeedRestored = false;
 
@@ -3324,10 +3330,16 @@
     recentFeedRows=rows; recentFeedAsOf=at; recentFeedHash=index.sha256;
     observedColumnsChanged();
   }
-  async function recentReadVersion(base, now) {
-    const index=await algReadAsset(base+'index.json',null,null,16384);
+  async function recentReadVersion(base, now, slot = null) {
+    // A cached 404 for an unpublished path may outlive that collection. Retry under a fresh
+    // minute key; the publisher also purges the canonical pointer once the Git tree is visible.
+    const accessor = slot == null ? 'index.json' : recentSlotFile(slot) +
+      (recentFailedSlots.has(slot) ? '?retry='+Math.floor(now/60000) : '');
+    const index=await algReadAsset(base+accessor,null,null,16384);
     if(!recentFileDescriptor(index,now)) throw Error('indice intraday scaduto o non valido');
-    if(Date.parse(index.asOf)<recentFeedAsOf || index.sha256===recentFeedHash) return;
+    const at = Date.parse(index.asOf);
+    if(slot!==null && Math.floor(at/recentSlotMs)*recentSlotMs!==slot) throw Error('indice intraday di altra mezz’ora');
+    if(at<recentFeedAsOf || index.sha256===recentFeedHash) return;
     const res=await fetch(base+index.file,{credentials:'omit',referrerPolicy:'no-referrer'});
     if(!res.ok) throw Error('HTTP '+res.status);
     const limit=Math.ceil(index.size*1.5)+512;
@@ -3352,14 +3364,31 @@
           try {recentAdopt(saved.index,await recentReadBuffer(saved.bytes,saved.index));}
           catch { /* Re-fetch this snapshot if local cache verification fails. */ }
         }
-        const releaseAt=Date.parse('2026-12-09T18:39:09.516Z');
-        if(now>=releaseAt && now-releaseAt<=recentFeedMaxAge && recentFeedAsOf<releaseAt) {
-          try { await recentReadVersion(recentFeedInitial,now); }
-          catch { /* The mutable channel may still be reachable. */ }
-        }
       }
-      try { await recentReadVersion(recentFeedStable,now); }
-      catch { recentFeedNext=now+60000;if(!recentFeedRows) await recentReadVersion(recentFeedInitial,now); }
+      const current = Math.floor(now/recentSlotMs)*recentSlotMs, previous = current-recentSlotMs;
+      for(const slot of recentFailedSlots) if(slot < previous) recentFailedSlots.delete(slot);
+      const ready = now-current >= recentSlotGraceMs;
+      const candidates = ready ? [current,previous] : [previous];
+      let foundCurrent = false;
+      for(const slot of candidates) {
+        if(slot===previous && recentFeedAsOf>=previous) continue;
+        try {
+          await recentReadVersion(recentFeedStable,now,slot);
+          recentFailedSlots.delete(slot);
+          foundCurrent = slot===current;
+          break;
+        } catch { recentFailedSlots.add(slot); }
+      }
+      if(!foundCurrent) {
+        recentFeedNext = Math.min(now+60000, ready ? now+60000 : current+recentSlotGraceMs);
+        try { await recentReadVersion(recentFeedStable,now); }
+        catch { /* Older verified data remains visible while the channel catches up. */ }
+      }
+      const releaseAt=Date.parse('2026-12-09T18:39:09.516Z');
+      if(!recentFeedRows || now>=releaseAt && now-releaseAt<=recentFeedMaxAge && recentFeedAsOf<releaseAt) {
+        try { await recentReadVersion(recentFeedInitial,now); }
+        catch { recentFeedNext=Math.min(recentFeedNext,now+60000); }
+      }
     } catch {recentFeedNext=now+60000;} finally {recentFeedPending=false;}
   }
   function recentExchangeSample(row, minutes, now) {
@@ -3386,7 +3415,6 @@
       source:isBar ? source+' · chiusure barre '+step/60000+' min' : source+' · prezzo medio denaro/lettera',sourceStepMs:step,
       status:'last_verified',expiresAt:pair.toAt+recentFeedMaxAge,maxAgeMs:recentFeedMaxAge};
   }
-
   function pruneObserved(now) {
     if (now - observedPrunedAt < 300000) return;
     observedPrunedAt = now;
@@ -10763,9 +10791,37 @@ const ALGSTO_ENGINE = (() => {
   const algBoardVisible = () => ALG_BOARD_PATHS.has(algBoardPath());
   let algLastBoardPath;
   let algSeenHash = null, algFallback = null;
+  const algDialogHost='dialog[open],[aria-modal="true"],[role="dialog"],.gridDialog__widget,.gridDialog';
+  function algFrontWidget(widgets,strips,preferred) {
+    const modal=typeof CSS!=='undefined' && CSS.supports('selector(:modal)') ? [...document.querySelectorAll('dialog:modal')].at(-1) : null;
+    const visible=[];
+    for(let i=0;i<widgets.length;i++){
+      if(modal&&!modal.contains(widgets[i]))continue;
+      const rect=strips[i].getBoundingClientRect();
+      if(rect.width>0 && rect.height>0 && rect.right>0 && rect.left<innerWidth && rect.bottom>0 && rect.top<innerHeight)visible.push(i);
+    }
+    const expanded=visible.filter(i=>widgets[i].closest(algDialogHost));
+    const pool=expanded.length?expanded:visible;
+    return pool.includes(preferred)?preferred:pool.at(-1)??-1;
+  }
+  function algPresent(a) {
+    const panel=algPanel,scope=a.widget.closest('dialog[open]')||a.widget.closest('[aria-modal="true"],[role="dialog"]')||a.widget.closest('.gridDialog,.gridDialog__widget');
+    const supportsPopover=typeof panel.showPopover==='function';
+    const host=supportsPopover?a.widget:(scope || document.body);
+    if(panel.parentNode!==host)host.appendChild(panel);
+    panel.hidden=false;
+    if(supportsPopover){
+      panel.setAttribute('popover','manual');
+      if(!panel.matches(':popover-open')){
+        try { panel.showPopover(); }
+        catch {panel.removeAttribute('popover');}
+      }
+    }
+  }
   function algLayout() {
     const a=algActive; if(!a||!algPanel)return;
     if(!a.widget.isConnected || !a.group.isConnected || !algBoardVisible()) {algClose(false);return;}
+    if(!algPanel.isConnected)algPresent(a);
     const widget=a.widget.getBoundingClientRect(), group=a.group.getBoundingClientRect();
     const sourceTabs=a.widget===algFallback ? null : a.widget.querySelector('[role=radiogroup],[role=tablist]:not(.trsortAlgstoTabs)');
     const tabsBottom=sourceTabs?.getBoundingClientRect().bottom || 0;
@@ -10785,7 +10841,11 @@ const ALGSTO_ENGINE = (() => {
         algSeenHash=location.hash;
       }
     }
-    algActive=null; if(algPanel) algPanel.hidden=true;
+    algActive=null;
+    if(algPanel){
+      if(typeof algPanel.hidePopover==='function' && algPanel.hasAttribute('popover') && algPanel.matches(':popover-open'))algPanel.hidePopover();
+      algPanel.hidden=true;
+    }
   }
   function algOpen(widget,group,kind,index,remember=true) {
     if(!ALG_TABS[kind] || (algActive?.widget===widget && algActive.group===group && algActive.kind===kind))return;
@@ -10804,7 +10864,7 @@ const ALGSTO_ENGINE = (() => {
         history.replaceState(history.state,'',location.pathname+location.search+hash);algSeenHash=hash;
       }
     }
-    widget.classList.add('trsortAlgstoOpen'); algPanel.hidden=false;
+    widget.classList.add('trsortAlgstoOpen');algPresent(a);
     for(const b of group.querySelectorAll('[data-algsto-kind]')) b.setAttribute('aria-selected',String(b.dataset.algstoKind===kind));
     const c=algControls; c.heading.textContent=ALG_TABS[kind]; c.h.value=a.h;c.mode.value=a.mode;c.basis.value=a.basis;c.cap.value=String(PG_CAP);c.search.value='';c.only.checked=false;
     algLayout();algRender(a); algReadNativeFits();algLoadCatalog(kind); algLoadAssets(); algRank(a,Date.now());
@@ -10814,7 +10874,8 @@ const ALGSTO_ENGINE = (() => {
     const style=el('style',{textContent:`
       [data-algsto-kind]{font:inherit;background:transparent;color:inherit;border:0;border-bottom:2px solid transparent;padding:4px 8px;cursor:pointer;white-space:nowrap}
       [data-algsto-kind][aria-selected=true]{border-bottom-color:currentColor;font-weight:650}
-      #trsort-algsto{position:fixed;z-index:714;background:Canvas;color:CanvasText;box-sizing:border-box;overflow:auto;overscroll-behavior:contain;border:1px solid #8886;padding:8px;font:13px system-ui,sans-serif}
+      #trsort-algsto::backdrop{background:transparent;pointer-events:none}
+      #trsort-algsto{position:fixed;inset:auto;margin:0;max-width:none;max-height:none;z-index:2147483646;background:Canvas;color:CanvasText;box-sizing:border-box;overflow:auto;overscroll-behavior:contain;border:1px solid #8886;padding:8px;font:13px system-ui,sans-serif}
       #trsort-algsto[hidden]{display:none} #trsort-algsto h2{margin:0 12px 0 0;font:650 16px system-ui} #trsort-algsto p{margin:6px 0;max-width:95ch}
       #trsort-algsto .alg-controls,#trsort-algsto .alg-pages{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap}
       #trsort-algsto label{display:inline-flex;align-items:center;gap:4px} #trsort-algsto button,#trsort-algsto select,#trsort-algsto input{font:inherit;max-width:100%;padding:4px} #trsort-algsto input[type=number]{width:75px}
@@ -10845,9 +10906,10 @@ const ALGSTO_ENGINE = (() => {
     const sort=el('button',{type:'button',textContent:'Netto atteso € ↓'});sort.setAttribute('aria-label','Ordina per netto atteso in euro');sort.onclick=()=>{const a=algActive;if(a){a.order=a.order==='asc'?'desc':'asc';a.page=0;algRender(a);}};
     ['#','Strumento','ISIN','Prezzo di riferimento','Data e ora prezzo','Prezzo stimato','Rialzo prezzo atteso','Netto atteso € ↓','Netto atteso %','Prob. utile netto','P10 netto',...ALG_OBS_WINDOWS.map(([,label])=>'Rialzo osservato '+label),'Storico verificato','Copertura del modello','Verifica passata','Netto previsto allora','Netto osservato','Scarto'].forEach((label,i)=>{const th=el('th',{textContent:label});th.setAttribute('scope','col');if(i===3)priceHeading=th;if(i===4)timeHeading=th;if(i===7){th.replaceChildren(sort);}hr.appendChild(th);});
     head.appendChild(hr);const body=el('tbody');table.appendChild(head);table.appendChild(body);panel.appendChild(el('div',{className:'alg-table'},[table]));
-    const empty=el('p');panel.appendChild(empty);document.body.appendChild(panel);
+    const empty=el('p');panel.appendChild(empty);
     algControls={heading,h,mode,basis,cap,search,only,status,basisNote,page,prev,next,body,empty,priceHeading,timeHeading,sort};
-    for(const event of ['click','mousedown','keydown','wheel']) panel.addEventListener(event,e=>e.stopPropagation());
+    for(const event of ['click','mousedown','wheel'])panel.addEventListener(event,e=>e.stopPropagation());
+    panel.addEventListener('keydown',e=>{if(e.key!=='Escape')e.stopPropagation();});
   }
   function algNativeKind(node) {
     const text=String(node?.labels?.[0]?.textContent || node?.closest?.('label')?.textContent || node?.textContent || '').trim().toLowerCase();
@@ -10917,14 +10979,23 @@ const ALGSTO_ENGINE = (() => {
     }
     const strips=widgets.map(algMount);
     if(algActive&&(!algActive.widget.isConnected||!algActive.group.isConnected))algClose(false);
-    if(widgets.length && location.hash!==algSeenHash){
+    const current=algActive?widgets.indexOf(algActive.widget):-1;
+    const front=algFrontWidget(widgets,strips,current);
+    if(algActive && front!==current){
+      if(front<0)algClose(false);
+      else algOpen(widgets[front],strips[front],algActive.kind,front,false);
+    }
+    if(front>=0 && location.hash!==algSeenHash){
       algSeenHash=location.hash;
       const direct=ALG_HASH[algSeenHash];
-      if(direct)algOpen(widgets[0],strips[0],direct,0);
+      if(direct)algOpen(widgets[front],strips[front],direct,front);
     }
-    if(!algActive && widgets.length){
+    if(!algActive && front>=0){
       let prev=null;try{prev=JSON.parse(algRead('open.'+algBoardPath(),'null'));}catch{}
-      if(prev && ALG_TABS[prev.kind] && widgets[prev.index])algOpen(widgets[prev.index],strips[prev.index],prev.kind,prev.index,false);
+      if(prev && ALG_TABS[prev.kind]){
+        const index=algFrontWidget(widgets,strips,prev.index);
+        if(index>=0)algOpen(widgets[index],strips[index],prev.kind,index,false);
+      }
     }
     const a=algActive;if(!a)return;algLayout();if(algActive!==a)return;
     const now=Date.now();algLoadAssets();algLoadCatalog(a.kind);algRank(a,now);algRefreshHistory(a,now);

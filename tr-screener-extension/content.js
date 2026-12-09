@@ -7188,13 +7188,20 @@
   // per ogni Screener visibile: [widget, contenitore delle righe o null]
   function hbTabelle() {
     const out = [];
-    for (const w of document.querySelectorAll('.widgetScreener')) {
-      let sc = null, vista = false, n = 0;
+    // Screener a schermo intero: il widget della bacheca resta sotto il dialogo; conta solo quello del dialogo
+    const dlg = document.querySelectorAll('.gridDialog__widget .widgetScreener');
+    for (const w of dlg.length ? dlg : document.querySelectorAll('.widgetScreener')) {
+      if (!hbVis(w)) continue;
+      let sc = null, vista = false, giri = 0;
+      const prov = new Set(); // una prova per colonna: le celle della colonna bloccata vengono tutte prima delle altre
       for (const c of w.querySelectorAll('[role="gridcell"][data-column-id]')) {
+        if (++giri > 3000) break;
+        const k = c.getAttribute('data-column-id');
+        if (prov.has(k)) continue;
         if (!hbVis(c)) continue;
-        vista = true;
-        sc = hbScroller(c, w); // la prima colonna puo essere bloccata a sinistra: si prova con le celle successive
-        if (sc || ++n >= 40) break;
+        vista = true; prov.add(k);
+        sc = hbScroller(c, w);
+        if (sc || prov.size >= 40) break;
       }
       if (vista) out.push([w, sc]);
     }
@@ -7217,15 +7224,15 @@
         }, { passive: true });
         sc.addEventListener('scroll', () => { if (Math.abs(bar.scrollLeft - sc.scrollLeft) > 1) bar.scrollLeft = sc.scrollLeft; }, { passive: true });
         HB.set(sc, o);
+        hbAscolta();
       }
+      o.w = w;
       // intestazioni in un contenitore a parte (tabella a sezioni): scorrono insieme alle righe
       const hc = [...w.querySelectorAll('[role="columnheader"][data-column-id]')].find((h) => !sc.contains(h) && hbVis(h) && hbScroller(h, w));
       const head = hc ? hbScroller(hc, w) : null;
       o.head = head && head !== sc && !head.contains(sc) ? head : null;
-      const r = sc.getBoundingClientRect(), wr = w.getBoundingClientRect();
-      const left = Math.max(r.left, 0), right = Math.min(r.right, innerWidth), basso = Math.min(r.bottom, wr.bottom, innerHeight);
       const b = o.bar;
-      b.style.left = left + 'px'; b.style.width = Math.max(40, right - left) + 'px'; b.style.top = Math.max(0, basso - 16) + 'px';
+      hbPosa(sc, o);
       b.style.display = 'block';
       // corsa della barra = corsa delle righe, qualunque sia la larghezza della barra
       o.inner.style.width = Math.max(1, sc.scrollWidth - sc.clientWidth + b.clientWidth) + 'px';
@@ -7235,6 +7242,29 @@
       if (vivi.has(sc)) continue;
       if (!sc.isConnected) { o.bar.remove(); HB.delete(sc); } else o.bar.style.display = 'none';
     }
+  }
+  // posizione: sotto le righe se nel widget e sullo schermo c'e posto, altrimenti sul bordo basso visibile delle righe
+  function hbPosa(sc, o) {
+    const r = sc.getBoundingClientRect(), wr = o.w ? o.w.getBoundingClientRect() : r;
+    const left = Math.max(r.left, 0), right = Math.min(r.right, innerWidth), lim = Math.min(wr.bottom, innerHeight);
+    const top = r.bottom + 16 <= lim ? r.bottom : Math.min(r.bottom, lim) - 16;
+    const b = o.bar;
+    b.style.left = left + 'px'; b.style.width = Math.max(40, right - left) + 'px'; b.style.top = Math.max(0, top) + 'px';
+  }
+  // scorrimento verticale e ridimensionamento: la barra segue subito la tabella (non solo al giro dei 0,7 s)
+  let hbAsc = false, hbRaf = 0;
+  function hbAscolta() {
+    if (hbAsc) return;
+    hbAsc = true;
+    const go = () => {
+      if (hbRaf) return;
+      hbRaf = requestAnimationFrame(() => {
+        hbRaf = 0;
+        for (const [sc, o] of HB) { if (o.bar.style.display === 'block' && sc.isConnected) { try { hbPosa(sc, o); } catch (e) { /* al giro dopo */ } } }
+      });
+    };
+    addEventListener('scroll', go, { capture: true, passive: true });
+    addEventListener('resize', go, { passive: true });
   }
   // stato per la verifica: [scheda, barra]
   function hbStato() {

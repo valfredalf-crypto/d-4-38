@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$NativeDirectory=$PSScriptRoot,[string]$ReportName,[switch]$AdoptPreparedDraft)
+param([string]$NativeDirectory=$PSScriptRoot,[string]$ReportName,[switch]$AdoptPreparedDraft,[string]$RecoveryLink,[string]$ExpectedReportSHA256)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 Add-Type -AssemblyName UIAutomationClient
@@ -17,7 +17,7 @@ $cfg=Get-Content (Join-Path $private 'email-settings.json') -Encoding UTF8 -Raw 
 if($cfg.enabled -ne $true -or $cfg.provider -ne 'gmail-web' -or $cfg.sender -notmatch '^[A-Z0-9._%+-]+@gmail\.com$' -or $cfg.recipient -ne $cfg.sender){throw 'Private Gmail configuration unavailable'}
 [IO.Directory]::CreateDirectory($out)|Out-Null
 $tick=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-if($ReportName -and $ReportName -match '^report-pc-(\d{13})\.txt$'){
+if($ReportName -and $ReportName -match '^report(?:final)?-pc-(\d{13})\.txt$'){
  $reportTick=[int64]$Matches[1]
  if($reportTick -gt $tick -or $tick-$reportTick -gt 1800000){throw 'Immediate report timestamp outside allowed interval'}
  $tick=$reportTick
@@ -32,6 +32,7 @@ $transport=$null
 $phase='before_send'
 function SaveState($status,$detail){
  $record=[ordered]@{slotAt=$slot;status=$status;detail=$detail;report=$script:chosen;sha256=$script:digest;subject=$script:subject;updatedAt=[DateTimeOffset]::UtcNow.ToString('o')}
+ if($script:recoveredFrom){$record['recoveredFromReport']=$script:recoveredFrom;$record['recoveredFromSHA256']=$script:recoveredFromSHA;$record['bodySHA256']=$script:bodyHash}
  $temp=$state+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
  [IO.File]::WriteAllText($temp,($record|ConvertTo-Json -Compress),$utf8)
  if([IO.File]::Exists($state)){[IO.File]::Replace($temp,$state,$state+'.previous',$true)}else{[IO.File]::Move($temp,$state)}
@@ -110,7 +111,7 @@ function Compose($w){
 }
 function PickReport {
  if($ReportName){
-  if($ReportName -notmatch '^report-pc-(\d{13})\.txt$'){throw 'Unexpected explicit report name'}
+  if($ReportName -notmatch '^report(?:final)?-pc-(\d{13})\.txt$'){throw 'Unexpected explicit report name'}
   $t=[int64]$Matches[1]
   if($t -lt $slot -or $t -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()){throw 'Explicit report outside this period'}
   $snapPath=Join-Path $reports ('snapshot-pc-'+$t+'.json')
@@ -143,6 +144,19 @@ try{
  if($body -notmatch '^TR Segnali' -or $body.Length -lt 120 -or $body.Length -gt 300000){throw 'Invalid review text'}
  $rome=[TimeZoneInfo]::ConvertTime($slotTime,[TimeZoneInfo]::FindSystemTimeZoneById('W. Europe Standard Time'))
  $script:subject='TR Segnali | Revisione portafoglio '+$rome.ToString('dd/MM/yyyy HH:mm')+' Roma | '+$slotId
+ if($RecoveryLink -or $ExpectedReportSHA256){
+  if(!$ReportName -or $RecoveryLink -notmatch '^https://drive\.google\.com/file/d/[A-Za-z0-9_-]+/view(?:\?usp=drivesdk)?$' -or $ExpectedReportSHA256 -notmatch '^[a-fA-F0-9]{64}$' -or $digest -ne $ExpectedReportSHA256){throw 'Recovery report identity unconfirmed'}
+  if(!$old -or $old.status -ne 'before_send_failed'){throw 'Recovery requires an original unsent receipt'}
+  $script:recoveredFrom=if($old.recoveredFromReport){$old.recoveredFromReport}else{$old.report}
+  $script:recoveredFromSHA=if($old.recoveredFromSHA256){$old.recoveredFromSHA256}else{$old.sha256}
+  $localReport=[TimeZoneInfo]::ConvertTime([DateTimeOffset]::FromUnixTimeMilliseconds($reportTick),[TimeZoneInfo]::FindSystemTimeZoneById('W. Europe Standard Time'))
+  $script:subject+=' | Aggiornata alle '+$localReport.ToString('HH:mm')
+  $body='TR Segnali - Recupero della revisione delle '+$rome.ToString('HH:mm')+'.'+[Environment]::NewLine+
+    'Il primo rapporto della fascia non era stato inviato. Segue il rapporto completo aggiornato alle '+$localReport.ToString('HH:mm')+' (ora di Roma).'+[Environment]::NewLine+
+    $RecoveryLink+[Environment]::NewLine+[Environment]::NewLine+$body
+  $hasher=[Security.Cryptography.SHA256]::Create()
+  try{$script:bodyHash=([BitConverter]::ToString($hasher.ComputeHash($utf8.GetBytes($body)))).Replace('-','').ToLowerInvariant()}finally{$hasher.Dispose()}
+ }
  for($i=0;$i -lt 60 -and !$transport;$i++){
   try{$transport=[IO.File]::Open((Join-Path $out 'gmail-transport.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}catch [IO.IOException]{Start-Sleep -Seconds 1}
  }

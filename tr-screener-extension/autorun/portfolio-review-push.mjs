@@ -95,7 +95,8 @@ function normalize(review,now){
  if(!scope && review.screenCoverage && typeof review.screenCoverage==='object'){
   scope=Object.entries(review.screenCoverage).filter(([k,v])=>k.length<=90 && (typeof v==='string'||Number.isFinite(v))).map(([k,v])=>k+' '+clean(String(v),110)).join(' · ').slice(0,1000);
  }
- return {slotAt:review.slotAt,asOf:review.asOf,sourceAt:review.sourceAt,summary:clean(review.summary,2000),coverage:clean(review.coverage,1200),screenCoverage:scope,positions,news,opportunities:normalizeOpportunities(review.opportunities,review.asOf)};
+ const switches=(Array.isArray(review.switches)?review.switches:[]).slice(0,3).map(row=>({brief:clean(row?.brief,700),detail:clean(row?.detail,300)})).filter(row=>row.brief);
+ return {slotAt:review.slotAt,asOf:review.asOf,sourceAt:review.sourceAt,switches,summary:clean(review.summary,2000),coverage:clean(review.coverage,1200),screenCoverage:scope,positions,news,opportunities:normalizeOpportunities(review.opportunities,review.asOf)};
 }
 
 function clip(str,n){return str.length<=n?str:str.slice(0,n-1)+'…';}
@@ -108,7 +109,9 @@ export function fitPortfolioReview(raw,now=Date.now()){
  const assemble=(count,mode)=>{
   const rows=full.slice(0,count).map(r=>mode===0?[r.head,r.detail,r.alt].filter(Boolean).join('\n'):mode===1?[r.head,clip(r.detail,140),clip(r.alt,110)].filter(Boolean).join('\n'):r.head);
   const lines=['Revisione del '+fmt.format(report.asOf)+' (Roma).',report.sourceAt?'Portafoglio osservato il '+fmt.format(report.sourceAt)+' (Roma).':'Orario di acquisizione del portafoglio non disponibile.',
-   clip(report.summary,mode===0?2000:260),clip(report.coverage,mode===0?1200:180),clip(report.screenCoverage,mode===0?1000:160),...report.opportunities.map(opportunityLine),...rows];
+   clip(report.summary,mode===0?2000:260),
+   ...(report.switches.length?report.switches.map(row=>[row.brief,mode===0?row.detail:''].filter(Boolean).join(' ')):['Nessun confronto di vendita e riacquisto con dati abbinati in questa revisione.']),
+   clip(report.coverage,mode===0?1200:180),clip(report.screenCoverage,mode===0?1000:160),...report.opportunities.map(opportunityLine),...rows];
   const news=report.news.slice(0,mode===0?60:mode===1?2:0);
   for(const n of news)lines.push([n.source,n.title,n.publishedAt?fmt.format(n.publishedAt)+' (Roma)':'',n.isin||n.scope,n.url].filter(Boolean).join(' · '));
   if(news.length<report.news.length)lines.push('Fonti riportate '+news.length+' su '+report.news.length+'. Tutte le fonti sono nel rapporto sul PC.');

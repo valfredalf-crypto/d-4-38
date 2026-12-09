@@ -32,3 +32,22 @@ test('leader distinti a 7 giorni e 1 anno, prezzi superati esclusi e soglia di c
  assert.deepEqual(actual.map(x=>[x.horizonDays,x.metric,x.status]),[[7,'net','available'],[7,'growth','available'],[365,'both','unavailable']]);
  assert.equal(actual[0].isin,ids[0]);assert.equal(actual[1].isin,ids[1]);
 });
+test('una vendita ipotetica finanzia il cambio e rimane distinta dal capitale nuovo in notifica',async()=>{
+ const {reviewSwitches}=await import('../autorun/revisione-portafoglio.mjs');
+ const {fitPortfolioReview}=await import('../autorun/portfolio-review-push.mjs');
+ const {gunzipSync}=await import('node:zlib');
+ const row={fromId:ids[0],fromName:'Banche',toId:ids[1],toName:'Azionario globale',sourceScreen:'ETF selezione 2',amountEUR:400,buyValueEUR:390,
+  feesNowEUR:2,holdNetEUR:7,switchNetEUR:11,incrementalEUR:4,deltaMinEUR:-1,deltaMaxEUR:8,holdP10EUR:-22,switchP10EUR:-32,
+  horizonDays:365,quoteAt:at-10000,portfolioAt:source.source.collectedAt,decision:'conditional_review',taxBasisKnown:false,quantityKnown:false,executable:false};
+ const snapshot={source:source.source,reallocation:{scenarios:[row]}};
+ const screenIds=new Map([[ids[1],['ETF selezione 2']]]),heldIds=new Set([ids[0]]);
+ const run=()=>reviewSwitches(snapshot,source.source.collectedAt,heldIds,screenIds,at);
+ const review=await buildReview({snapshot,source,refs,asOf:at});
+ assert.equal(review.switches.length,1);
+ const result=fitPortfolioReview(review,at);
+ const body=JSON.parse(gunzipSync(Buffer.from(result.message.data,'base64'))).body;
+ for(const expected of ['Banche','Azionario globale','400,00','390,00','7,00','11,00','4,00','Base fiscale ignota','Decimo percentile','Quantità vendibile da verificare'])assert.ok(body.includes(expected),expected);
+ row.quoteAt=at-125000;assert.match(run()[0].brief,/scaduti/);
+ row.quoteAt=at-901000;assert.equal(run().length,0);
+ row.quoteAt=at-9000;row.portfolioAt-=1;assert.equal(run().length,0);
+});

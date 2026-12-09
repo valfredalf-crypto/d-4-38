@@ -45,7 +45,40 @@ export function priceLeaders({markets,ids,asOf}){
  }
  return opportunities;
 }
-export async function buildReview({source,refs,market,markets,context,asOf,root,resolve,readHeld}){
+const switchHorizons=new Map([[7,'7 giorni'],[91,'3 mesi'],[365,'1 anno']]);
+const isAmount=value=>Number.isFinite(value)&&value>=0;
+
+/** Reuse the same priced and budgeted alternatives the portfolio panel received. */
+export function reviewSwitches(snapshot,sourceAt,heldIds,screenIds,asOf){
+ const result=[],seen=new Set();
+ if(!heldIds.size || !fresh(sourceAt,asOf,900000) || snapshot?.source?.collectedAt!==sourceAt)return result;
+ const scenarios=snapshot.reallocation?.scenarios;
+ if(!Array.isArray(scenarios))return result;
+ for(const row of scenarios){
+  if(!row || !switchHorizons.has(row.horizonDays) || seen.has(row.horizonDays) ||
+     !heldIds.has(row.fromId) || row.fromId===row.toId || !screenIds.get(row.toId)?.includes(row.sourceScreen) ||
+     row.portfolioAt!==sourceAt || !fresh(row.quoteAt,asOf,900000) ||
+     row.executable!==false || !['keep','conditional_review'].includes(row.decision))continue;
+  if(![row.holdNetEUR,row.switchNetEUR,row.incrementalEUR,row.deltaMinEUR,row.deltaMaxEUR].every(finite) ||
+     row.deltaMaxEUR<row.deltaMinEUR || Math.abs(row.switchNetEUR-row.holdNetEUR-row.incrementalEUR)>.03 ||
+     ![row.amountEUR,row.buyValueEUR,row.feesNowEUR].every(isAmount) || !(row.amountEUR>0 && row.buyValueEUR>0) ||
+     row.buyValueEUR>row.amountEUR+.02)continue;
+  seen.add(row.horizonDays);
+  const title='Riallocazione a '+switchHorizons.get(row.horizonDays);
+  const leg=name=>tidy(name).slice(0,75);
+  const brief=title+' · '+(row.decision==='keep'?'Mantieni. Ipotesi esaminata':'Ipotesi di cambio')+
+   ' · vendi '+euro(row.amountEUR)+' di '+leg(row.fromName)+' ('+row.fromId+'), acquista '+euro(row.buyValueEUR)+' di '+leg(row.toName)+' ('+row.toId+').'+
+   ' Netto atteso sulla quota: mantieni '+euro(row.holdNetEUR)+', cambia '+euro(row.switchNetEUR)+', differenza '+euro(row.incrementalEUR)+'.';
+  const taxNote=row.taxBasisKnown?'Base fiscale disponibile.':'Base fiscale ignota: medie calcolate ipotizzando nessuna plusvalenza alla vendita di oggi. Differenza fra le ipotesi fiscali '+euro(row.deltaMinEUR)+' / '+euro(row.deltaMaxEUR)+'.';
+  const timing=(fresh(row.quoteAt,asOf,120000)?'Prezzi del ':'Ultimi prezzi, scaduti, del ')+timeRome(row.quoteAt)+' (Roma).';
+  const risk=finite(row.holdP10EUR)&&finite(row.switchP10EUR)?' Decimo percentile sulla quota: mantieni '+euro(row.holdP10EUR)+', cambia '+euro(row.switchP10EUR)+'.':'';
+  const quantity=row.quantityKnown?'':' Quantità vendibile da verificare.';
+  const detail='Costi immediati nel calcolo '+euro(row.feesNowEUR)+'.'+risk+quantity;
+  result.push({brief:brief+' '+taxNote+' '+timing,detail});
+ }
+ return result;
+}
+export async function buildReview({source,refs,market,markets,context,asOf,root,resolve,readHeld,snapshot}){
  const slotAt=asOf-asOf%HALF_HOUR;
  const sourceAt=source?.source?.collectedAt;
  const stamped=Number.isSafeInteger(sourceAt) && sourceAt<=asOf+1000;
@@ -121,7 +154,8 @@ export async function buildReview({source,refs,market,markets,context,asOf,root,
  const coverage='Classifica limitata alle alternative rivalutate con book recente ('+bookCoverage+' a 1 anno). '+
   (held.some(p=>p.costBasisKnown!==true)?'Costo fiscale mancante per una o più vendite. ':'')+
   (news.length?'Notizie con fonte e data.':'Nessuna notizia recente verificata in questo ciclo.');
- return {slotAt,asOf,sourceAt:stamped?sourceAt:null,positions,summary,coverage,news,screenCoverage,opportunities,marketContext:context||null,portfolioFresh:recent};
+ const switches=reviewSwitches(snapshot,sourceAt,new Set(held.map(p=>p.id)),ids,asOf);
+ return {slotAt,asOf,sourceAt:stamped?sourceAt:null,positions,summary,coverage,news,screenCoverage,opportunities,switches,marketContext:context||null,portfolioFresh:recent};
 }
 export async function runReview({directory=nativeRoot,preview=false,now=Date.now}={}){
  const root=path.join(directory,'push');
@@ -134,7 +168,9 @@ export async function runReview({directory=nativeRoot,preview=false,now=Date.now
   external('./review-market-context.mjs','getReviewMarketContext',{nativeRoot:directory,positions,asOf:initial},{}),
   import('./rivaluta-alternative.mjs').catch(()=>null),import('./balanced-holdings.mjs').catch(()=>null)
  ]);
- const asOf=now(),review=await buildReview({source,refs,market,markets:{7:shortMarket,365:market},context,asOf,root,resolve:engine?.resolveRivaluta,readHeld:holding?.readHeldScenario});
+ let snapshot=null;
+ try{snapshot=JSON.parse(await fs.readFile(path.join(directory,'mobile','private','portfolio-snapshot.json'),'utf8'));}catch{}
+ const asOf=now(),review=await buildReview({snapshot,source,refs,market,markets:{7:shortMarket,365:market},context,asOf,root,resolve:engine?.resolveRivaluta,readHeld:holding?.readHeldScenario});
  const dir=path.join(directory,'mobile','private','revisioni-portafoglio');await fs.mkdir(dir,{recursive:true,mode:0o700});
  const file=path.join(dir,new Date(review.asOf).toISOString().replace(/:/g,'-')+'.json'),temp=file+'.'+process.pid+'.tmp';
  await fs.writeFile(temp,JSON.stringify(review),{mode:0o600});await fs.rename(temp,file);

@@ -61,12 +61,47 @@ function renderIndicativePlan(){
     select.value=classifications[pos.id]?.assetClass || 'unknown';select.onchange=async()=>{try{await setClassification(pos.id,select.value);classifications=await getClassifications();renderIndicativePlan();}catch(e){showError(e);}};label.append(select);choices.append(label);}
 }
 
+const targetHorizons=[['1m','1 mese'],['6m','6 mesi'],['1y','1 anno'],['3y','3 anni']];
+const precisePct=value=>new Intl.NumberFormat('it-IT',{minimumFractionDigits:2,maximumFractionDigits:2}).format(value)+'%';
+function showTargetPerformance(card,scenario){
+  const box=node('section',undefined,'target-performance');
+  box.append(node('h4','Guadagno netto atteso del titolo acquistato'));
+  const capital=Number.isFinite(scenario.buyQty)&&Number.isFinite(scenario.buyAskEUR)?scenario.buyQty*scenario.buyAskEUR+1:
+    Number.isFinite(scenario.buyValueEUR)?scenario.buyValueEUR+1:null;
+  if(capital>1)box.append(node('p',(scenario.toName||scenario.toId)+' · '+(Number.isFinite(scenario.buyQty)?units(scenario.buyQty)+' unità · ':'')+
+    euro(capital)+' investiti, incluso 1 € di commissione di acquisto. Rendimenti cumulati sul nuovo titolo.','meta'));
+  const table=node('table'),head=table.createTHead().insertRow();
+  for(const label of ['Orizzonte','Netto atteso','Rendimento']){const th=node('th',label);th.scope='col';head.append(th);}
+  const body=table.createTBody(),quoteDates=new Set();
+  for(const [key,label] of targetHorizons){
+    const row=body.insertRow(),th=node('th',label);th.scope='row';row.append(th);
+    const record=Array.isArray(scenario.targetPerformance)?scenario.targetPerformance.find(x=>x?.horizon===key):null;
+    const same=Number.isFinite(record?.capitalEUR)&&capital>1&&Math.abs(capital-record.capitalEUR)<=.021;
+    const coherent=same&&Number.isFinite(record?.netEUR)&&Number.isFinite(record?.netPct)&&Math.abs(record.netEUR*100/capital-record.netPct)<=.015+.5/capital;
+    if(record?.status==='available' && coherent){
+      if(Number.isFinite(record.quoteAt))quoteDates.add(record.quoteAt);
+      row.insertCell().textContent=euro(record.netEUR);
+      row.insertCell().textContent=precisePct(record.netPct);
+    }else{
+      const cell=row.insertCell();cell.colSpan=2;
+      const reason=record?.status==='available' && !same?'La base di calcolo non coincide con il lotto simulato.':
+        record?.status==='available' && !coherent?'La stima in euro e quella percentuale non sono coerenti sul capitale impiegato.':
+        typeof record?.reason==='string'&&record.reason.trim()?record.reason:'La stima per questa durata non è inclusa nei dati ricevuti.';
+      cell.textContent='N/D · '+reason;
+    }
+  }
+  box.append(table);
+  if(quoteDates.size)box.append(node('p','Quotazione del titolo acquistato del '+when(Math.min(...quoteDates))+'.','meta'));
+  card.append(box);
+}
+
 function addSwitchDetail(card,r,key,opened,now,historical=false){
   const dateNote=historical?' nella simulazione':' oggi';
   const current=r.fromName||r.fromId,target=r.toName||r.toId;
   const amount=r.amountEUR,buy=r.buyValueEUR;
   card.append(node('p','Vendita ipotizzata · '+current+' ('+r.fromId+')'+(Number.isFinite(amount)?' per '+euro(amount):'')+'.'));
   card.append(node('p','Acquisto finanziato dalla vendita · '+target+' ('+r.toId+')'+(Number.isFinite(buy)?' per '+euro(buy):'')+'.'));
+  showTargetPerformance(card,r);
   const metrics=node('div',undefined,'metrics');
   for(const [title,v] of [['Netto atteso mantenendo',r.holdNetEUR],['Netto atteso con il cambio',r.switchNetEUR],['Differenza media del cambio',r.incrementalEUR]])
     if(Number.isFinite(v))metric(metrics,title,euro(v));
@@ -311,25 +346,65 @@ function alertContent(item){
   card.append(node('summary',item.title+' · '+when(item.at)),body);
   return card;
 }
+function boundedRead(promise,fallback){
+  let timer;
+  return Promise.race([promise.catch(()=>fallback),new Promise(resolve=>{timer=setTimeout(()=>resolve(fallback),1800);})]).finally(()=>clearTimeout(timer));
+}
+async function archivedReviews(){
+  if(!('caches' in window))return [];
+  const cache=await caches.open('tr-segnali'),response=await cache.match(new URL('../storico.json',location.href));
+  if(!response)return [];
+  const list=await response.json();
+  return Array.isArray(list)?list.filter(isReview):[];
+}
+let reviewRead=0;
 async function renderAlerts(){
-  const list=await getAlerts(),root=$('alert-list'),latest=$('latest-review');
+  const sequence=++reviewRead;
+  const [list,archive]=await Promise.all([boundedRead(getAlerts(),[]),boundedRead(archivedReviews(),[])]);
+  if(sequence!==reviewRead)return;
+  const root=$('alert-list'),latest=$('latest-review');
   const expanded=latest.querySelector('details')?.open;
   root.replaceChildren();latest.replaceChildren();
-  const review=list.find(isReview);
-  if(review){const card=alertContent(review);card.open=!!expanded;latest.append(card);}
-  else empty(latest,'In attesa della prima revisione di mezz’ora su questo dispositivo.');
-  if(!list.length){empty(root,'Nessun avviso ricevuto su questo telefono.');return;}
-  for(const item of list)root.append(alertContent(item));
+  const merged=new Map();
+  for(const item of [...list,...archive]){
+    if(!item||!Number.isFinite(item.at)||item.at>Date.now()+120000||typeof item.body!=='string')continue;
+    const key=isReview(item)?item.tag:String(item.at);
+    const old=merged.get(key);if(!old||item.body.length>old.body.length)merged.set(key,item);
+  }
+  const all=[...merged.values()].sort((a,b)=>b.at-a.at);
+  const review=all.find(item=>isReview(item)&&item.body.trim()),matrix=Array.isArray(snapshot?.reallocation?.byPosition)&&snapshot.reallocation.byPosition.length>0;
+  if(review){
+    const card=alertContent(review);card.open=!matrix||!!expanded;latest.append(card);
+  }else{
+    const count=snapshot?.positions?.length??0;
+    empty(latest,(count?count+' posizioni sincronizzate. ':'')+(matrix?'La matrice di confronto è disponibile qui sotto. Il rapporto testuale di mezz’ora non è ancora arrivato.':
+      'L’analisi non è ancora disponibile su questo dispositivo. Puoi rileggere i dati ricevuti o importare il file completo con Top 5 e riallocazioni.'));
+  }
+  if($('analysis-recovery'))$('analysis-recovery').hidden=!!review||matrix;
+  if(!all.length){empty(root,'Nessun avviso ricevuto su questo telefono.');return;}
+  for(const item of all)root.append(alertContent(item));
 }
 async function displayTransferProgress(){
   const target=$('transfer-progress');
   if(!target)return;
-  const progress=await getTransferProgress();
+  const progress=await boundedRead(getTransferProgress(),null);
   target.hidden=!progress;
   target.textContent=progress?('Aggiornamento del '+when(progress.generatedAt)+' · '+progress.received+' di '+progress.total+' parti ricevute. '+
     (progress.expired?'Trasferimento scaduto. In attesa di un nuovo aggiornamento completo.':snapshot?'È visibile l’ultimo portafoglio completo.':'In attesa del primo portafoglio completo.')):'';
 }
-async function refresh(){[snapshot,classifications]=await Promise.all([getSnapshot(),getClassifications()]);renderPortfolio();renderIndicativePlan();renderPlan();renderRanks();await Promise.all([renderAlerts(),displayTransferProgress()]);}
+let refreshId=0;
+async function refresh(){
+  const seq=++refreshId;
+  const read=await Promise.all([boundedRead(getSnapshot(),snapshot),boundedRead(getClassifications(),classifications)]);
+  if(seq!==refreshId)return;
+  [snapshot,classifications]=read;
+  const reading=Promise.all([renderAlerts(),displayTransferProgress()]);
+  for(const render of [renderPortfolio,renderIndicativePlan,renderPlan,renderRanks]){
+    try{render();}catch(error){showError(error);}
+  }
+  await reading;
+}
+$('check-analysis')?.addEventListener('click',()=>refresh().catch(showError));
 $('refresh').onclick=()=>refresh().then(()=>{$('action-status').textContent='Letti i dati già ricevuti. L’aggiornamento dal PC arriva tramite notifica.';}).catch(showError);
 $('funded-horizon').onchange=renderFundedScenarios;
 $('see-top-five').onclick=()=>{$('asset-type').value='both';renderRanks();tab('rankings');$('rankings').scrollIntoView({block:'start'});};
@@ -339,9 +414,13 @@ const b64u=bytes=>btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace
 function showCode(sub){const j=sub.toJSON();$('subscription-code').value=b64u(new TextEncoder().encode(JSON.stringify({endpoint:j.endpoint,keys:j.keys})));$('code-box').hidden=false;}
 async function setupPush(){
   if(!('serviceWorker' in navigator)){$('push-state').textContent='Notifiche non supportate';$('enable-push').hidden=true;return;}
+  navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='snapshot-pending'){displayTransferProgress().catch(showError);return;}if(e.data?.type==='snapshot-error'){showError('Ultimo aggiornamento del PC non salvato. Sono visibili gli ultimi dati disponibili.');return;}if(['snapshot','nuovo','apri','segnale','portfolio-review'].includes(e.data?.type)){if(['portfolio','reallocate','rankings','alerts'].includes(e.data.tab)){
+      const url=new URL(location.href);url.hash='';url.searchParams.set('tab',e.data.tab);
+      history.replaceState(history.state,'',url);tab(e.data.tab);
+    }refresh().catch(showError);}});
+  navigator.serviceWorker.addEventListener('controllerchange',()=>refresh().catch(showError));
   registration=await navigator.serviceWorker.register('../sw.js',{type:'module',scope:'../',updateViaCache:'none'});
   await navigator.serviceWorker.ready;
-  navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='snapshot-pending'){displayTransferProgress().catch(showError);return;}if(e.data?.type==='snapshot-error'){showError('Ultimo aggiornamento del PC non salvato. Sono visibili gli ultimi dati disponibili.');return;}if(['snapshot','nuovo','apri','segnale','portfolio-review'].includes(e.data?.type)){if(e.data.tab)tab(e.data.tab);refresh().catch(showError);}});
   const sub=await registration.pushManager?.getSubscription();
   $('setup-hint').textContent='Notifiche e identificazione del telefono sono gestite da TR Segnali. La consegna richiede anche il PC connesso.';
   $('push-state').textContent=sub && typeof Notification!=='undefined' && Notification.permission==='granted'?'Consenso notifiche attivo':'Notifiche da attivare in TR Segnali';
@@ -350,7 +429,7 @@ async function setupPush(){
 }
 $('copy-code').onclick=async()=>{try{await navigator.clipboard.writeText($('subscription-code').value);$('action-status').textContent='Codice copiato: condividilo solo con il tuo PC.';}catch{$('subscription-code').select();document.execCommand('copy');}};
 document.addEventListener('portfolio-imported',event=>{
-  snapshot=event.detail;
+  ++refreshId;snapshot=event.detail;renderAlerts().catch(showError);
   tab('portfolio');renderPortfolio();renderIndicativePlan();renderPlan();renderRanks();
 });
 function showImport() {
@@ -365,4 +444,6 @@ $('clear-data').onclick=async()=>{if(!confirm('Cancellare da questo telefono il 
 function recheckVisibleFreshness(){if(document.hidden)return;if(Date.now()>=nextQuoteExpiry)renderRanks();if(Date.now()>=nextScenarioExpiry)renderFundedScenarios();if(snapshotState(snapshot).status===displayedFreshness)return;renderPortfolio();renderIndicativePlan();renderPlan();}
 setInterval(recheckVisibleFreshness,1000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh().catch(showError);});
-await migrateLegacyAlerts();await refresh();tab(new URLSearchParams(location.search).get('tab') || 'portfolio');showImport();setupPush().catch(showError);
+tab(new URLSearchParams(location.search).get('tab') || 'portfolio');showImport();setupPush().catch(showError);
+window.addEventListener('pageshow',event=>{if(event.persisted){refresh().catch(showError);registration?.update().catch(()=>{});}});
+await migrateLegacyAlerts().catch(showError);await refresh();

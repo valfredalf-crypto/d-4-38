@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>TR Segnali</title>
   <meta name="theme-color" content="#0f172a">
-  <meta name="application-version" content="segnali-private-live-20261209">
+  <meta name="application-version" content="segnali-analysis-link-20261209">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icona-192.png">
   <link rel="apple-touch-icon" href="icona-192.png">
@@ -20,6 +20,7 @@
     h2 { font-size: 1.05rem; margin: 24px 0 10px; scroll-margin-top: 12px; }
     p { margin: 8px 0; }
     .muted { color: var(--muted); font-size: 0.9rem; }
+    .portfolio-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;margin-top:12px}.portfolio-actions a{padding:10px 0}.portfolio-actions .analysis-link{background:var(--accent);color:#082f49;font-weight:650;text-decoration:none;border-radius:10px;padding:12px 16px}
     .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; margin-top: 14px; }
     button { font: inherit; font-weight: 600; border: 0; border-radius: 12px; padding: 14px 16px; min-height: 48px; width: 100%; background: var(--accent); color: #082f49; cursor: pointer; }
     button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
@@ -70,6 +71,16 @@
   <h1>TR Segnali</h1>
   <p class="muted">Revisioni del portafoglio, movimenti osservati e segnali tattici ricevuti dal tuo PC.</p>
 
+  <section class="card">
+    <h2 style="margin-top:0">Portafoglio e riallocazioni</h2>
+    <p class="muted">Posizioni effettive dal PC e confronto tra mantenere e spostare capitale, con costi, fiscalità e rischio visibili. Nessun ordine automatico.</p>
+    <p id="mobile-state" class="muted">La sincronizzazione richiede il telefono identificato e dati recenti dal PC.</p>
+    <div class="portfolio-actions">
+      <a class="analysis-link" href="mobile/?tab=reallocate">Leggi l’ultima analisi</a>
+      <a href="mobile/">Portafoglio</a><a href="mobile/?tab=rankings">Top 5 ETF e azioni</a>
+    </div>
+  </section>
+
   <section class="card" aria-live="polite">
     <p id="status">Controllo in corso…</p>
     <p id="hint" class="muted"></p>
@@ -88,12 +99,7 @@
     </div>
   </section>
 
-  <section class="card">
-    <h2 style="margin-top:0">Portafoglio e riallocazioni</h2>
-    <p class="muted">Posizioni effettive dal PC e confronto tra mantenere e spostare capitale, con costi, fiscalità e rischio visibili. Nessun ordine automatico.</p>
-    <p id="mobile-state" class="muted">La sincronizzazione richiede il telefono identificato e dati recenti dal PC.</p>
-    <a href="mobile/">Apri il pannello del portafoglio</a>
-  </section>
+
 
   <nav>
     <button id="tab-live" class="on">📈 Suggerimenti live</button>

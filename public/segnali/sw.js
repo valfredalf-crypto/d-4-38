@@ -1,6 +1,6 @@
 import {decorateObservedAlert} from './observed-action.mjs';
 import {TRANSFER_KIND,SNAPSHOT_KIND,decodeSnapshotMessage,decodeGzipJSON,safeNotification} from './mobile/snapshot.mjs?v=transfer1';
-import {saveSnapshot,saveAlert,receiveTransfer} from './mobile/storage.mjs?v=transfer1';
+import {getSnapshot,saveSnapshot,saveAlert,receiveTransfer} from './mobile/storage.mjs?v=transfer1';
 // Scoped routing and signed account balance, 20261209.2.
 // Service worker dell'app «TR Segnali»: riceve le notifiche push spedite dal PC (scripts/segnali.js), le mostra e le
 // conserva in un piccolo archivio locale che la pagina legge per l'elenco dei segnali ricevuti.
@@ -89,14 +89,14 @@ self.addEventListener('push', (e) => {
       const clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});
       for(const client of clients)if(client.url.startsWith(self.registration.scope))client.postMessage({type:'portfolio-review'});
     })();
-    const show=trackSystemNotification(title,{body,tag,icon:'icona-192.png',badge:'icona-192.png',data:{at:m.at}});
+    const show=trackSystemNotification(title,{body,tag,icon:'icona-192.png',badge:'icona-192.png',data:{kind:'portfolio_review',at:m.at}});
     e.waitUntil(Promise.all([show,store]));return;
   }
   if(m.kind===SNAPSHOT_KIND || m.kind===TRANSFER_KIND){
     const title='TR Segnali · Sincronizzazione portafoglio',tag='tr-mobile-sync';
     const at=Number.isSafeInteger(m.at)?m.at:Date.now();
     const show=trackSystemNotification(title,{body:'Apri l’app per consultare i dati ricevuti dal PC.',tag,renotify:false,
-      icon:'icona-192.png',badge:'icona-192.png',data:{kind:'portfolio_snapshot',at}});
+      icon:'icona-192.png',badge:'icona-192.png',data:{kind:'portfolio_snapshot',at,...(m.kind===TRANSFER_KIND?{transferId:m.id}:{})}});
     const notify=async message=>{for(const c of await self.clients.matchAll({type:'window',includeUncontrolled:true}))if(c.url.startsWith(self.registration.scope))c.postMessage(message);};
     const store=(async()=>{
       try{
@@ -138,9 +138,43 @@ self.addEventListener('push', (e) => {
 });
 
 // Tocco sulla notifica: apre TR Segnali e la mostra anche dentro l'app (riquadro in alto con «Apri Trade Republic»)
+async function portfolioNotificationTab(notification){
+  if(notification.data?.kind==='portfolio_review'||/^tr-review-\d{13}$/.test(notification.tag||''))return 'reallocate';
+  let timer;
+  try{
+    const current=await Promise.race([getSnapshot(),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),1000);})]);
+    const data=notification.data;
+    if(current?.generatedAt===data.at && !current.coverage?.transferPending && (!data.transferId||current.id===data.transferId) &&
+       (current.reallocation?.scenarioCoverage || current.reallocation?.byPosition?.length || current.reallocation?.proposals?.length))return 'reallocate';
+  }catch{/* A pending or unreadable snapshot still opens the portfolio and its transfer status. */}
+  finally{clearTimeout(timer);}
+  return 'portfolio';
+}
+async function openPortfolioNotification(notification){
+  const scope=self.registration.scope,base=new URL('mobile/',scope),tab=await portfolioNotificationTab(notification);
+  const target=new URL(base);if(tab!=='portfolio')target.searchParams.set('tab',tab);
+  const clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});
+  const panel=clients.find(c=>c.url.startsWith(base.href));
+  if(panel){
+    if(tab==='reallocate' && typeof panel.navigate==='function'){
+      const updated=await panel.navigate(target.href).catch(()=>null);
+      if(updated){await updated.focus().catch(()=>{});return updated;}
+    }
+    const focused=await panel.focus().catch(()=>null);
+    if(focused){focused.postMessage({type:'apri',tab});return focused;}
+  }
+  const home=clients.find(c=>c.url.startsWith(scope)&&typeof c.navigate==='function');
+  if(home){
+    const moved=await home.navigate(target.href).catch(()=>null);
+    if(moved){await moved.focus().catch(()=>{});return moved;}
+  }
+  return self.clients.openWindow(target.href);
+}
 self.addEventListener('notificationclick', (e) => {
-  const n = e.notification;
-  if(n.data?.kind==='portfolio_snapshot'){n.close();e.waitUntil((async()=>{const target=new URL('mobile/',self.registration.scope).href,clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});const c=clients.find(c=>c.url.startsWith(target));if(c){await c.focus();c.postMessage({type:'apri',tab:'portfolio'});}else await self.clients.openWindow(target);})());return;}
+  const n=e.notification;
+  if(['portfolio_snapshot','portfolio_review'].includes(n.data?.kind)||/^tr-review-\d{13}$/.test(n.tag||'')){
+    n.close();e.waitUntil(openPortfolioNotification(n));return;
+  }
   let item = { title: n.title, body: n.body, at: n.data?.at || Date.now() };
   n.close();
   e.waitUntil(
@@ -159,9 +193,9 @@ self.addEventListener('notificationclick', (e) => {
 });
 
 
-const SHELL='tr-segnali-shell-20261209-history1';
+const SHELL='tr-segnali-shell-20261209-target1';
 const ASSETS=['./','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/app.mjs','mobile/import-portfolio.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs','mobile/balanced-plan.mjs'];
-const RELEASE_ASSETS=['mobile/app.mjs?v=20261209-history1','mobile/storage.mjs?v=transfer1','mobile/snapshot.mjs?v=transfer1','mobile/import-portfolio.mjs?v=import3','mobile/storage.mjs?v=storage-import3'];
+const RELEASE_ASSETS=['mobile/app.mjs?v=20261209-target1','mobile/storage.mjs?v=transfer1','mobile/snapshot.mjs?v=transfer1','mobile/import-portfolio.mjs?v=import3','mobile/storage.mjs?v=storage-import3'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{
   const cache=await caches.open(SHELL);
   await cache.addAll([...ASSETS,...RELEASE_ASSETS].map(url=>new Request(new URL(url,self.registration.scope),{cache:'reload'})));
@@ -175,7 +209,7 @@ self.addEventListener('fetch',e=>{
   e.respondWith((async()=>{
     const cache=await caches.open(SHELL);
     try{
-      const response=await fetch(e.request);
+      const response=await fetch(e.request,documentRequest?{cache:'no-cache'}:undefined);
       if(response.ok && (!url.search||RELEASE_ASSETS.includes(relative+url.search)))await cache.put(e.request,response.clone());
       return response;
     }catch{

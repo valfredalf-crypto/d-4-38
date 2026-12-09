@@ -2559,54 +2559,48 @@
      Solo prezzi Trade Republic. Ogni prezzo TR che l'app riceve (ticker, performance, grafico della giornata) si registra
      con l'ora in cui era valido, una serie per strumento e borsa (borse diverse non si mescolano). A mercato aperto la
      finestra guida chiede ogni 15 minuti il prezzo di tutti gli ETF e delle azioni degli elenchi; la storia mancante
-     (oggi e giorni prima, per le 18 ore) si riempie una volta al giorno dal grafico TR. Memoria: IndexedDB della pagina
-     (4 giorni) e, sul PC, un file al giorno in TR-Screener-Autorun\prezzi (solo sul PC).
-     Rialzo ultimi N = prezzo adesso contro l'ultimo prezzo noto N fa. Nella stessa giornata come le colonne dell'8/12:
-     variazione giornaliera attuale − variazione giornaliera di N fa (punti %, sulla chiusura di ieri); a cavallo di una
-     chiusura: variazione % del prezzo. A mercato chiuso le finestre finiscono all'ultima chiusura (23:00). */
-  const REG = { ogni: 15 * 60e3, pezzo: 90, conserva: 4 * 86400e3, fresco: 25 * 60e3,
+     (oggi e giorni prima, per le 18 ore) si riempie una volta al giorno dal grafico TR (giorni passati: un punto ogni
+     15 minuti). Memoria: IndexedDB della pagina (4 giorni) e, sul PC, un file al giorno in TR-Screener-Autorun\prezzi
+     (i prezzi visti dal vivo; solo sul PC).
+     Rialzo ultimi N = ultimo prezzo contro il prezzo noto piu vicino a N prima (la finestra parte dall'ora dell'ultimo
+     prezzo). Nella stessa giornata come le colonne dell'8/12: variazione giornaliera attuale − variazione giornaliera
+     di N fa (punti %, sulla chiusura di ieri); a cavallo di una chiusura: variazione % del prezzo. A mercato chiuso le
+     finestre finiscono all'ultima chiusura (23:00). Giorni di chiusura della borsa (calendario LS/Amburgo): 1/1,
+     Venerdi Santo, Lunedi dell'Angelo, 1/5, 24, 25, 26 e 31/12. */
+  const REG = { ogni: 15 * 60e3, pezzo: 90, conserva: 4 * 86400e3, fresco: 20 * 60e3,
     H: [[15, '15 min'], [30, '30 min'], [60, '60 min'], [90, '90 min'], [180, '3 h'], [360, '6 h'], [540, '9 h'], [720, '12 h'], [1080, '18 h']] };
   const regS = new Map(); // 'ISIN.BORSA' -> { t: [...], p: [...] } in ordine di tempo
-  const regPre = new Map(); // isin -> { pre: chiusura di ieri, g: giorno }
+  const regExs = new Map(); // isin -> borse con una serie
+  const regPre = new Map(); // 'ISIN.BORSA' -> { giorno di borsa: chiusura del giorno prima }
   const regDirty = new Set(), regKo = new Map(), regRiempito = new Map();
   let regNuovi = [], regBusy = false, regRBusy = false, regUni = { t: 0, m: new Map() }, regGiri = { t: 0, n: 0 }, regNo5d = 0, regSi5d = 0;
   let regChart = new Set(); // strumenti in cima all'elenco con orizzonte corto: grafico TR della giornata (come le colonne)
   const regK = (isin, ex) => isin + '.' + (ex || 'TIB');
+  const regCerca = (T, lim) => { let lo = 0, hi = T.length - 1, r = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (T[m] <= lim) { r = m; lo = m + 1; } else hi = m - 1; } return r; };
+  const regHa = (S, t) => { const j = regCerca(S.t, t); return (j >= 0 && t - S.t[j] < 60e3) || (j + 1 < S.t.length && S.t[j + 1] - t < 60e3); };
+  // inserisce un prezzo; restituisce true se e un punto nuovo o un prezzo diverso (solo quelli vanno nel file sul PC)
   function regInserisci(k, t, p, quieto) {
     let S = regS.get(k);
-    if (!S) { S = { t: [], p: [] }; regS.set(k, S); }
+    if (!S) {
+      S = { t: [], p: [] }; regS.set(k, S);
+      const pt = k.lastIndexOf('.'), isin = k.slice(0, pt);
+      if (!regExs.has(isin)) regExs.set(isin, new Set());
+      regExs.get(isin).add(k.slice(pt + 1));
+    }
     const T = S.t;
-    let j = T.length;
+    let j = T.length, cambia = true;
     while (j > 0 && T[j - 1] > t) j--;
-    if (j > 0 && Math.abs(T[j - 1] - t) < 60e3) { T[j - 1] = t; S.p[j - 1] = p; } // stesso minuto: vale l'ultimo
-    else if (j < T.length && Math.abs(T[j] - t) < 60e3) { T[j] = t; S.p[j] = p; }
+    if (j > 0 && Math.abs(T[j - 1] - t) < 60e3) { cambia = S.p[j - 1] !== p; T[j - 1] = Math.max(T[j - 1], t); S.p[j - 1] = p; } // stesso minuto: vale l'ultimo
+    else if (j < T.length && Math.abs(T[j] - t) < 60e3) { cambia = S.p[j] !== p; if (cambia) S.p[j] = p; }
     else { T.splice(j, 0, t); S.p.splice(j, 0, p); }
     // via i dati di oltre 4 giorni, tenendo l'ultimo prima del limite (fine settimana)
     const lim = Date.now() - REG.conserva;
     let c = 0; while (c + 1 < T.length && T[c + 1] < lim) c++;
     if (c) { T.splice(0, c); S.p.splice(0, c); }
-    if (!quieto) regDirty.add(k);
+    if (!quieto && cambia) regDirty.add(k);
+    return cambia;
   }
-  const regHa = (S, t) => { const j = regCerca(S.t, t); return (j >= 0 && t - S.t[j] < 60e3) || (j + 1 < S.t.length && S.t[j + 1] - t < 60e3); };
-  function regPrezzo(isin, px, ex, pre, t) {
-    if (!ISIN_RE.test(String(isin || '')) || !(px > 0) || /^XF000/.test(isin)) return;
-    const ora = Date.now(), tt = t > 0 && t <= ora + 6e4 ? t : ora;
-    regInserisci(regK(isin, ex), tt, px);
-    if (pre > 0) regPre.set(isin, { pre, g: berGiorno(tt) });
-    if (regNuovi.length < 50000) regNuovi.push([regK(isin, ex), tt, px]);
-  }
-  // barre di un grafico TR: la chiusura vale alla fine della barra; l'ultima (in corso) all'ora dello scaricamento
-  function regSerie(isin, bars, step, ex, tScar) {
-    if (!ISIN_RE.test(String(isin || '')) || !Array.isArray(bars) || /^XF000/.test(isin)) return;
-    for (let j = 0; j < bars.length; j++) {
-      const z = bars[j]; if (!(z.c > 0) || !(z.x > 0)) continue;
-      const fine = z.x + step, t = j === bars.length - 1 ? Math.min(fine, tScar) : fine;
-      if (t > tScar + 6e4) continue;
-      regInserisci(regK(isin, ex), t, z.c);
-      if (regNuovi.length < 50000) regNuovi.push([regK(isin, ex), t, z.c]);
-    }
-  }
-  // ora di Berlino (borsa TR 07:30-23:00, lunedi-venerdi) senza Intl a ogni chiamata: scarto orario per giorno
+  // ora di Berlino (borsa TR 07:30-23:00, lunedi-venerdi, festivi esclusi) senza Intl a ogni chiamata: scarto orario per giorno
   const berOffC = new Map();
   let berFmt = null;
   function berOff(t) {
@@ -2622,62 +2616,126 @@
     return off;
   }
   const berGiorno = (t) => Math.floor((t + berOff(t)) / 864e5);
-  // il mercato TR e stato aperto in qualche momento fra a e b?
-  function apertoTra(a, b) {
-    if (!(b > a)) return false;
-    const A = a + berOff(a), B = b + berOff(b);
-    for (let g = Math.floor(A / 864e5); g <= Math.floor(B / 864e5); g++) {
-      const wd = new Date(g * 864e5).getUTCDay();
-      if (wd < 1 || wd > 5) continue;
-      const os = g * 864e5 + 450 * 60e3, oe = g * 864e5 + 1380 * 60e3;
-      if (Math.max(A, os) < Math.min(B, oe)) return true;
+  // giorno di borsa aperta (g = giorni dal 1970 a Berlino): lunedi-venerdi, esclusi i giorni di chiusura
+  const pasquaC = new Map();
+  function borsaAperta(g) {
+    const d = new Date(g * 864e5), wd = d.getUTCDay();
+    if (wd < 1 || wd > 5) return false;
+    const y = d.getUTCFullYear(), md = (d.getUTCMonth() + 1) * 100 + d.getUTCDate();
+    if (md === 101 || md === 501 || md === 1224 || md === 1225 || md === 1226 || md === 1231) return false;
+    if (!pasquaC.has(y)) { // Pasqua (calendario gregoriano)
+      const a = y % 19, b = Math.floor(y / 100), c = y % 100, dd = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), gg = Math.floor((b - f + 1) / 3), h = (19 * a + b - dd - gg + 15) % 30,
+        i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451), mese = Math.floor((h + l - 7 * m + 114) / 31), giorno = ((h + l - 7 * m + 114) % 31) + 1;
+      pasquaC.set(y, Math.floor(Date.UTC(y, mese - 1, giorno) / 864e5));
     }
-    return false;
+    const pq = pasquaC.get(y);
+    return g !== pq - 2 && g !== pq + 1;
   }
+  const regAperto = (t) => { const A = t + berOff(t), g = Math.floor(A / 864e5), m = (A - g * 864e5) / 60e3; return borsaAperta(g) && m >= 450 && m < 1380; };
+  // tempo di mercato aperto (ms) fra a e b
+  function apertoMs(a, b) {
+    if (!(b > a)) return 0;
+    const A = a + berOff(a), B = b + berOff(b);
+    let tot = 0;
+    for (let g = Math.floor(A / 864e5); g <= Math.floor(B / 864e5); g++) {
+      if (!borsaAperta(g)) continue;
+      const os = g * 864e5 + 450 * 60e3, oe = g * 864e5 + 1380 * 60e3;
+      tot += Math.max(0, Math.min(B, oe) - Math.max(A, os));
+    }
+    return tot;
+  }
+  const apertoTra = (a, b) => apertoMs(a, b) > 0;
   // fine dell'ultima sessione (a mercato chiuso le finestre finiscono li)
   function ultimaChiusura(ora) {
     const A = ora + berOff(ora);
-    for (let g = Math.floor(A / 864e5); g > Math.floor(A / 864e5) - 10; g--) {
-      const wd = new Date(g * 864e5).getUTCDay();
-      if (wd < 1 || wd > 5) continue;
+    for (let g = Math.floor(A / 864e5); g > Math.floor(A / 864e5) - 12; g--) {
+      if (!borsaAperta(g)) continue;
       const oe = g * 864e5 + 1380 * 60e3;
       if (oe <= A) return oe - berOff(oe);
     }
     return ora;
   }
-  const regCerca = (T, lim) => { let lo = 0, hi = T.length - 1, r = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (T[m] <= lim) { r = m; lo = m + 1; } else hi = m - 1; } return r; };
-  // serie da usare: quella col prezzo piu recente (stessa borsa per adesso e per N fa)
-  function regSerieDi(isin) {
-    let best = null, bk = null;
-    for (const ex of ['TIB', tkEx.get(isin), intraEx.get(isin)]) {
-      if (!ex) continue;
-      const k = regK(isin, ex), S = regS.get(k);
-      if (S && S.t.length && (!best || S.t[S.t.length - 1] > best.t[best.t.length - 1])) { best = S; bk = ex; }
+  // un prezzo TR appena ricevuto: a mercato aperto vale adesso; a mercato chiuso e il prezzo dell'ultima chiusura
+  function regPrezzo(isin, px, ex, pre, t) {
+    if (!ISIN_RE.test(String(isin || '')) || !(px > 0) || /^XF000/.test(isin)) return;
+    const ora = Date.now(), tt = t > 0 && t <= ora + 6e4 ? t : regAperto(ora) ? ora : ultimaChiusura(ora), k = regK(isin, ex);
+    const nuovo = regInserisci(k, tt, px);
+    if (pre > 0) { // chiusura di ieri della stessa borsa, per giorno di borsa (al massimo gli ultimi 6)
+      let o = regPre.get(k); if (!o) { o = {}; regPre.set(k, o); }
+      const g = berGiorno(tt);
+      // a mercato chiuso non si sostituisce la chiusura di ieri letta durante la sessione
+      if (o[g] !== pre && (regAperto(ora) || !(o[g] > 0))) { o[g] = pre; regDirty.add(k); const gg = Object.keys(o); if (gg.length > 6) for (const x of gg.map(Number).sort((a, b) => a - b).slice(0, gg.length - 6)) delete o[x]; }
     }
-    return best ? { S: best, ex: bk } : null;
+    if (nuovo && regNuovi.length < 60000) regNuovi.push([k, tt, px]);
   }
-  function regRialzo(isin, min, ora) {
-    // orizzonti fino a 90 minuti con il grafico TR della giornata in memoria: lo stesso calcolo delle colonne
-    if (min <= 90 && intraG.has(isin)) {
-      const z = intraDati(rowByIsin.get(isin) || { isin }, min);
-      if (z && z.v !== null && z.v !== undefined) return { v: z.v, pNow: z.P, tNow: z.ora, pThen: z.rif.c, tThen: z.tRif, modo: 'punti', fonte: 'grafico TR della giornata', ex: z.ex, salto: !!z.salto };
+  const regPreDi = (isin, ex, g) => { const o = regPre.get(regK(isin, ex)); return o && o[g] > 0 ? o[g] : null; };
+  // barre di un grafico TR: la chiusura vale alla fine della barra; l'ultima (in corso) all'ora dello scaricamento.
+  // rado = storia dei giorni passati: un punto ogni 15 minuti (l'ultima chiusura del quarto d'ora), non va nel file sul PC
+  function regSerie(isin, bars, step, ex, tScar, rado) {
+    if (!ISIN_RE.test(String(isin || '')) || !Array.isArray(bars) || /^XF000/.test(isin)) return;
+    const k = regK(isin, ex), oggi = berGiorno(tScar);
+    for (let j = 0; j < bars.length; j++) {
+      const z = bars[j]; if (!(z.c > 0) || !(z.x > 0)) continue;
+      const fine = z.x + step, t = j === bars.length - 1 ? Math.min(fine, tScar) : fine;
+      if (t > tScar + 6e4) continue;
+      if (rado && berGiorno(t) !== oggi && j < bars.length - 1 && Math.floor((bars[j + 1].x + step - 1) / 900e3) === Math.floor((fine - 1) / 900e3)) continue;
+      const nuovo = regInserisci(k, t, z.c);
+      if (nuovo && !rado && regNuovi.length < 60000) regNuovi.push([k, t, z.c]);
     }
-    const x = regSerieDi(isin);
-    if (!x) return { v: null, why: 'nessun prezzo registrato' };
-    const { S, ex } = x, n = S.t.length, aperto = marketOpen(ora);
-    const fine = aperto ? ora : ultimaChiusura(ora);
+  }
+  // serie di uno strumento, la piu aggiornata per prima (stessa borsa per adesso e per N fa)
+  function regSerieTutte(isin) {
+    const E = regExs.get(isin);
+    if (!E) return [];
+    const o = [];
+    for (const ex of E) { const S = regS.get(regK(isin, ex)); if (S && S.t.length) o.push({ S, ex }); }
+    if (o.length > 1) o.sort((a, b) => b.S.t[b.S.t.length - 1] - a.S.t[a.S.t.length - 1]);
+    return o;
+  }
+  const regSerieDi = (isin) => regSerieTutte(isin)[0] || null;
+  const REG_ND = { v: null };
+  // breve = senza il testo del motivo (classifiche: serve solo il valore)
+  function regRialzo(isin, min, ora, breve) {
+    const nd = (f) => (breve ? REG_ND : { v: null, why: f() });
+    const aperto = regAperto(ora), fine = aperto ? ora : ultimaChiusura(ora);
+    // orizzonti fino a 90 minuti con un grafico TR della giornata appena scaricato: lo stesso calcolo delle colonne
+    const g = min <= 90 ? intraG.get(isin) : null;
+    if (g && (aperto ? ora - g.t < 3 * 60e3 : g.t >= fine)) {
+      const z = intraDati(rowByIsin.get(isin) || { isin }, min);
+      if (z && z.v !== null && z.v !== undefined && z.ora <= fine + 60e3 && fine - z.ora <= (aperto ? 3 * 60e3 : REG.fresco))
+        return { v: z.v, pNow: z.P, tNow: z.ora, pThen: z.rif.c, tThen: z.tRif, modo: 'punti', fonte: 'grafico TR della giornata', ex: z.ex, salto: !!z.salto };
+    }
+    const L = regSerieTutte(isin);
+    if (!L.length) return nd(() => 'nessun prezzo registrato');
+    let primo = null;
+    for (const { S, ex } of L) {
+      const r = regRialzoSerie(isin, S, ex, min, ora, aperto, fine, breve);
+      if (r.v !== null) return r;
+      if (!primo) primo = r;
+    }
+    return primo;
+  }
+  function regRialzoSerie(isin, S, ex, min, ora, aperto, fine, breve) {
+    const nd = (f) => (breve ? REG_ND : { v: null, why: f() });
     const iN = regCerca(S.t, fine);
-    if (iN < 0) return { v: null, why: 'nessun prezzo registrato prima delle ' + oraTxt(fine) };
-    const tNow = S.t[iN], pNow = S.p[iN];
-    if (aperto && ora - tNow > REG.fresco) return { v: null, why: 'ultimo prezzo delle ' + oraTxt(tNow) + ' (in aggiornamento)' };
-    if (!aperto && apertoTra(tNow + REG.fresco, fine)) return { v: null, why: 'nessun prezzo registrato alla chiusura' };
-    const lim = fine - min * 60e3, i0 = regCerca(S.t, lim);
-    if (i0 < 0) return { v: null, why: 'prezzi registrati solo da ' + tpGiorno.format(S.t[0]) };
-    const tThen = S.t[i0], pThen = S.p[i0], tol = Math.max(15 * 60e3, min * 60e3 * 0.25);
-    if (lim - tThen > tol && apertoTra(tThen + 60e3, lim)) return { v: null, why: 'nessun prezzo registrato intorno a ' + REG.H.find((h) => h[0] === min)[1] + ' fa' };
+    if (iN < 0) return nd(() => 'nessun prezzo registrato prima delle ' + oraTxt(fine));
+    const tNow = S.t[iN], pNow = S.p[iN], W = min * 60e3;
+    if (aperto && ora - tNow > REG.fresco) return nd(() => 'ultimo prezzo delle ' + oraTxt(tNow) + ' (in aggiornamento)');
+    if (!aperto && apertoTra(tNow + REG.fresco, fine)) return nd(() => 'nessun prezzo registrato alla chiusura');
+    // la finestra parte dall'ora dell'ultimo prezzo. N prima = l'ultimo prezzo noto a quell'ora: quello registrato prima
+    // (il tempo a mercato chiuso non conta: di notte vale la chiusura) oppure, se e piu vicino, quello subito dopo (solo se
+    // la finestra resta almeno il 60% di N). Oltre la tolleranza di mercato aperto senza prezzi: n.d.
+    const lim = tNow - W, tol = Math.max(10 * 60e3, W * 0.25);
+    let i0 = regCerca(S.t, lim);
+    if (i0 >= iN) i0 = iN - 1;
+    const dP = i0 >= 0 ? apertoMs(S.t[i0], lim) : Infinity, prima = dP <= tol ? i0 : -1;
+    const dopo = i0 + 1 < iN && S.t[i0 + 1] - lim <= Math.min(tol, W * 0.4) ? i0 + 1 : -1;
+    const iT = prima >= 0 && dopo >= 0 ? (S.t[dopo] - lim < dP ? dopo : prima) : prima >= 0 ? prima : dopo;
+    if (iT < 0) return nd(() => (i0 < 0 ? 'prezzi registrati solo da ' + tpGiorno.format(S.t[0]) : 'nessun prezzo registrato intorno a ' + REG.H.find((h) => h[0] === min)[1] + ' prima'));
+    const tThen = S.t[iT], pThen = S.p[iT];
     // stessa giornata di borsa: punti % sulla chiusura di ieri (come le colonne); a cavallo di una chiusura: variazione %
-    const pr = regPre.get(isin), pre = pr && pr.g === berGiorno(tNow) ? pr.pre : null;
-    if (berGiorno(tThen) === berGiorno(tNow) && pre > 0) return { v: r2(r2((pNow / pre - 1) * 100) - r2((pThen / pre - 1) * 100)), pNow, tNow, pThen, tThen, modo: 'punti', fonte: 'prezzi TR registrati', ex, pre };
+    const pre = berGiorno(tThen) === berGiorno(tNow) ? regPreDi(isin, ex, berGiorno(tNow)) : null;
+    if (pre > 0 && Math.abs(pre / pNow - 1) <= 0.5) return { v: r2(r2((pNow / pre - 1) * 100) - r2((pThen / pre - 1) * 100)), pNow, tNow, pThen, tThen, modo: 'punti', fonte: 'prezzi TR registrati', ex, pre };
     return { v: r2((pNow / pThen - 1) * 100), pNow, tNow, pThen, tThen, modo: '%', fonte: 'prezzi TR registrati', ex };
   }
   // strumenti seguiti: tutti gli ETF di Trade Republic e le azioni degli elenchi caricati
@@ -2695,11 +2753,11 @@
   // giro della finestra guida: prezzo TR di chi non ne ha uno da 15 minuti (i piu vecchi prima)
   async function regGiro() {
     const ora = Date.now();
-    if (regBusy || !isLeader || /iPhone|iPad|Android/i.test(navigator.userAgent) || /^\/login/.test(location.pathname) || !ws || ws.readyState !== 1 || !marketOpen(ora)) return;
+    if (regBusy || !isLeader || /iPhone|iPad|Android/i.test(navigator.userAgent) || /^\/login/.test(location.pathname) || !ws || ws.readyState !== 1 || !regAperto(ora)) return;
     const U = regUniverso(ora), scad = [];
     for (const i of U.keys()) {
       const x = regSerieDi(i), ult = x ? x.S.t[x.S.t.length - 1] : 0;
-      if (ora - ult >= REG.ogni - 30e3 && !(ora - (regKo.get(i) || 0) < 10 * 60e3)) scad.push([ult, i]);
+      if (ora - ult >= REG.ogni - 30e3 && !(ora - (regKo.get(i) || 0) < 5 * 60e3)) scad.push([ult, i]);
     }
     if (!scad.length) return;
     scad.sort((a, b) => a[0] - b[0]);
@@ -2725,7 +2783,7 @@
   // storia mancante dal grafico TR (una volta al giorno per strumento): 5 giorni se Trade Republic li da, altrimenti oggi
   async function regRiempi() {
     const ora = Date.now();
-    if (regRBusy || regBusy || !isLeader || /iPhone|iPad|Android/i.test(navigator.userAgent) || !ws || ws.readyState !== 1) return;
+    if (regRBusy || regBusy || !isLeader || /iPhone|iPad|Android/i.test(navigator.userAgent) || /^\/login/.test(location.pathname) || !ws || ws.readyState !== 1) return;
     const U = regUniverso(ora), oggi = berGiorno(ora), lista = [];
     for (const i of U.keys()) {
       if (regRiempito.get(i) === oggi) continue;
@@ -2751,7 +2809,8 @@
         const d = []; for (let j = 1; j < B.length; j++) d.push(B[j].x - B[j - 1].x);
         d.sort((u, w) => u - w);
         const step = d.length ? d[d.length >> 1] : 60e3;
-        regSerie(i, B, step > 0 && step <= 3600e3 ? step : 60e3, ex, Date.now());
+        // l'ultima barra di una sessione finita vale alla sua fine, non all'ora dello scaricamento
+        regSerie(i, B, step > 0 && step <= 3600e3 ? step : 60e3, ex, regAperto(Date.now()) ? Date.now() : ultimaChiusura(Date.now()), true);
       }
     };
     try { await Promise.all([uno(), uno()]); } finally { regRBusy = false; }
@@ -2765,6 +2824,12 @@
       o.onsuccess = () => res(o.result); o.onerror = () => rej(o.error);
     });
   }
+  const regPreUnisci = (k, pr) => {
+    if (!pr || typeof pr !== 'object') return;
+    if ('g' in pr || 'pre' in pr) return; // formato della prima versione (per ISIN, non per borsa): si rilegge dal ticker
+    let o = regPre.get(k);
+    for (const g of Object.keys(pr)) if (pr[g] > 0 && /^\d+$/.test(g)) { if (!o) { o = {}; regPre.set(k, o); } if (!(o[g] > 0)) o[g] = pr[g]; }
+  };
   // carica (e unisce) la memoria del browser: all'avvio e, nelle finestre che non guidano, ogni 2 minuti col pannello aperto
   async function regCarica() {
     try {
@@ -2774,8 +2839,7 @@
         c.onsuccess = () => {
           const cur = c.result; if (!cur) return res();
           const v = cur.value;
-          if (v && Array.isArray(v.t) && Array.isArray(v.p)) { const S = regS.get(v.k); for (let j = 0; j < v.t.length; j++) if (!S || !regHa(S, v.t[j])) regInserisci(v.k, v.t[j], v.p[j], true); }
-          if (v && v.pre && v.pre.pre > 0) { const i = v.k.split('.')[0], o = regPre.get(i); if (!o || o.g < v.pre.g) regPre.set(i, v.pre); }
+          if (v && typeof v.k === 'string' && Array.isArray(v.t) && Array.isArray(v.p)) { const S = regS.get(v.k); for (let j = 0; j < v.t.length; j++) if (v.p[j] > 0 && (!S || !regHa(S, v.t[j]))) regInserisci(v.k, v.t[j], v.p[j], true); regPreUnisci(v.k, v.pre); }
           cur.continue();
         };
         c.onerror = () => res();
@@ -2797,8 +2861,9 @@
           g.onsuccess = () => {
             const v = g.result, S = regS.get(k);
             if (!S) return;
-            if (v && Array.isArray(v.t)) for (let j = 0; j < v.t.length; j++) if (!regHa(S, v.t[j])) regInserisci(k, v.t[j], v.p[j], true);
-            st.put({ k, t: S.t.slice(), p: S.p.slice(), pre: regPre.get(k.split('.')[0]) || null });
+            if (v && Array.isArray(v.t)) for (let j = 0; j < v.t.length; j++) if (v.p[j] > 0 && !regHa(S, v.t[j])) regInserisci(k, v.t[j], v.p[j], true);
+            if (v) regPreUnisci(k, v.pre);
+            st.put({ k, t: S.t.slice(), p: S.p.slice(), pre: regPre.get(k) || null });
           };
         }
         tx.oncomplete = () => res(); tx.onerror = () => res(); tx.onabort = () => res();
@@ -2814,37 +2879,48 @@
     let calcolati = 0, nd = 0;
     for (const [i, u] of U) {
       if (u.tipo !== tipo || (tipo === 'E' && u.lev && !lev)) continue;
-      const z = regRialzo(i, min, ora);
+      const z = regRialzo(i, min, ora, true);
       if (z.v === null || z.v === undefined) { nd++; continue; }
       calcolati++;
       o.push([z.v, i, u, z]);
     }
-    o.sort((a, b) => b[0] - a[0] || String(a[2].n).localeCompare(String(b[2].n)));
+    o.sort((a, b) => b[0] - a[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
     return { righe: o.slice(0, quanti || 30), calcolati, nd };
   }
-  // file sul PC (ogni 2 minuti): prezzi nuovi e classifiche; solo la finestra guida
-  let regPcT = 0;
-  function regAlPc() {
+  // file sul PC (ogni 2 minuti): prezzi nuovi di ogni finestra; variazioni giornaliere e classifiche solo dalla finestra guida
+  let regPcT = 0, regPcBusy = false;
+  async function regAlPc() {
     const ora = Date.now();
-    if (!isLeader || /iPhone|iPad|Android/i.test(navigator.userAgent) || ora - regPcT < 120e3) return;
+    if (regPcBusy || /iPhone|iPad|Android/i.test(navigator.userAgent) || /^\/login/.test(location.pathname) || (ora - regPcT < 120e3 && regNuovi.length < 30000)) return;
     regPcT = ora;
-    const c = regNuovi; regNuovi = [];
-    const classifiche = {};
-    for (const tipo of ['E', 'A']) for (const [min, lab] of REG.H) {
-      const x = regClassifica(tipo, min, ora, false, 30);
-      classifiche[(tipo === 'E' ? 'ETF' : 'Azioni') + ' ' + lab] = { calcolati: x.calcolati, nd: x.nd, prime: x.righe.map(([v, i, u, z]) => [i, String(u.n).slice(0, 40), v, z.pNow, z.tNow, z.pThen, z.tThen, z.modo, z.ex]) };
-    }
-    // variazione giornaliera TR (prezzo e chiusura di ieri) di chi ha un prezzo di oggi
-    const vg = {}, oggiG = berGiorno(ora);
-    for (const [i, pr] of regPre) { if (pr.g !== oggiG) continue; const x = regSerieDi(i); if (x && berGiorno(x.S.t[x.S.t.length - 1]) === oggiG) vg[i] = [x.S.p[x.S.p.length - 1], pr.pre, x.S.t[x.S.t.length - 1], x.ex]; }
-    try { window.postMessage({ __trsortPrezzi: { t: ora, c: c.slice(0, 40000), vg, classifiche, aperto: marketOpen(ora) } }, location.origin); } catch (e) { /* pagina chiusa */ }
+    const c = regNuovi.slice(0, 40000); regNuovi = regNuovi.slice(40000);
+    if (!isLeader) { if (c.length) { try { window.postMessage({ __trsortPrezzi: { t: ora, c } }, location.origin); } catch (e) { /* pagina chiusa */ } } return; }
+    regPcBusy = true;
+    try {
+      const classifiche = {};
+      for (const tipo of ['E', 'A']) for (const [min, lab] of REG.H) {
+        const x = regClassifica(tipo, min, ora, false, 30);
+        classifiche[(tipo === 'E' ? 'ETF' : 'Azioni') + ' ' + lab] = { calcolati: x.calcolati, nd: x.nd, prime: x.righe.map(([v, i, u, z]) => [i, String(u.n).slice(0, 40), v, z.pNow, z.tNow, z.pThen, z.tThen, z.modo, z.ex]) };
+        await respiro();
+      }
+      // variazione giornaliera TR dell'ultima giornata di borsa: prezzo, chiusura del giorno prima, ora, borsa
+      const vg = {}, gS = berGiorno(regAperto(ora) ? ora : ultimaChiusura(ora));
+      for (const i of regUniverso(ora).keys()) {
+        const x = regSerieDi(i); if (!x) continue;
+        const n = x.S.t.length - 1, pre = berGiorno(x.S.t[n]) === gS ? regPreDi(i, x.ex, gS) : null;
+        if (pre > 0) vg[i] = [x.S.p[n], pre, x.S.t[n], x.ex];
+      }
+      try { window.postMessage({ __trsortPrezzi: { t: ora, c, vg, classifiche, aperto: regAperto(ora) } }, location.origin); } catch (e) { /* pagina chiusa */ }
+    } finally { regPcBusy = false; }
   }
-  setInterval(regAlPc, 30e3);
+  setInterval(() => { regAlPc().catch(() => { regPcBusy = false; }); }, 30e3);
   // pannello «Rialzi recenti»: pulsante in basso a sinistra, non tocca schede, filtri e ordinamenti dello screener
   let regPan = null, regPanSt = (() => { try { return Object.assign({ h: 60, tipo: 'E', lev: false }, JSON.parse(localStorage.getItem('trsort.rialzi') || '{}')); } catch (e) { return { h: 60, tipo: 'E', lev: false }; } })();
   const regPanSalva = () => { try { localStorage.setItem('trsort.rialzi', JSON.stringify(regPanSt)); } catch (e) { /* spazio pieno */ } };
   function regBottone() {
-    if (/^\/login/.test(location.pathname) || document.getElementById('trsort-rialzi-btn') || !document.body) return;
+    const b0 = document.getElementById('trsort-rialzi-btn');
+    if (/^\/login/.test(location.pathname)) { if (b0) b0.remove(); if (regPan) { regPan.remove(); regPan = null; regChart = new Set(); } return; }
+    if (b0 || !document.body) return;
     const b = document.createElement('button');
     b.id = 'trsort-rialzi-btn'; b.type = 'button'; b.textContent = '📈 Rialzi recenti';
     b.title = 'ETF e azioni classificati per maggior rialzo negli ultimi 15 min … 18 h (prezzi Trade Republic registrati)';
@@ -2853,43 +2929,46 @@
     document.body.appendChild(b);
   }
   setInterval(regBottone, 3000);
+  // Esc chiude il pannello (ovunque sia il cursore) e non arriva all'app
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && regPan) { e.stopPropagation(); e.preventDefault(); regChiudi(); } }, true);
   function regChiudi() { if (regPan) { regPan.remove(); regPan = null; } regPanSt.aperto = false; regPanSalva(); regChart = new Set(); }
   function regApri() {
+    if (/^\/login/.test(location.pathname) || !document.body) return;
     regPan = document.createElement('div');
     regPan.id = 'trsort-rialzi';
     regPan.style.cssText = 'position:fixed;left:16px;bottom:56px;z-index:99998;width:760px;max-width:calc(100vw - 32px);max-height:calc(100vh - 90px);overflow:auto;background:#fff;color:#111;border:1px solid #bbb;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.25);font:12px system-ui,sans-serif;padding:10px 12px';
-    regPan.addEventListener('keydown', (e) => { if (e.key === 'Escape') regChiudi(); });
     document.body.appendChild(regPan);
     regPanSt.aperto = true; regPanSalva();
     regDisegna();
   }
   function regDisegna() {
     if (!regPan) return;
-    const ora = Date.now(), st = regPanSt, aperto = marketOpen(ora), fine = aperto ? ora : ultimaChiusura(ora);
+    const ora = Date.now(), st = regPanSt, aperto = regAperto(ora), fine = aperto ? ora : ultimaChiusura(ora);
     const x = regClassifica(st.tipo, st.h, ora, st.lev, 30);
     regChart = st.h <= 90 ? new Set(x.righe.map((r) => r[1])) : new Set();
     const U = regUniverso(ora);
     let tot = 0, freschi = 0;
-    for (const [i, u] of U) if (u.tipo === st.tipo) { tot++; const s = regSerieDi(i); if (s && ora - s.S.t[s.S.t.length - 1] < REG.fresco) freschi++; }
+    for (const [i, u] of U) if (u.tipo === st.tipo) { tot++; const s = regSerieDi(i); if (s && fine - s.S.t[s.S.t.length - 1] < REG.fresco) freschi++; }
     const bt = (on, txt, act) => '<button type="button" data-a="' + act + '" style="margin:2px;padding:3px 8px;border-radius:12px;border:1px solid ' + (on ? '#1565c0' : '#ccc') + ';background:' + (on ? '#1565c0' : '#fff') + ';color:' + (on ? '#fff' : '#111') + ';cursor:pointer;font:600 11px system-ui">' + txt + '</button>';
     const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const lab = REG.H.find((h) => h[0] === st.h)[1];
     let h = '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:14px">Rialzi recenti · prezzi Trade Republic</b><button type="button" data-a="x" title="Chiudi (Esc)" style="border:0;background:none;font-size:16px;cursor:pointer">✕</button></div>';
     h += '<div style="margin:6px 0">' + REG.H.map(([m, l]) => bt(st.h === m, l, 'h' + m)).join('') + '</div>';
     h += '<div style="margin:0 0 6px">' + bt(st.tipo === 'E', 'ETF', 'tE') + bt(st.tipo === 'A', 'Azioni', 'tA') + (st.tipo === 'E' ? ' <label style="margin-left:8px"><input type="checkbox" data-a="lev"' + (st.lev ? ' checked' : '') + '> anche ETF a leva / short</label>' : '') + '</div>';
-    h += '<div style="color:#555;margin-bottom:4px">' + (aperto ? 'Mercato aperto: ultimi ' + lab + ' fino ad adesso (' + oraTxt(ora) + ')' : 'Mercato chiuso: ultimi ' + lab + ' fino alla chiusura delle ' + oraTxt(fine) + ' (' + tpGiorno.format(fine) + ')') + ' · classificati ' + x.calcolati + ' su ' + tot + (x.nd ? ' (' + x.nd + ' senza dato)' : '') + '</div>';
-    h += '<table style="border-collapse:collapse;width:100%"><tr style="text-align:left;border-bottom:1px solid #ddd"><th>#</th><th>Nome</th><th>ISIN</th><th style="text-align:right">Rialzo ' + esc(lab) + '</th><th style="text-align:right">Prezzo ora</th><th style="text-align:right">' + esc(lab) + ' fa</th><th style="text-align:right">Oggi</th></tr>';
+    h += '<div style="color:#555;margin-bottom:4px">' + (aperto ? 'Mercato aperto: ultimi ' + lab + ' fino all\'ultimo prezzo (adesso ' + oraTxt(ora) + ')' : 'Mercato chiuso: ultimi ' + lab + ' fino alla chiusura delle ' + oraTxt(fine) + ' (' + tpGiorno.format(fine) + ')') + ' · classificati ' + x.calcolati + ' su ' + tot + (x.nd ? ' (' + x.nd + ' senza dato)' : '') + '</div>';
+    h += '<table style="border-collapse:collapse;width:100%"><tr style="text-align:left;border-bottom:1px solid #ddd"><th>#</th><th>Nome</th><th>ISIN</th><th style="text-align:right">Rialzo ' + esc(lab) + '</th><th style="text-align:right">Ultimo prezzo</th><th style="text-align:right">' + esc(lab) + ' prima</th><th style="text-align:right">Oggi</th></tr>';
     x.righe.forEach(([v, i, u, z], k) => {
       const p = perf[i], oggi = p && !p.f && typeof p.d === 'number' ? fmtN(p.d) + '%' : '';
-      const tip = 'Rialzo ultimi ' + lab + ' = ' + (z.modo === 'punti' ? 'variazione giornaliera attuale − variazione giornaliera di ' + lab + ' fa (punti %)' : 'variazione % del prezzo (a cavallo di una chiusura)') +
-        '\nAdesso: ' + tpEur(z.pNow) + ' alle ' + oraTxt(z.tNow) + '\n' + lab + ' fa: ' + tpEur(z.pThen) + ' alle ' + oraTxt(z.tThen) + ' (' + tpGiorno.format(z.tThen) + ')' +
+      const tip = 'Rialzo ultimi ' + lab + ' = ' + (z.modo === 'punti' ? 'variazione giornaliera attuale − variazione giornaliera di ' + lab + ' prima (punti %)' : 'variazione % del prezzo (a cavallo di una chiusura)') +
+        '\nUltimo prezzo: ' + tpEur(z.pNow) + ' alle ' + oraTxt(z.tNow) + '\n' + lab + ' prima: ' + tpEur(z.pThen) + ' alle ' + oraTxt(z.tThen) + ' (' + tpGiorno.format(z.tThen) + ')' +
+        '\nFinestra effettiva: ' + Math.round((z.tNow - z.tThen) / 60e3) + ' minuti' +
         '\nFonte: ' + z.fonte + ', borsa ' + z.ex + (z.salto ? '\n* comprende il salto all\'apertura' : '') + '\nDato del passato, non un consiglio di acquisto o vendita.';
       h += '<tr title="' + esc(tip) + '" style="border-bottom:1px solid #f0f0f0"><td>' + (k + 1) + '</td><td>' + esc(String(u.n).slice(0, 44)) + (u.lev ? ' <span style="color:#b86e00">(leva)</span>' : '') + '</td><td style="color:#666">' + i + '</td>' +
-        '<td style="text-align:right;font-weight:700;color:' + (v > 0 ? '#138a43' : v < 0 ? '#d32f2f' : '#111') + '">' + fmtN(v) + '%' + (z.salto ? '*' : '') + '</td><td style="text-align:right">' + tpEur(z.pNow) + '</td><td style="text-align:right">' + tpEur(z.pThen) + ' <span style="color:#888">' + oraTxt(z.tThen) + '</span></td><td style="text-align:right">' + oggi + '</td></tr>';
+        '<td style="text-align:right;font-weight:700;color:' + (v > 0 ? '#138a43' : v < 0 ? '#d32f2f' : '#111') + '">' + fmtN(v) + '%' + (z.salto ? '*' : '') + '</td><td style="text-align:right">' + tpEur(z.pNow) + ' <span style="color:#888">' + oraTxt(z.tNow) + '</span></td><td style="text-align:right">' + tpEur(z.pThen) + ' <span style="color:#888">' + oraTxt(z.tThen) + '</span></td><td style="text-align:right">' + oggi + '</td></tr>';
     });
     h += '</table>';
-    if (!x.righe.length) h += '<div style="padding:8px 0;color:#b86e00">Nessuno strumento con un prezzo di ' + esc(lab) + ' fa: i prezzi si registrano da quando la pagina è aperta (storia di oggi e dei giorni prima dal grafico TR, in corso).</div>';
-    h += '<div style="color:#777;margin-top:6px">Prezzi registrati: ' + freschi + ' su ' + tot + ' aggiornati negli ultimi 25 minuti' + (regGiri.t ? ' · ultimo giro ' + oraTxt(regGiri.t) + ' (' + regGiri.n + ' prezzi)' : '') + '. Memoria: questo browser (4 giorni) e file sul PC. Solo dati Trade Republic. Non è un consiglio di acquisto o vendita.</div>';
+    if (!x.righe.length) h += '<div style="padding:8px 0;color:#b86e00">Nessuno strumento con un prezzo di ' + esc(lab) + ' prima: i prezzi si registrano da quando la pagina è aperta (storia di oggi e dei giorni prima dal grafico TR, in corso).</div>';
+    h += '<div style="color:#777;margin-top:6px">Prezzi registrati: ' + freschi + ' su ' + tot + ' aggiornati negli ultimi 20 minuti' + (aperto ? '' : ' prima della chiusura') + (regGiri.t ? ' · ultimo giro ' + oraTxt(regGiri.t) + ' (' + regGiri.n + ' prezzi)' : '') + '. Memoria: questo browser (4 giorni) e file sul PC. Solo dati Trade Republic. Non è un consiglio di acquisto o vendita.</div>';
     regPan.innerHTML = h;
     regPan.querySelectorAll('[data-a]').forEach((el) => el.addEventListener(el.type === 'checkbox' ? 'change' : 'click', () => {
       const a = el.getAttribute('data-a');
@@ -2900,8 +2979,8 @@
       regPanSalva(); regDisegna();
     }));
   }
-  setInterval(() => { if (regPan) { const a = document.activeElement; if (!a || !regPan.contains(a)) regDisegna(); } }, 30e3);
-  setTimeout(() => { if (regPanSt.aperto && !regPan && document.body) regApri(); }, 8000);
+  setInterval(() => { if (regPan) regDisegna(); }, 30e3);
+  setTimeout(() => { if (regPanSt.aperto && !regPan) regApri(); }, 8000);
   window.__trsortRialzi = (tipo, min) => regClassifica(tipo || 'E', min || 60, Date.now(), false, 30);
 
   function paintIntra(c, pc, row) {
@@ -6328,11 +6407,11 @@
             cam.push(i9 + ' ' + (g9.ex || 'TIB') + ' passo ' + Math.round(g9.step / 60e3) + 'm scaricato ' + hm(g9.t) + ' 15/30/60=' + v9.join('/') + ' d=' + (perf[i9] ? perf[i9].d : '?') + ' punti ' + g9.a.map((p) => hm(p.x) + '=' + p.c).join(' '));
           }
           add('Rialzo ultimi 15/30/60 min: grafici di oggi (campione)', 'ok', cam.length ? cam.join(' || ') : 'nessun grafico in memoria'); }
-        { const ora9 = Date.now(), U9 = regUniverso(ora9); let tot9 = 0, fr9 = 0, ser9 = 0;
-          for (const i9 of U9.keys()) { tot9++; const s9 = regSerieDi(i9); if (s9) { ser9++; if (ora9 - s9.S.t[s9.S.t.length - 1] < REG.fresco) fr9++; } }
-          const c60 = regClassifica('E', 60, ora9, false, 3), a60 = regClassifica('A', 60, ora9, false, 3);
-          add('Rialzi recenti (registro prezzi TR)', !marketOpen(ora9) || !tot9 || fr9 >= tot9 * 0.5 ? 'ok' : 'warn', tot9 + ' strumenti seguiti, ' + ser9 + ' con prezzi registrati, ' + fr9 + ' aggiornati negli ultimi 25 min' + (regGiri.t ? '; ultimo giro ' + oraTxt(regGiri.t) + ' (' + regGiri.n + '/' + regGiri.chiesti + ', in coda ' + regGiri.coda + ')' : '') + '; storia dal grafico 5 giorni: ' + (regSi5d ? 'si (' + regSi5d + ')' : regNo5d ? 'no, solo oggi' : 'in corso') +
-            '; 60 min ETF: ' + c60.righe.map((z) => z[2].n.slice(0, 24) + ' ' + fmtN(z[0])).join(', ') + ' · azioni: ' + a60.righe.map((z) => z[2].n.slice(0, 24) + ' ' + fmtN(z[0])).join(', ')); }
+        { const ora9 = Date.now(), U9 = regUniverso(ora9), fine9 = regAperto(ora9) ? ora9 : ultimaChiusura(ora9); let tot9 = 0, fr9 = 0, ser9 = 0;
+          for (const i9 of U9.keys()) { tot9++; const s9 = regSerieDi(i9); if (s9) { ser9++; if (fine9 - s9.S.t[s9.S.t.length - 1] < REG.fresco) fr9++; } }
+          const c60 = regClassifica('E', 60, ora9, false, 1), a60 = regClassifica('A', 60, ora9, false, 1), c18 = regClassifica('E', 1080, ora9, false, 1), pr9 = (c) => (c.righe[0] ? c.righe[0][2].n.slice(0, 22) + ' ' + fmtN(c.righe[0][0]) : '-') + ' (' + c.calcolati + ')';
+          add('Rialzi recenti (registro prezzi TR)', !regAperto(ora9) || !tot9 || fr9 >= tot9 * 0.5 ? 'ok' : 'warn', tot9 + ' seguiti, ' + ser9 + ' con prezzi, ' + fr9 + ' freschi' + (regGiri.t ? '; giro ' + oraTxt(regGiri.t) + ' ' + regGiri.n + '/' + regGiri.chiesti + ' coda ' + regGiri.coda : '') + '; 5 giorni ' + (regSi5d ? 'si' : regNo5d ? 'no' : '…') +
+            '; primo ETF 60 min ' + pr9(c60) + ', 18 h ' + pr9(c18) + '; azioni 60 min ' + pr9(a60)); }
         add('Indicatori validati con fonti esterne', Object.keys(cnt).length ? 'ok' : 'warn', Object.keys(cnt).length ? Object.entries(cnt).sort().map(([a, b]) => a + ' ' + b).join(', ') : 'nessun dato esterno ancora letto'); }
       add('Convenienza prezzo', regole.convenienza ? 'err' : nConv ? 'ok' : 'warn', nConv + ' strumenti calcolati su ' + n + (regole.convenienza ? '; fuori regola: ' + es(regole.convenienza) : ''));
       if (nCsAz) add('EPS nella convenienza delle azioni', nEps >= nCsAz * 0.7 ? 'ok' : 'warn', nEps + ' azioni su ' + nCsAz + ' con la crescita EPS (per le altre Trade Republic non la fornisce)');

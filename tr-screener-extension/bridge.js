@@ -74,7 +74,7 @@
     if (ev.source !== window || ev.origin !== location.origin) return;
     const t = ev.data && ev.data.__trsortTest;
     if (!t || typeof t !== 'object' || !Array.isArray(t.checks)) return;
-    try { chrome.runtime.sendMessage({ test: Object.assign({}, t, { checks: t.checks.slice(0, 40) }) }, () => { void chrome.runtime.lastError; }); } catch (e) { /* estensione ricaricata */ }
+    try { chrome.runtime.sendMessage({ test: Object.assign({}, t, { checks: t.checks.slice(0, 60) }) }, () => { void chrome.runtime.lastError; }); } catch (e) { /* estensione ricaricata */ }
   });
 
   // Dati ETF per la verifica a parte (content.js) -> bg.js -> host locale: file dati-etf.json solo sul PC
@@ -100,7 +100,7 @@
     if (ev.source !== window || ev.origin !== location.origin) return;
     const p = ev.data && ev.data.__trsortPrezzi;
     if (!p || typeof p !== 'object' || !Array.isArray(p.c)) return;
-    try { chrome.runtime.sendMessage({ prezzi: { t: p.t, c: p.c.slice(0, 40000), vg: p.vg || {}, classifiche: p.classifiche || {}, aperto: !!p.aperto } }, () => { void chrome.runtime.lastError; }); } catch (e) { /* estensione ricaricata */ }
+    try { chrome.runtime.sendMessage({ prezzi: { t: p.t, c: p.c.slice(0, 40000), vg: p.vg || null, classifiche: p.classifiche || null, aperto: !!p.aperto } }, () => { void chrome.runtime.lastError; }); } catch (e) { /* estensione ricaricata */ }
   });
 
   // App desktop (finestra PWA): all'apertura torna all'ultima pagina usata (bacheca e scheda), anche dopo l'accesso.

@@ -39,25 +39,27 @@ function onPrezzi(p) {
     n++;
   }
   for (const [g, righe] of perG) fs.appendFileSync(path.join(P, g + '.csv'), righe.join('\n') + '\n');
-  const oggi = giornoLoc(Number(p.t) || Date.now()), fv = path.join(V, oggi + '.json');
-  let vg = {}; try { vg = JSON.parse(fs.readFileSync(fv, 'utf8')) || {}; } catch (e) { vg = {}; }
+  // variazioni giornaliere: nel file del giorno di borsa del prezzo (mai sabato, domenica o festivi: l'app manda solo prezzi di sessione)
+  const perV = new Map();
   let nv = 0;
   for (const [i, a] of Object.entries(p.vg && typeof p.vg === 'object' ? p.vg : {})) {
-    if (!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) || !Array.isArray(a) || !(Number(a[0]) > 0) || !(Number(a[1]) > 0) || giornoLoc(Number(a[2])) !== oggi) continue;
-    const old = vg[i];
-    if (old && old.t > Number(a[2])) continue;
-    vg[i] = { px: Number(a[0]), pre: Number(a[1]), d: Math.round((Number(a[0]) / Number(a[1]) - 1) * 10000) / 100, t: Number(a[2]), ex: String(a[3] || '').slice(0, 8) };
-    nv++;
+    if (!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) || !Array.isArray(a) || !(Number(a[0]) > 0) || !(Number(a[1]) > 0) || !(Number(a[2]) > 1e12)) continue;
+    const g = giornoLoc(Number(a[2]));
+    if (!perV.has(g)) { let vg = {}; try { vg = JSON.parse(fs.readFileSync(path.join(V, g + '.json'), 'utf8')) || {}; } catch (e) { vg = {}; } perV.set(g, { vg, n: 0 }); }
+    const o = perV.get(g), old = o.vg[i];
+    if (old && (old.t > Number(a[2]) || (old.t === Number(a[2]) && old.px === Number(a[0]) && old.pre === Number(a[1])))) continue;
+    o.vg[i] = { px: Number(a[0]), pre: Number(a[1]), d: Math.round((Number(a[0]) / Number(a[1]) - 1) * 10000) / 100, t: Number(a[2]), ex: String(a[3] || '').slice(0, 8) };
+    o.n++; nv++;
   }
-  if (nv) fs.writeFileSync(fv, JSON.stringify(vg));
-  if (p.classifiche && typeof p.classifiche === 'object') fs.writeFileSync(path.join(dir, 'rialzi-recenti.json'), JSON.stringify({ t: Number(p.t) || Date.now(), aperto: !!p.aperto, classifiche: p.classifiche }));
+  for (const [g, o] of perV) if (o.n) fs.writeFileSync(path.join(V, g + '.json'), JSON.stringify(o.vg));
+  if (p.classifiche && typeof p.classifiche === 'object' && Object.keys(p.classifiche).length) fs.writeFileSync(path.join(dir, 'rialzi-recenti.json'), JSON.stringify({ t: Number(p.t) || Date.now(), aperto: !!p.aperto, classifiche: p.classifiche }));
   // prezzi grezzi oltre 120 giorni: via (le variazioni giornaliere restano)
   try { const lim = giornoLoc(Date.now() - 120 * 86400e3); for (const f of fs.readdirSync(P)) if (/^\d{4}-\d\d-\d\d\.csv$/.test(f) && f.slice(0, 10) < lim) fs.unlinkSync(path.join(P, f)); } catch (e) { /* al prossimo giro */ }
   return { ok: true, prezzi: n, variazioni: nv };
 }
 
 function onTest(t) {
-  const checks = Array.isArray(t.checks) ? t.checks.slice(0, 40).map((c) => [String(c[0]).slice(0, 80), ['ok', 'warn', 'err'].includes(c[1]) ? c[1] : 'err', String(c[2] || '').slice(0, 300)]) : [];
+  const checks = Array.isArray(t.checks) ? t.checks.slice(0, 60).map((c) => [String(c[0]).slice(0, 80), ['ok', 'warn', 'err'].includes(c[1]) ? c[1] : 'err', String(c[2] || '').slice(0, 300)]) : [];
   const rep = { t: Number(t.t) || Date.now(), ricevuta: Date.now(), ok: !checks.some((c) => c[1] === 'err'), err: checks.filter((c) => c[1] === 'err').length,
     warn: checks.filter((c) => c[1] === 'warn').length, righe: Number(t.righe) || 0, conv: Number(t.conv) || 0, orizzonte: t.orizzonte, checks,
     classifica: Array.isArray(t.classifica) ? t.classifica.slice(0, 8) : [] };

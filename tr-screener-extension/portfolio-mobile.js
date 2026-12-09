@@ -106,7 +106,6 @@ if(typeof chrome.runtime.onMessage?.addListener==='function'){
   reply({marked:syncMarker});return false;
  });
 }
-const widgetLabels = ['Conto titoli', 'Portafoglio', 'Investimenti'];
 const activeElement = e=>!!e && e.getClientRects().length>0;
 const simplify = value=>String(value || '').replace(/[\u00a0\u202f]/g,' ').replace(/\s+/g,' ').trim();
 function labelOf(e){
@@ -145,12 +144,11 @@ function companionAction(){
  if(!managed || document.querySelector('.brokeragePortfolioView'))return;
  // Only on the separate board opened for sync. Restrict clicks to named
  // read-only portfolio views and refuse ambiguous matches.
- let target=brokerageMenuItem();
- const widgets=[...document.querySelectorAll('.profileWidgetsDrawer button.widgetHeader')].filter(e=>activeElement(e) && labelOf(e).some(s=>widgetLabels.includes(s)));
- if(!target && widgets.length===1)target=widgets[0];
- else if(!target && widgets.length===0)target=headerControl('Investimenti');
+ const widgets=[...document.querySelectorAll('.wealthWidgetsFeature .card.widgetContainer .widgetContainer__content[aria-label="Conto titoli"]')].filter(activeElement);
+ let target=widgets.length===1 ? widgets[0] : brokerageMenuItem();
+ if(!target && widgets.length===0)target=headerControl('Investimenti');
  if(!target)return;
- const name=target===headerControl('Investimenti')?'investimenti':target.classList.contains('widgetHeader')?'widget':'conto-titoli';
+ const name=target===headerControl('Investimenti')?'investimenti':widgets.includes(target)?'widget':'conto-titoli';
  if(lastAction===name || Date.now()-lastOpenedAt<1000)return;
  lastAction=name;lastOpenedAt=Date.now();target.click();
 }

@@ -73,7 +73,7 @@ function onEsterni(q) {
   }
   let db = { t: 0, dati: {} }; try { db = JSON.parse(fs.readFileSync(df, 'utf8')); } catch (e) { db = { t: 0, dati: {} }; }
   let inCorso = false; try { inCorso = ora - fs.statSync(lk).mtimeMs < 3 * 3600e3; } catch (e) { inCorso = false; }
-  const mancano = Object.entries(ric.isin).filter(([i, z]) => { const o = db.dati[i]; if (o && o.err && ora - (o.td || o.t || 0) < 7 * 86400e3) return false; if (z.tipo === 'E') return !o || !o.etf || !o.td || ora - o.td > 20 * 3600e3; return !o || !o.td || o.fd === undefined || ora - o.td > 20 * 3600e3 || !o.tn || ora - o.tn > 3 * 3600e3; }).length;
+  const mancano = Object.entries(ric.isin).filter(([i, z]) => { const o = db.dati[i]; if (o && o.err && /non trovato|HTTP 404/.test(o.err) && ora - (o.td || o.t || 0) < 7 * 86400e3) return false; if (z.tipo === 'E') return !o || !o.etf || !o.td || ora - o.td > 20 * 3600e3; return !o || !o.td || o.fd === undefined || ora - o.td > 20 * 3600e3 || !o.tn || ora - o.tn > 3 * 3600e3; }).length;
   if (!inCorso && mancano) {
     try { spawn(process.execPath, [path.join(dir, 'tr-esterni.mjs')], { cwd: dir, detached: true, stdio: 'ignore', windowsHide: true }).unref(); inCorso = true; } catch (e) { log('esterni: avvio fallito ' + e.message); }
   }

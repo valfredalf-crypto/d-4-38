@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612091014
+// @version      5.1.202612091026
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -417,6 +417,7 @@
     if (!d) return n;
     if (!e || e.err || !e.td || Date.now() - e.td >= VAL_ETA) { // senza dati Yahoo freschi (oltre 4 giorni non si usano)
       if (d[4] && d[0] === 'pb' && n !== null) { const kt0 = valK('pb').v; if (kt0 !== 1) { VALX.stato.set(isin + '|pb', { stato: 'solo TR', tr: n, y: null, k: 1, kt: kt0, g: null, v: n / kt0, nota: '' }); return n / kt0; } } // P/B ETF sempre sulla stessa base
+      VALX.stato.delete(isin + '|' + d[0]);
       return n;
     }
     const etf = !!d[4], campo = d[0];
@@ -431,7 +432,8 @@
     const nb = n === null ? null : n / kt;
     let g = null;
     if (etf && campo === 'pe') { const gg = gemelli().pe.get(idxNorm(r)); if (gg && gg.n >= 3) g = gg.pe; }
-    const key = isin + '|' + k + '|' + n + '|' + VALX.ver + '|' + e.td + '|' + kk + '|' + kt + '|' + g;
+    const peB = campo === 'pb' ? SNb(r, etf ? 'peRatio' : 'fundamental.peRatio') : null; // P/E validato, stessa base del P/B
+    const key = isin + '|' + k + '|' + n + '|' + VALX.ver + '|' + e.td + '|' + kk + '|' + kt + '|' + g + '|' + peB;
     if (VALX.memo.has(key)) return VALX.memo.get(key);
     if (VALX.memo.size > 60000) VALX.memo.clear();
     // solo Yahoo: P/E nell'intervallo del modello (3-150); ETF solo fisici azionari (swap, materie prime, VIX: P/E del paniere)
@@ -445,7 +447,7 @@
     // valore prudente: ROE e P/B secondo la crescita attesa che ne viene; gli altri nel verso fisso
     const prud = (vals) => {
       if (campo === 'roe' || campo === 'pb') {
-        const pe = campo === 'pb' ? SN(r, etf ? 'peRatio' : 'fundamental.peRatio') : null;
+        const pe = peB;
         if (campo === 'roe' || pe > 0) {
           const gp = (x) => gProxy(campo === 'roe' ? x : x / pe);
           let best = vals[0]; for (const x of vals) if (gp(x) < gp(best) - 1e-9) best = x;
@@ -476,6 +478,12 @@
       o.push(VAL_NOMI[c] + ' ' + s.stato + ' (TR ' + f(s.tr) + (s.kt && s.kt !== 1 && s.tr !== null ? ' ÷ ' + virg(r2(s.kt)) + ' (base Yahoo) = ' + f(s.tr / s.kt) : '') + ' · Yahoo ' + f(s.y) + (s.k !== 1 && s.y !== null ? ' = utili attesi × ' + virg(r2(s.k)) : '') + (s.g !== null ? ' · stesso indice ' + f(s.g) : '') + ' → usato ' + f(s.v) + (s.nota ? '; ' + s.nota : '') + ')');
     }
     return o.length ? 'Indicatori: ' + o.join('; ') : 'Indicatori: nessun dato esterno (solo Trade Republic)';
+  }
+  // come SN ma senza l'adeguamento al prezzo live (P/E e P/B si adeguano dello stesso fattore: il loro rapporto non cambia)
+  function SNb(r, k) {
+    let n = SN0(r, k);
+    if ((k === 'peRatio' || k === 'pbRatio') && n !== null) { const fx = peFix(r); if (fx) { n = k === 'peRatio' ? fx.pe : fx.pb; if (n === null) return null; } }
+    return VAL_K[k] ? valida(r, k, n) : n;
   }
   const SN = (r, k, senzaVal) => {
     let n = SN0(r, k);
@@ -1721,7 +1729,7 @@
       for (let i = 0; i < tutti.length; i += EST.pezzo) {
         const r = await estHost({ leggi: tutti.slice(i, i + EST.pezzo) });
         if (!r || !r.ok || !r.dati) continue;
-        for (const [k, v] of Object.entries(r.dati)) { const old = estC[k]; if (!old || old.td !== v.td || old.tn !== v.tn) nuovi++; estC[k] = v; }
+        for (const [k, v] of Object.entries(r.dati)) { const old = estC[k]; if (!old || old.td !== v.td || old.tn !== v.tn || old.err !== v.err) nuovi++; estC[k] = v; }
         estStato = r.stato || estStato;
       }
       estT = Date.now();
@@ -2446,9 +2454,8 @@
     const lim = ora - min * 60e3;
     // apertura: prima barra con un prezzo diverso dopo un tratto fermo iniziale (prima dell'apertura il prezzo TR resta
     // quello di ieri: 9/12, 08:00-08:50 tutte 39,85, poi 40,27 alle 09:00)
-    let ap = null;
-    // tratto fermo: almeno 2 barre entro lo 0,1% dalla prima; salto: almeno lo 0,2% sulla barra precedente
-    { let j = 1; while (j < A.length && Math.abs(A[j].c / A[0].c - 1) < 1e-3) j++; if (j >= 2 && j < A.length && Math.abs(A[j].c / A[j - 1].c - 1) >= 2e-3) ap = A[j].x; }
+    // riconosciuto sulla giornata intera quando arriva il grafico (qui le barre sono solo delle ultime 2 ore)
+    const sal = g.sal !== undefined ? g.sal : intraSalto(A), ap = sal ? sal.t : null;
     let rif = fine(ult) <= lim + step / 2 ? { c: ult.c, t: lim, ult: true } : null; // nessuno scambio negli ultimi N minuti: prezzo fermo
     if (!rif) {
       // prezzi noti a un'ora precisa: chiusura a fine barra; apertura a inizio barra (se c'e); sulla prima barra dopo il
@@ -2456,22 +2463,30 @@
       const S = [];
       for (let j = 0; j < A.length; j++) {
         const z = A[j];
-        if (j < A.length - 1 || fine(z) <= ora - step) S.push({ t: fine(z), c: z.c, ord: 2 * j + 1 });
-        if (z.o > 0) S.push({ t: z.x, c: z.o, ord: 2 * j });
-        else if (ap !== null && z.x === ap) S.push({ t: z.x, c: z.c, ord: 2 * j, salto: true });
+        // il prezzo prima del salto vale fino all'istante del salto (escluso), quello dopo da li in poi
+        if (j < A.length - 1 || fine(z) <= ora - step) S.push({ t: ap !== null && fine(z) === ap ? ap - 1 : fine(z), tv: fine(z), c: z.c, ord: 2 * j + 1 });
+        if (ap !== null && z.x === ap) S.push({ t: z.x, tv: z.x, c: z.c, ord: 2 * j, salto: true }); // apertura TR di questa barra non usata
+        else if (z.o > 0) S.push({ t: z.x, tv: z.x, c: z.o, ord: 2 * j });
       }
       // l'ultimo prezzo noto a N minuti fa; a pari distanza il piu recente; mai oltre mezzo passo dopo e mai il prezzo attuale
       for (const s of S) {
         if (s.t > lim + step / 2 || s.t > ora - step / 2) continue;
         const dz = Math.abs(s.t - lim), dr = rif ? Math.abs(rif.t - lim) : Infinity;
-        if (!rif || dz < dr - 1 || (Math.abs(dz - dr) <= 1 && s.ord > rif.ord)) rif = s;
+        if (!rif || dz < dr || (dz === dr && s.ord > rif.ord)) rif = s;
       }
     }
     if (!rif) return { v: null, why: 'meno di ' + min + ' minuti di scambi oggi' };
     if (!rif.ult && lim - rif.t > Math.max(30 * 60e3, min * 60e3)) return { v: null, why: 'nessuno scambio intorno a ' + min + ' minuti prima' };
     const dOra = (P / pre - 1) * 100, dPrima = (rif.c / pre - 1) * 100;
-    const salto = ap !== null && rif.t < ap && ap <= ora ? { t: ap, da: A[0].c } : null; // la finestra comprende il salto d'apertura
-    return { v: r2(r2(dOra) - r2(dPrima)), P, ora, rif, tRif: rif.t, fermo: rif.ult ? Math.min(fine(ult), g.t) : null, salto, pre, dOra, dPrima, preTk: !!(k && k.pre > 0 && stessa), ex: g.ex || 'TIB', scaricato: g.t };
+    const salto = ap !== null && rif.t < ap && ap <= ora ? { t: ap, da: sal.da } : null; // la finestra comprende il salto d'apertura
+    return { v: r2(r2(dOra) - r2(dPrima)), P, ora, rif, tRif: rif.ult ? rif.t : rif.tv, fermo: rif.ult ? Math.min(fine(ult), g.t) : null, salto, pre, dOra, dPrima, preTk: !!(k && k.pre > 0 && stessa), ex: g.ex || 'TIB', scaricato: g.t };
+  }
+  // salto d'apertura: dalla prima barra del giorno il prezzo resta entro lo 0,1% per almeno 30 minuti (mercato di
+  // riferimento chiuso), poi una barra si muove di almeno lo 0,2%. Dati del 9/12: 08:00-08:50 fermo a 39,85, 09:00 40,27.
+  function intraSalto(D) {
+    if (!D || D.length < 3) return null;
+    let j = 1; while (j < D.length && Math.abs(D[j].c / D[0].c - 1) < 1e-3) j++;
+    return j < D.length && D[j].x - D[0].x >= 30 * 60e3 && Math.abs(D[j].c / D[j - 1].c - 1) >= 2e-3 ? { t: D[j].x, da: D[j - 1].c } : null;
   }
   const intraVal = (r, min) => { const z = intraDati(r, min); return z === undefined ? undefined : z.v; };
   // grafico 1 giorno; la borsa usata si ricorda (prima: 3 richieste a ogni giro per chi non ha il grafico su TIB)
@@ -2530,8 +2545,8 @@
           d.sort((x, y) => x - y);
           const step = d.length ? d[d.length >> 1] : 60e3;
           // solo gli scambi della giornata dell'ultimo punto (il grafico 1 giorno puo iniziare dalla sera prima), ultime 2 ore
-          const ultimo = new Date(A[A.length - 1].x).toDateString(), da = A[A.length - 1].x - 2 * 3600e3;
-          intraG.set(i, { a: A.filter((z) => z.x >= da && new Date(z.x).toDateString() === ultimo), step: step > 0 && step <= 900e3 ? step : 60e3, t: Date.now(), ex: A.ex, ap: marketOpen(Date.now()), fin: !marketOpen(Date.now()) && !marketOpen(Date.now() - 600e3) });
+          const ultimo = new Date(A[A.length - 1].x).toDateString(), da = A[A.length - 1].x - 2 * 3600e3, D = A.filter((z) => new Date(z.x).toDateString() === ultimo);
+          intraG.set(i, { a: D.filter((z) => z.x >= da), sal: intraSalto(D), step: step > 0 && step <= 900e3 ? step : 60e3, t: Date.now(), ex: A.ex, ap: marketOpen(Date.now()), fin: !marketOpen(Date.now()) && !marketOpen(Date.now() - 600e3) });
           intraKo.delete(i); presi++;
         } else if (A) { intraG.set(i, { a: [], step: 60e3, t: Date.now(), ex: A.ex, ap: marketOpen(Date.now()), fin: false }); presi++; }
         else if (ws && ws.readyState === 1) intraKo.set(i, Date.now()); // collegamento caduto: resta «…» e si riprova al giro dopo

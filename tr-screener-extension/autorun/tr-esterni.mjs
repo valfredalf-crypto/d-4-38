@@ -69,7 +69,7 @@ async function cercaYahoo(q) {
 }
 async function simbolo(isin, mappa) {
   const m = mappa[isin];
-  if (m && Date.now() - m.t < ETA.mappa) return m;
+  if (m && Date.now() - m.t < (m.s ? ETA.mappa : 7 * 86400e3)) return m; // non trovato: nuova ricerca dopo 7 giorni
   let out = null;
   try {
     const j = await cercaYahoo(isin);
@@ -370,7 +370,7 @@ const lista = arg.length ? arg.map((i) => [i.replace(/^E:/, ''), '', 0, i.starts
 lista.sort((a, b) => b[2] - a[2]); // prima portafoglio e preferiti, poi i primi della classifica, poi il resto
 const db = readJ('esterni.json', { t: 0, dati: {} }), mappa = readJ('esterni-mappa.json', {});
 ALTRI = new Set(Object.values(db.dati).map((d) => chiavi(d && d.nome, null).d2).filter((d) => d && d.includes(' ')));
-const daFare = lista.filter(([i, , , tipo]) => { const o = db.dati[i]; if (o && o.err && Date.now() - (o.td || o.t || 0) < 7 * 86400e3) return false; /* non trovati: si riprova dopo 7 giorni */ if (tipo === 'E') return !o || !o.etf || !o.td || Date.now() - o.td > ETA.dati || o.err; return !o || !o.td || Date.now() - o.td > ETA.dati || o.fd === undefined || !o.tn || Date.now() - o.tn > ETA.notizie || o.regole !== 4 || o.err; });
+const daFare = lista.filter(([i, , , tipo]) => { const o = db.dati[i]; if (o && o.err && /non trovato|HTTP 404/.test(o.err) && Date.now() - (o.td || o.t || 0) < 7 * 86400e3) return false; /* non trovati su Yahoo: si riprova dopo 7 giorni (errori di rete: al giro dopo) */ if (tipo === 'E') return !o || !o.etf || !o.td || Date.now() - o.td > ETA.dati || o.err; return !o || !o.td || Date.now() - o.td > ETA.dati || o.fd === undefined || !o.tn || Date.now() - o.tn > ETA.notizie || o.regole !== 4 || o.err; });
 log('giro: ' + daFare.length + ' da aggiornare su ' + lista.length);
 let fatti0 = 0, errori = 0, ultimoSalvo = Date.now();
 const salva = () => { db.t = Date.now(); writeJ('esterni.json', db); writeJ('esterni-mappa.json', mappa); try { fs.utimesSync(LOCK, new Date(), new Date()); } catch (e) { /* lock */ } };

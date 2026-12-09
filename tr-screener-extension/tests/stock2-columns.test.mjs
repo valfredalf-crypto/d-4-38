@@ -34,7 +34,7 @@ function fixture(saved = {}) {
     restore: t => t.saved, sid: t => t.id, etfHistRun() {}, loadSelList() {}, selBar() {}, isEtfR: r => r.etf === true,
     probGuad: (row, h) => row.scenarios?.[h], fmtN: value => String(value),
     tpEur: v => v + ' €', entro: s => s, perfDirty: false, RIA_OBSERVED: new Set([15, 30, 60, 120, 720]),
-    riaVal: (r, min) => r.observations?.[min]?.v ?? null, observedIntraday: (r, min) => r.observations?.[min] || { v: null, why: 'Storico insufficiente' } });
+    riaRankVal: (r, min) => r.observations?.[min]?.v ?? r.observations?.[min]?.lastVerified?.v ?? null, observedIntraday: (r, min) => r.observations?.[min] || { v: null, why: 'Storico insufficiente' } });
   // Use real metric definitions alongside the neighboring, existing columns from the freeze fixture.
   const samples = [...prices, ...quality, 'pgLiveMargin', 'raPma'].map(id => ({ id, label: id, fmt: pg.includes(id) ? 'pg' : 'other', ...(id === prices[0] ? { sel: 2 } : {}) }));
   vm.runInContext(`const PERF_COLS=[...${JSON.stringify(samples)},${netCatalog}${riskCatalog}${observedCatalog}];\nconst PERF_IDS=new Set(PERF_COLS.map(p=>p.id));const PERF_BY_ID=Object.fromEntries(PERF_COLS.map(p=>[p.id,p]));\n` +

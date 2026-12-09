@@ -8,7 +8,7 @@ const idA='IE0000000001',idB='IE0000000002', now=1796825000000;
 function fixture(){
  const pendingTimers=[], wsFrames=[], quoteCache=new Map(),ast={props:{rows:[{isin:idA},{isin:idB}],screener:{name:'ETF selezione 2'}}};
  const box={Date:{now:()=>box.now},now,document:{hidden:false,querySelectorAll:()=>[],addEventListener(){}},window:{addEventListener(){}},
-  ws:{readyState:1,send:f=>wsFrames.push(f)},nid:60,tkEx:new Map(),state:new Map([[ast,{key:'pgLiveMargin'}]]),ast,isSelEtf:()=>true,isSelStockAst:()=>false,selVar:()=>2,baseRows:a=>a.props.rows,
+  ws:{readyState:1,send:f=>wsFrames.push(f)},nid:60,tkEx:new Map(),pgQuoteMetadata:new Map(),state:new Map([[ast,{key:'pgLiveMargin'}]]),ast,isSelEtf:()=>true,isSelStockAst:()=>false,selVar:()=>2,baseRows:a=>a.props.rows,
   marketOpen:()=>true,PG_EXECUTABLE_MAX_AGE:120000,pgSelectedH:()=>1,pgSortMetric:'net',pgSortKey:'pg1y',pgExecutableQuotes:quoteCache,
   setTimeout:(f,n)=>{pendingTimers.push(f);return 123},requestPerfPaint:()=>{},perfDirty:false};
  const quote=(id,t,net,prob)=>quoteCache.set(id,{quoteAt:t,ok:true,score:net,prob,exchange:'TIB',retrievedAt:t});

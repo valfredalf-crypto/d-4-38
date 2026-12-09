@@ -23,7 +23,7 @@ function uiFixture() {
     trackObservedExpiry: t => scheduled.push(t), fmtN: v => (v > 0 ? '+' : '') + v.toFixed(2).replace('.', ','),
     document: { createElement: () => ({textContent: '', style: {color: ''}}) } });
   vm.runInContext(keys + uiSource + section('  const riaVal = ', '  const observedPriceFormat = ') + section('  function exportIndicatorRecord(', '  async function exportCompleteScreener(') +
-    section('  function cmp(a, b, dir)', '  const total =')+';globalThis.riav=riaVal;', ctx);
+    section('  function cmp(a, b, dir)', '  const total =')+';globalThis.riav=riaVal;globalThis.rank=(r,m,mode)=>riaRankVal(r,m,mode);', ctx);
   const cell = { title: '', child: null, querySelector() { return this.child; }, replaceChildren(s) { this.child = s; } };
   return {ctx,cell,calls,scheduled};
 }
@@ -110,7 +110,7 @@ test('visible returns have priority over a mounted background margin sort and st
   const ctx=vm.createContext({window:{addEventListener(){}}, document:{hidden:false,addEventListener(){},
     querySelectorAll:selector=>selector.includes('rz60')?cells:background.props.rows.map(r=>row(r.isin))},
     state:new Map([[background,{key:'pgLiveMargin'}]]),marketOpen:()=>true,isSelEtf:()=>true,isSelStockAst:()=>false,selVar:()=>2,
-    baseRows:a=>a.props.rows,nid:70,tkEx:new Map(),ws:{readyState:1,send:f=>sent.push(f)}});
+    baseRows:a=>a.props.rows,nid:70,tkEx:new Map(),pgQuoteMetadata:new Map(),ws:{readyState:1,send:f=>sent.push(f)}});
   vm.runInContext(keys+'const riaH=60;'+section('  // Streams belong only','  function attachListener(s)'),ctx);
   for(let i=0;i<12;i++)ctx.pgSyncStreams(tick+i*800);
   const subscribed=sent.filter(s=>s.startsWith('sub ')).map(s=>JSON.parse(s.slice(s.indexOf('{'))).id.split('.')[0]);
@@ -174,4 +174,15 @@ test('closed-bar return carries its time and expiry while live sorting still rec
   row.quote={v:null,why:'Ultima barra scaduta'};
   ctx.paintObservedReturn(cell,row,30);
   assert.equal(cell.child.textContent,'n.d.');
+});
+
+test('last verified mode ranks a timestamped fallback; live mode withholds the same row',()=>{
+ const {ctx,cell}=uiFixture();
+ const lastVerified={...observed(-2.127),source:'Yahoo Finance',ex:'XETR',status:'last_verified'};
+ const row={quote:{v:null,why:'Quotazione live assente',lastVerified}};
+ const ranked=ctx.rank(row,15,'verified');assert.equal(ranked,-2.127);assert.equal(ctx.rank(row,15,'live'),null);
+ ctx.paintObservedReturn(cell,row,15,'verified');assert.match(cell.child.textContent,/−?\-2,13% · ult\. 09\/12, 16:15/);assert.match(cell.title,/Yahoo Finance · XETR/);
+ ctx.paintObservedReturn(cell,row,15,'live');assert.equal(cell.child.textContent,'n.d.');
+ const exp=ctx.exportIndicatorRecord({id:'pgObsRet15',fmt:'ria',min:15},row,tick);
+ assert.equal(exp.value,-2.127);assert.equal(exp.status,'last_verified_excluded_from_live');assert.equal(exp.details.timeNow,lastVerified.tNow);
 });

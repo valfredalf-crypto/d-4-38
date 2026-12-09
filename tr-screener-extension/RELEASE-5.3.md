@@ -1,5 +1,9 @@
 # Note di rilascio
 
+## 5.4.2 · schede Algsto e variazioni osservate
+
+Nella board le schede **azioni algsto** ed **etfalgsto** si aprono dalla barra sopra le schede native o dai collegamenti diretti. Le cinque variazioni osservate confrontano prezzi a 15, 30, 60 e 120 minuti e a 12 ore. Ogni confronto indica fonte, mercato e orario. La visualizzazione distingue le quotazioni Trade Republic aggiornate dalle ultime osservazioni datate.
+
 ## 5.4.1 · previsioni storiche su azioni ed ETF
 
 Le schede **azioni algsto** e **etfalgsto** ricalcolano rendimento del prezzo, netto atteso, probabilità di utile e decimo percentile del netto a una settimana, tre mesi, sei mesi e un anno. Il selettore distingue la quotazione denaro/lettera corrente dalla valutazione all’ultima chiusura e l’utente può cambiare il capitale.

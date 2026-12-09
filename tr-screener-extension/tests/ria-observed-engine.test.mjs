@@ -91,7 +91,7 @@ test('RIA collection discovers new candidates with zero ranked rows and rotates 
   assert.equal(a.length,8);assert.equal(b.length,8);assert.equal(a.filter(id=>id.startsWith('DE')).length,4);
   assert.equal(new Set([...a,...b]).size,16);
   let seen=0;assert.equal(api.riaGraphDiscovery(()=>{seen++;return false;}).length,0);assert.equal(seen,128);
-  assert.match(source,/const probes = aperto \? riaGraphDiscovery/);
+  assert.match(source,/const probes = riaGraphDiscovery\(i => serve\(i, aperto \? 900000 : 3600000\)\)/);
   assert.match(source,/new Set\(\[\.\.\.probes, \.\.\.voglio, \.\.\.fuori\]\)\]\.slice\(0, 40\)/);
   assert.doesNotMatch(source,/data-column-id\^="obsR"/);
 });
@@ -159,7 +159,7 @@ test('an older closing bar has a cadence-limited, time-stamped display-only retu
  graph(api,bars);
  const z=api.result(30,at);assert.equal(z.v,null);assert.ok(Math.abs(z.delayed.v-3)<1e-10);
  assert.equal(z.delayed.tNow,now);assert.equal(z.delayed.tThen,now-30*minute);assert.equal(z.delayed.expiresAt,now+3*minute+1);
- assert.equal(api.result(15,at).delayed,undefined);assert.equal(api.result(30,now+3*minute+1).delayed,undefined);
+ assert.equal(api.result(15,at).delayed.tThen,now-15*minute);assert.equal(api.result(15,at).v,null);assert.equal(api.result(30,now+3*minute+1).delayed,undefined);
  const loose=fixture();graph(loose,[{x:now-32*minute,c:101},{x:now-minute,c:103}]);assert.equal(loose.result(30,at).delayed,undefined);
 });
 test('a cold native 1d response may use subsequently verified same-venue currency, without moving observation timestamps',()=>{
@@ -190,4 +190,47 @@ test('market-only diagnostics separate unknown volume, actual zeros and explicit
  api.observeChartSample(id,'TIB',{resolution:600000,aggregates:[{volume:'0',open:'10',close:'12'},{volume:null,tradeCount:0},{isCarryForward:true}]},now,{currency:'EUR',conflict:false});
  const x=api.getSample('azione');assert.equal(x.zeroVolume,1);assert.equal(x.zeroVolumeWithPriceRange,1);
  assert.equal(x.zeroTrades,1);assert.equal(x.markedSynthetic,1);assert.equal(x.recentBars[1].volume,null);
+});
+
+test('moving native zero-volume OHLC bars survive while synthetic, unconfirmed flat and zero-count bars do not', () => {
+  const api=fixture();
+  vm.runInContext(read('  function observedNativeBars(', '  // grafico 1 giorno; la borsa usata'),api);
+  const a={time:now-600000,open:'322.85',high:'323.05',low:'322.6',close:'322.95',volume:0};
+  const b={...a,open:'322.95',high:'322.95',low:'322.95'};
+  const bars=api.observedNativeBars({aggregates:[a,b,{...b,tradeCount:1},{...a,isSynthetic:true},{...a,isCarryForward:true},{...a,tradeCount:0}]});
+  assert.deepEqual(Array.from(bars,x=>x.empty),[false,true,false,true,true,true]);
+});
+test('recent native bid/ask midpoints stay separate from trades and expose the two market timestamps', () => {
+  const api=fixture(),t=now-15*minute;
+  const mid=(at,bid,ask,dt=0,extra={})=>api.recordObservedMid(id,{bid:{},ask:{},...extra},'LSX','EUR',bid,ask,at,at+dt,at+dt);
+  mid(t,98,102);
+  tick(api,now,200,'LSX'); assert.equal(api.result(15,now).v,null);
+  mid(now,108,112,4000); mid(now,114,112);mid(now,108,112,0,{isin:'US0378331005'});
+  assert.equal(api.result(15,now+4000).v,null);
+  mid(now,108,112);
+  const z=api.result(15,now); assert.ok(Math.abs(z.v-10)<1e-8);
+  assert.equal(z.source,'punto medio denaro/lettera TR');assert.equal(z.tThen,t);assert.equal(z.tNow,now);
+});
+test('closed sessions use the latest exact native pair with a different status, cut off after four days',()=>{
+  const api=fixture();const latest=now-10*minute;
+  graph(api,[{x:latest-60*minute-minute,c:100},{x:latest-minute,c:105},{x:now-minute,c:200}]);
+  const z=api.result(60,now+3600000);
+  assert.equal(z.v,null);assert.equal(z.delayed,undefined);assert.equal(z.lastVerified.tNow,latest);
+  assert.equal(z.lastVerified.tThen,latest-60*minute);assert.equal(z.lastVerified.status,'last_verified');
+  assert.equal(api.result(60,latest+4*86400000+1).lastVerified,undefined);
+});
+test('unverified TIB falls back to the native home venue with matching unit even if TIB returned a full chart',async()=>{
+  const api=fixture(), requests=[];
+  vm.runInContext(read('  function observedNativeBars(', '  const usaIntra ='),api);
+  api.intraEx=new Map();
+  const bars=Array.from({length:10},(_,i)=>({time:now-900000*(10-i),open:100,close:102,high:103,low:99,volume:0}));
+  api.q=async req=>{
+    requests.push(req);
+    return req.type==='homeInstrumentExchange'?{exchangeId:'LSX',currency:{id:'EUR'}}:
+      {resolution:900000,aggregates:bars};
+  };
+  const out=await api.intraAggr(id);assert.equal(out.ex,'LSX');assert.equal(out.observedUnit.currency,'EUR');
+  assert.deepEqual(requests.slice(0,3).map(x=>x.id),[id+'.TIB',id,id+'.LSX']);assert.equal(api.intraEx.get(id),'LSX');
+  requests.length=0;await api.intraAggr(id);assert.equal(requests[0].id,id+'.LSX');
+  assert.equal(requests.filter(x=>x.type==='homeInstrumentExchange').length,0);
 });

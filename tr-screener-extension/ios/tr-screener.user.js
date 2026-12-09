@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612091210
+// @version      5.1.202612091212
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -2428,8 +2428,11 @@
   // guadagno netto probabile: netto atteso × probabilita di guadagno (se il netto e una perdita: × probabilita di perdere)
   const pgPunti = (net, p) => r2(net > 0 ? net * p / 100 : net * (100 - p) / 100);
   const pgVal = (r, h) => { const x = probGuad(r, h); return x === undefined ? undefined : x.v === null ? null : x.g; };
-  // cella: guadagno netto probabile in % e in euro su 10.000 investiti, poi la probabilita e il netto atteso che lo formano
-  const pgTxt = (z) => fmtN(z.g) + '% · ' + euroTxt(z.g) + ' · prob. ' + fmtN(z.v).replace('+', '') + '% · netto ' + fmtN(z.net) + '%';
+  // euro su 5.000 investiti (utente 9/12/2026: «se investo ora 5.000 euro ...»); il resto dell'app resta su 10.000
+  const PG_CAP = 5000;
+  const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
+  // cella: guadagno netto probabile in % e in euro, poi la probabilita e il netto atteso (anche in euro) che lo formano
+  const pgTxt = (z) => fmtN(z.g) + '% · ' + pgEur(z.g) + ' · prob. ' + fmtN(z.v).replace('+', '') + '% · netto ' + fmtN(z.net) + '% (' + pgEur(z.net) + ')';
   function paintInd(c, pc, row) {
     let s = c.querySelector('.trsort-pv');
     if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
@@ -2466,10 +2469,10 @@
         txt = pgTxt(z);
         col = z.g > 0 ? '#138a43' : z.g < 0 ? '#d32f2f' : '';
         const es = raStima(row), pTxt9 = fmtN(z.v).replace('+', '') + '%';
-        tip = entro('Guadagno netto probabile in ' + pc.lbl + ': ' + fmtN(z.g) + '% = ' + euroTxt(z.g) + ' su 10.000 € investiti' +
+        tip = entro('Investendo ora 5.000 €, guadagno netto probabile in ' + pc.lbl + ': ' + fmtN(z.g) + '% = ' + pgEur(z.g) +
           (z.net > 0
-            ? '\n= netto atteso ' + fmtN(z.net) + '% (' + euroTxt(z.net) + ') × probabilità di guadagno ' + pTxt9
-            : '\n= netto atteso ' + fmtN(z.net) + '% (' + euroTxt(z.net) + ') × probabilità di perdita ' + fmtN(r2(100 - z.v)).replace('+', '') + '% (probabilità di guadagno ' + pTxt9 + ')') +
+            ? '\n= netto atteso ' + fmtN(z.net) + '% (' + pgEur(z.net) + ' al netto di tutto) × probabilità di guadagno ' + pTxt9
+            : '\n= netto atteso ' + fmtN(z.net) + '% (' + pgEur(z.net) + ' al netto di tutto) × probabilità di perdita ' + fmtN(r2(100 - z.v)).replace('+', '') + '% (probabilità di guadagno ' + pTxt9 + ')') +
           '\nLa colonna si ordina e si filtra per questo valore: in testa chi unisce guadagno netto alto e probabilità alta.' +
           '\nUn guadagno quasi certo ma piccolo (monetari) sta in basso; un guadagno alto ma incerto viene ridotto.' +
           '\nNetto atteso = caso mediano dopo spread, commissioni, bollo e tasse. Dentro: rialzo atteso (' + (es ? es.src : '') + '), convenienza del prezzo live / PMA, dividendi, volatilità.' +
@@ -4336,7 +4339,7 @@
     { id: 'ra1m', calc: (r) => raVal(r, 1 / 12), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 mese (%)' },
     { id: 'ra3m', calc: (r) => raVal(r, 0.25), fmt: 'ra', size: 176, label: 'Rialzo atteso 3 mesi (%)' },
     { id: 'ra1y', calc: (r) => raVal(r, 1), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 anno (%)' },
-    ...PG_H.map(([h, lbl], i) => ({ id: 'pg' + ['1w', '1m', '3m', '1y', '3y', '5y'][i], calc: (r) => pgVal(r, h), h, lbl, fmt: 'pg', size: 330, label: 'Guadagno netto probabile ' + lbl + ' (% · € · probabilità · netto atteso)' })),
+    ...PG_H.map(([h, lbl], i) => ({ id: 'pg' + ['1w', '1m', '3m', '1y', '3y', '5y'][i], calc: (r) => pgVal(r, h), h, lbl, fmt: 'pg', size: 390, label: 'Guadagno netto probabile ' + lbl + ' (% · € su 5.000 · probabilità · netto atteso)' })),
     ...[2, 3, 5].map((n) => ({ id: 'ra' + n + 'y', calc: (r) => raAnniVal(r, n), anni: n, fmt: 'raN', size: 210, label: 'Rialzo atteso ' + n + ' anni (%)' })),
     { id: 'tsTR', calc: (r) => crVal(r, 'tr'), g: 'tr', fmt: 'cresc', size: 130, label: 'TR tot 1g-1a (1-10)' },
     { id: 'tsTL', calc: (r) => crVal(r, 'tl'), g: 'tl', fmt: 'cresc', size: 130, label: 'TL tot 1-3a (1-10)' },
@@ -6753,12 +6756,13 @@
       for (const [tipo, l] of liste) {
         const ord = l.map((r) => [m2Val(r, h), r]).filter((z) => typeof z[0] === 'number').sort((a, b) => b[0] - a[0]);
         if (held) ord.forEach(([, r], i) => { if (held.has(String(r.isin || r.id))) miei.push(voce(r, i + 1 + '/' + ord.length)); });
-        // righe: [orizzonte, posto/totale, isin, nome, guadagno netto probabile %, netto atteso %, probabilita %, rialzo atteso % (max 1 anno)]
+        // righe: [orizzonte, posto/totale, isin, nome, guadagno netto probabile %, netto atteso %, probabilita %, rialzo atteso % (max 1 anno),
+        //         guadagno netto probabile in euro su 5.000, netto atteso in euro su 5.000]
         for (const [nm, quanti, filtro] of tipo === 'ETF' ? [['ETF azionari per guadagno netto probabile', 10, (r) => /^(equit|azion)/i.test(String(r.etfType || ''))], ['ETF (tutti) per guadagno netto probabile', 10, () => true]] : [['Azioni per guadagno netto probabile', 10, () => true]]) {
           const l2 = l.filter(filtro), prime = [];
           for (const [hh, lab] of PG_H) {
             const oo = l2.map((r) => [pgVal(r, hh), r]).filter((z) => typeof z[0] === 'number').sort((a, b) => b[0] - a[0]);
-            oo.slice(0, quanti).forEach(([p, r], i) => { const z9 = probGuad(r, hh); prime.push([lab, i + 1 + '/' + oo.length, String(r.isin || r.id), String(r.name || '').slice(0, 40), p, z9.net, z9.v, raVal(r, Math.min(hh, 1))]); });
+            oo.slice(0, quanti).forEach(([p, r], i) => { const z9 = probGuad(r, hh); prime.push([lab, i + 1 + '/' + oo.length, String(r.isin || r.id), String(r.name || '').slice(0, 40), p, z9.net, z9.v, raVal(r, Math.min(hh, 1)), Math.round(p * PG_CAP / 100), Math.round(z9.net * PG_CAP / 100)]); });
           }
           pgClass.push({ scheda: nm, orizzonte: PG_H.map((z) => z[1]).join(' · '), righe: l2.length, prime });
         }

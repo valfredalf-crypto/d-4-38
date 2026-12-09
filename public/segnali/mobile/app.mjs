@@ -61,43 +61,66 @@ function renderIndicativePlan(){
     select.value=classifications[pos.id]?.assetClass || 'unknown';select.onchange=async()=>{try{await setClassification(pos.id,select.value);classifications=await getClassifications();renderIndicativePlan();}catch(e){showError(e);}};label.append(select);choices.append(label);}
 }
 
-const targetHorizons=[['1m','1 mese'],['6m','6 mesi'],['1y','1 anno'],['3y','3 anni']];
+const targetHorizons=[['1m','1 mese'],['3m','3 mesi'],['6m','6 mesi'],['1y','1 anno'],['3y','3 anni']];
 const precisePct=value=>new Intl.NumberFormat('it-IT',{minimumFractionDigits:2,maximumFractionDigits:2}).format(value)+'%';
-function showTargetPerformance(card,scenario){
+function showTargetPerformance(card,scenario,historical=false){
   const box=node('section',undefined,'target-performance');
-  box.append(node('h4','Guadagno netto atteso del titolo acquistato'));
-  const capital=Number.isFinite(scenario.buyQty)&&Number.isFinite(scenario.buyAskEUR)?scenario.buyQty*scenario.buyAskEUR+1:
-    Number.isFinite(scenario.buyValueEUR)?scenario.buyValueEUR+1:null;
-  if(capital>1)box.append(node('p',(scenario.toName||scenario.toId)+' · '+(Number.isFinite(scenario.buyQty)?units(scenario.buyQty)+' unità · ':'')+
-    euro(capital)+' investiti, incluso 1 € di commissione di acquisto. Rendimenti cumulati sul nuovo titolo.','meta'));
-  const table=node('table'),head=table.createTHead().insertRow();
-  for(const label of ['Orizzonte','Netto atteso','Rendimento']){const th=node('th',label);th.scope='col';head.append(th);}
-  const body=table.createTBody(),quoteDates=new Set();
+  box.append(node('h4','Guadagni netti stimati sul capitale liberato dalla vendita'));
+  const records=Array.isArray(scenario.targetPerformance)?scenario.targetPerformance:[];
+  const evidence=records.find(x=>x?.comparison?.status==='available')?.comparison||{};
+  const funds=key=>Number.isFinite(scenario[key])?scenario[key]:evidence[key];
+  const gross=Number.isFinite(scenario.amountEUR)?scenario.amountEUR:evidence.baseEUR;
+  const lot=Number.isFinite(scenario.buyQty)&&Number.isFinite(scenario.buyAskEUR)?scenario.buyQty*scenario.buyAskEUR+1:null;
+  const capital=Number.isFinite(funds('buyCapitalEUR'))?funds('buyCapitalEUR'):lot;
+  const released=funds('saleProceedsEUR'),minimum=funds('saleProceedsMinEUR'),maximum=funds('saleProceedsMaxEUR');
+  const money=[];
+  for(const [title,value] of [['Vendita lorda',gross],['Commissione sulla vendita',funds('saleFeeEUR')],['Imposta ipotizzata',funds('saleTaxEUR')],['Ricavo netto disponibile',released],['Reinvestito, commissione inclusa',capital],['Liquidità residua',funds('residualCashEUR')]]){
+    if(Number.isFinite(value))money.push(title+' '+euro(value));
+  }
+  if(money.length)box.append(node('p',money.join(' · '),'meta'));
+  if(scenario.taxBasisKnown===false){
+    let note='Costo fiscale sconosciuto. La stima centrale ipotizza zero plusvalenza sulla vendita.';
+    if(Number.isFinite(minimum)&&Number.isFinite(maximum))note+=' Ricavo netto disponibile nelle ipotesi fiscali da '+euro(minimum)+' a '+euro(maximum)+'.';
+    box.append(node('p',note,'meta'));
+  }
+  if(capital>0&&gross>0)box.append(node('p','Percentuali del titolo acquistato su '+euro(capital)+'. Mantenimento, cambio e differenza sulle medesime quote del titolo originario, per un valore lordo di '+euro(gross)+'. Il cambio include la liquidità residua.','meta'));
+  const scroll=node('div',undefined,'forecast-scroll');scroll.tabIndex=0;scroll.setAttribute('role','region');scroll.setAttribute('aria-label','Previsioni per cinque orizzonti, scorrimento orizzontale');
+  const table=node('table'),head=table.createTHead().insertRow(),first=node('th','Guadagno netto');first.scope='col';head.append(first);
+  const body=table.createTBody(),fields=[['target','Titolo acquistato'],['hold','Mantieni'],['switch','Con il cambio'],['delta','Differenza vs mantieni']];
+  const matrix=new Map(fields.map(([key,label])=>{const row=body.insertRow(),th=node('th',label);th.scope='row';row.dataset.metric=key;row.append(th);return [key,row];}));
+  const notes=new Map(),dates=new Map();
+  const addNote=(map,message,label)=>{if(!map.has(message))map.set(message,[]);map.get(message).push(label);};
+  const agrees=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&a>0&&Math.abs(a-b)<=.021;
+  const validPair=(amount,pct,base)=>Number.isFinite(amount)&&Number.isFinite(pct)&&base>0&&Math.abs(amount*100/base-pct)<=.015+.5/base;
+  const now=Date.now();
   for(const [key,label] of targetHorizons){
-    const row=body.insertRow(),th=node('th',label);th.scope='row';row.append(th);
-    const record=Array.isArray(scenario.targetPerformance)?scenario.targetPerformance.find(x=>x?.horizon===key):null;
-    const same=Number.isFinite(record?.capitalEUR)&&capital>1&&Math.abs(capital-record.capitalEUR)<=.021;
-    const coherent=same&&Number.isFinite(record?.netEUR)&&Number.isFinite(record?.netPct)&&Math.abs(record.netEUR*100/capital-record.netPct)<=.015+.5/capital;
-    if(record?.status==='available' && coherent){
-      if(Number.isFinite(record.quoteAt))quoteDates.add(record.quoteAt);
-      if(record.quality==='exploratory'){
-        th.append(node('small','Stima esplorativa','meta'));
-        if(Number.isSafeInteger(record.walkForwardCount))th.append(node('small',record.walkForwardCount+' verifiche fuori campione','meta'));
-        if(Number.isSafeInteger(record.nonOverlappingOutcomes))th.append(node('small',record.nonOverlappingOutcomes+' intervalli storici non sovrapposti','meta'));
-      }
-      row.insertCell().textContent=euro(record.netEUR);
-      row.insertCell().textContent=precisePct(record.netPct);
-    }else{
-      const cell=row.insertCell();cell.colSpan=2;
-      const reason=record?.status==='available' && !same?'La base di calcolo non coincide con il lotto simulato.':
-        record?.status==='available' && !coherent?'La stima in euro e quella percentuale non sono coerenti sul capitale impiegato.':
-        typeof record?.reason==='string'&&record.reason.trim()?record.reason:'La stima per questa durata non è inclusa nei dati ricevuti.';
-      cell.textContent='N/D · '+reason;
+    const r=records.find(x=>x?.horizon===key),c=r?.comparison;
+    const th=node('th',label);th.scope='col';th.dataset.horizon=key;head.append(th);
+    if(r?.quality==='exploratory'){
+      th.append(node('small','Esplorativa','meta'));
+      if(Number.isSafeInteger(r.walkForwardCount))th.append(node('small','Verifiche fuori campione: '+r.walkForwardCount,'meta'));
+      if(Number.isSafeInteger(r.nonOverlappingOutcomes))th.append(node('small','Intervalli non sovrapposti: '+r.nonOverlappingOutcomes,'meta'));
+    }
+    const target=r?.status==='available'&&agrees(r.capitalEUR,capital)&&validPair(r.netEUR,r.netPct,capital);
+    const baseOK=agrees(c?.baseEUR,gross),full=c?.status==='available'&&baseOK;
+    const held=(full||c?.heldStatus==='available'&&baseOK)&&validPair(c.holdNetEUR,c.holdNetPct,c.baseEUR);
+    const switched=full&&validPair(c.switchNetEUR,c.switchNetPct,c.baseEUR);
+    const diff=held&&switched&&validPair(c.deltaEUR,c.deltaPct,c.baseEUR)&&Math.abs(c.switchNetEUR-c.holdNetEUR-c.deltaEUR)<=.025;
+    const add=(field,available,amount,pct)=>{const cell=matrix.get(field).insertCell();cell.dataset.horizon=key;if(available){cell.append(node('strong',euro(amount)),node('small',precisePct(pct)));}else cell.textContent='N/D';};
+    add('target',target,r?.netEUR,r?.netPct);add('hold',held,c?.holdNetEUR,c?.holdNetPct);add('switch',switched,c?.switchNetEUR,c?.switchNetPct);add('delta',diff,c?.deltaEUR,c?.deltaPct);
+    if(!target)addNote(notes,'Titolo acquistato — '+(r?.reason||c?.targetReason||(r?.status==='available'?'Capitale o percentuale non coerenti con il lotto.':'Stima assente dai dati ricevuti.')),label);
+    if(!diff)addNote(notes,(held?'Cambio e differenza':'Confronto')+' — '+(c?.targetReason||c?.heldReason||c?.reason||(full?'Valori o basi di calcolo incoerenti.':'Stima comparabile non presente.')),label);
+    const src=c?.fromQuoteAt,dst=c?.toQuoteAt??r?.quoteAt,srcFit=c?.fromFitAt,dstFit=c?.toFitAt??r?.fitAt;
+    if([src,dst,srcFit,dstFit].some(Number.isFinite)){
+      const validTo=Math.min(Number.isFinite(c?.validUntil)?c.validUntil:Infinity,Number.isFinite(src)?src+120000:-Infinity,Number.isFinite(dst)?dst+120000:-Infinity);
+      const live=!historical&&src<=now&&dst<=now&&validTo>now;
+      if(live)nextScenarioExpiry=Math.min(nextScenarioExpiry,validTo);
+      addNote(dates,(live?'Quotazioni entro 2 minuti':'Confronto storico o quotazioni da aggiornare')+'. Titolo detenuto: book '+when(src)+', modello '+when(srcFit)+'. Titolo acquistato: book '+when(dst)+', modello '+when(dstFit)+'.',label);
     }
   }
-  box.append(table);
-  if(scenario.targetPerformance?.some?.(entry=>entry?.incomeBasis==='price_only'))box.append(node('p','Guadagno di prezzo dopo costi e imposte. I dividendi monetari sono esclusi.','meta'));
-  if(quoteDates.size)box.append(node('p','Quotazione del titolo acquistato del '+when(Math.min(...quoteDates))+'.','meta'));
+  scroll.append(table);box.append(node('p','Scorri la tabella in orizzontale per vedere tutte le durate.','meta'),scroll);
+  for(const map of [notes,dates])for(const [message,periods] of map)box.append(node('p',periods.join(', ')+' · '+message,'meta'));
+  if(records.some(entry=>entry?.incomeBasis==='price_only'))box.append(node('p','Stime di prezzo al netto di costi e imposte. Dividendi monetari esclusi.','meta'));
   card.append(box);
 }
 
@@ -107,7 +130,7 @@ function addSwitchDetail(card,r,key,opened,now,historical=false){
   const amount=r.amountEUR,buy=r.buyValueEUR;
   card.append(node('p','Vendita ipotizzata · '+current+' ('+r.fromId+')'+(Number.isFinite(amount)?' per '+euro(amount):'')+'.'));
   card.append(node('p','Acquisto finanziato dalla vendita · '+target+' ('+r.toId+')'+(Number.isFinite(buy)?' per '+euro(buy):'')+'.'));
-  showTargetPerformance(card,r);
+  showTargetPerformance(card,r,historical);
   const metrics=node('div',undefined,'metrics');
   for(const [title,v] of [['Netto atteso mantenendo',r.holdNetEUR],['Netto atteso con il cambio',r.switchNetEUR],['Differenza media del cambio',r.incrementalEUR]])
     if(Number.isFinite(v))metric(metrics,title,euro(v));
@@ -277,7 +300,7 @@ function renderPlan(){
   if(plan.blockedReasons?.length){for(const reason of plan.blockedReasons)root.append(node('p',reason,'notice'));}
   const proposals=plan.proposals || [];
   if(!proposals.length){root.append(node('p',plan.reason || 'Nessuno spostamento supera i controlli di costo, rischio e qualità dei dati. Mantenere il portafoglio resta un risultato possibile.','empty'));return;}
-  for(const p of proposals){const card=node('article',undefined,'proposal');card.append(node('div',state.canUseProposals?'SCENARIO DA VALUTARE':'SCENARIO NON AGGIORNATO','eyebrow'),node('h3',(p.fromName || p.fromId || 'Liquidità')+' → '+(p.toName || p.toId || 'Alternativa')),node('p','Capitale considerato: '+euro(p.amountEUR)));const metrics=node('div',undefined,'metrics');metric(metrics,'Vantaggio netto atteso',euro(p.expectedIncrementalNetEUR));metric(metrics,'Imposte vendita oggi',euro(p.saleTaxEUR));metric(metrics,'Costi di esecuzione',euro(p.immediateExecutionCostsEUR));metric(metrics,'Mantenere: netto atteso',euro(p.holdNetExpectedEUR));metric(metrics,'Riallocare: netto atteso',euro(p.reallocateNetExpectedEUR));metric(metrics,'Differenziale prudenziale',euro(p.downsideIncrementalEUR));card.append(metrics);if(p.why)card.append(node('p',p.why,'meta'));if(p.riskNote)card.append(node('p',p.riskNote,'meta'));if(p.concentrationBefore && p.concentrationAfter)card.append(node('p','Posizione maggiore: '+percent(p.concentrationBefore.largestPositionWeight*100)+' → '+percent(p.concentrationAfter.largestPositionWeight*100)+' · quota crypto: '+percent(p.concentrationAfter.cryptoWeight*100)+' · liquidità: '+percent(p.concentrationAfter.cashWeight*100),'meta'));for(const reason of p.blockedReasons || [])card.append(node('p',reason,'notice'));card.append(node('p','Imposte e costi sono già inclusi nel vantaggio netto. Il differenziale prudenziale confronta scenari marginali, non un intervallo di confidenza validato. Nessun ordine automatico.','meta'));root.append(card);}
+  for(const p of proposals){const card=node('article',undefined,'proposal');card.append(node('div',state.canUseProposals?'SCENARIO DA VALUTARE':'SCENARIO NON AGGIORNATO','eyebrow'),node('h3',(p.fromName || p.fromId || 'Liquidità')+' → '+(p.toName || p.toId || 'Alternativa')),node('p','Capitale considerato: '+euro(p.amountEUR)));const metrics=node('div',undefined,'metrics');metric(metrics,'Vantaggio netto atteso',euro(p.expectedIncrementalNetEUR));metric(metrics,'Imposte vendita oggi',euro(p.saleTaxEUR));metric(metrics,'Costi di esecuzione',euro(p.immediateExecutionCostsEUR));metric(metrics,'Mantenere: netto atteso',euro(p.holdNetExpectedEUR));metric(metrics,'Riallocare: netto atteso',euro(p.reallocateNetExpectedEUR));metric(metrics,'Differenziale prudenziale',euro(p.downsideIncrementalEUR));card.append(metrics);if(p.why)card.append(node('p',p.why,'meta'));if(p.riskNote)card.append(node('p',p.riskNote,'meta'));if(p.concentrationBefore && p.concentrationAfter)card.append(node('p','Posizione maggiore: '+percent(p.concentrationBefore.largestPositionWeight*100)+' → '+percent(p.concentrationAfter.largestPositionWeight*100)+' · quota crypto: '+percent(p.concentrationAfter.cryptoWeight*100)+' · liquidità: '+percent(p.concentrationAfter.cashWeight*100),'meta'));for(const reason of p.blockedReasons || [])card.append(node('p',reason,'notice'));if(p.toId&&p.fromId&&p.toId!==p.fromId)showTargetPerformance(card,p,true);card.append(node('p','Imposte e costi sono già inclusi nel vantaggio netto. Il differenziale prudenziale confronta scenari marginali, non un intervallo di confidenza validato. Nessun ordine automatico.','meta'));root.append(card);}
 }
 function renderRanks(){
   const type=$('asset-type').value,days=Number($('horizon').value),root=$('rank-list'),meta=$('rank-meta');
@@ -350,6 +373,7 @@ function alertContent(item){
   const card=node('details',undefined,'alert'),body=node('p',[item.body,alternativeText(item)].filter(Boolean).join('\n\n'));
   body.style.whiteSpace='pre-wrap';if(isReview(item))reviewSourceLinks(body);
   card.append(node('summary',item.title+' · '+when(item.at)),body);
+  if(item.alternative?.toIsin && item.alternative.kind==='switch')showTargetPerformance(card,item.alternative,true);
   return card;
 }
 function boundedRead(promise,fallback){

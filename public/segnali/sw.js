@@ -1,6 +1,7 @@
 import {decorateObservedAlert} from './observed-action.mjs';
 import {TRANSFER_KIND,SNAPSHOT_KIND,decodeSnapshotMessage,decodeGzipJSON,safeNotification} from './mobile/snapshot.mjs?v=transfer1';
-import {getSnapshot,saveSnapshot,saveAlert,receiveTransfer} from './mobile/storage.mjs?v=transfer1';
+import {getSnapshot,saveSnapshot,saveAlert,receiveTransfer,receiveReportTransfer,getReportData} from './mobile/storage.mjs?v=report1';
+import {REPORT_TRANSFER_KIND} from './mobile/report-transfer.mjs';
 // Scoped routing and signed account balance, 20261209.2.
 // Service worker dell'app «TR Segnali»: riceve le notifiche push spedite dal PC (scripts/segnali.js), le mostra e le
 // conserva in un piccolo archivio locale che la pagina legge per l'elenco dei segnali ricevuti.
@@ -69,6 +70,26 @@ self.addEventListener('push', (e) => {
     m = e.data ? e.data.json() : {};
   } catch {
     m = { title: 'TR Segnali', body: e.data ? e.data.text() : '' };
+  }
+  if(m.kind===REPORT_TRANSFER_KIND){
+    const tag='tr-report-full-'+m.reportAt,title='TR Segnali · Rapporto completo';
+    const show=trackSystemNotification(title,{body:'Il rapporto e i dati disponibili vengono importati automaticamente.',tag,renotify:false,
+      icon:'icona-192.png',badge:'icona-192.png',data:{kind:'portfolio_review',at:m.reportAt}});
+    const store=(async()=>{
+      try{
+        const result=await receiveReportTransfer(m);
+        if(result.updated){
+          const full=(await getReportData()).report;
+          if(full)await queueArchive({kind:'portfolio_review',src:'tr',tag:'tr-review-'+full.report.slotAt,title:'Rapporto completo importato automaticamente',body:full.report.text,at:full.report.asOf});
+        }
+        for(const c of await self.clients.matchAll({type:'window',includeUncontrolled:true}))if(c.url.startsWith(self.registration.scope))
+          c.postMessage({type:result.pending?'report-pending':'portfolio-review',...result});
+      }catch(error){
+        await saveAlert({title:'Rapporto non importato',body:String(error.message||error),at:Date.now()}).catch(()=>{});
+        for(const c of await self.clients.matchAll({type:'window',includeUncontrolled:true}))if(c.url.startsWith(self.registration.scope))c.postMessage({type:'report-error'});
+      }
+    })();
+    e.waitUntil(Promise.all([show,store]));return;
   }
   if(m.kind==='tr-portfolio-review-v1'){
     const now=Date.now(),slot=m.slotAt;
@@ -193,9 +214,9 @@ self.addEventListener('notificationclick', (e) => {
 });
 
 
-const SHELL='tr-segnali-shell-20261209-matrixempty1';
-const ASSETS=['./','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/app.mjs','mobile/import-portfolio.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs','mobile/balanced-plan.mjs'];
-const RELEASE_ASSETS=['mobile/app.mjs?v=20261209-matrixempty1','mobile/storage.mjs?v=transfer1','mobile/snapshot.mjs?v=transfer1','mobile/import-portfolio.mjs?v=import3','mobile/storage.mjs?v=storage-import3'];
+const SHELL='tr-segnali-shell-20261209-report1';
+const ASSETS=['./','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/app.mjs','mobile/import-portfolio.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs','mobile/report-transfer.mjs','mobile/balanced-plan.mjs'];
+const RELEASE_ASSETS=['mobile/app.mjs?v=20261209-report1','mobile/storage.mjs?v=report1','mobile/snapshot.mjs?v=transfer1','mobile/import-portfolio.mjs?v=import3','mobile/storage.mjs?v=storage-import3'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{
   const cache=await caches.open(SHELL);
   await cache.addAll([...ASSETS,...RELEASE_ASSETS].map(url=>new Request(new URL(url,self.registration.scope),{cache:'reload'})));

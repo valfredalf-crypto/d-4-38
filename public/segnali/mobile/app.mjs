@@ -1,6 +1,6 @@
 import {alternativeText} from '../observed-action.mjs';
 import {snapshotState,reviewSourceLinks} from './snapshot.mjs';
-import {getSnapshot,getAlerts,getTransferProgress,clearPrivateData,migrateLegacyAlerts,getClassifications,setClassification} from './storage.mjs?v=transfer1';
+import {getSnapshot,getAlerts,getTransferProgress,getReportData,clearPrivateData,migrateLegacyAlerts,getClassifications,setClassification} from './storage.mjs?v=report1';
 import {buildBalancedPlan,positionClass} from './balanced-plan.mjs';
 const $=id=>document.getElementById(id);
 const euro=v=>Number.isFinite(v)?new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR',maximumFractionDigits:2}).format(v):'n.d.';
@@ -11,11 +11,26 @@ const when=t=>Number.isFinite(t)?new Date(t).toLocaleString('it-IT',{day:'2-digi
 const node=(tag,text,className)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(className)e.className=className;return e;};
 const empty=(parent,text)=>parent.replaceChildren(node('p',text,'empty'));
 let snapshot=null,registration=null,classifications={},displayedFreshness=null,nextQuoteExpiry=Infinity,nextScenarioExpiry=Infinity;
+let reportData=null,currentSnapshot=null,viewingArchive=false,preferArchive=false;
+const displayState=()=>viewingArchive?{...snapshotState(snapshot),status:'archive',label:'Portafoglio archiviato',canUseProposals:false}:snapshotState(snapshot);
+function renderArchiveControl(){
+ let root=$('report-sync-state');
+ if(!root){root=node('div');root.id='report-sync-state';$('sync-detail').after(root);}
+ root.replaceChildren();
+ const full=reportData?.report,old=reportData?.archivedSnapshot;
+ if(full)root.append(node('p','Rapporto completo del '+when(full.report.asOf)+' importato automaticamente su questo dispositivo il '+when(full.receivedAt)+'. '+
+  (full.archive?.status==='local_mirror_verified'?'Copia riletta e verificata nella cartella Drive del PC.':'Archivio Drive in attesa; copia ricevuta dal PC.'),'meta'));
+ if(viewingArchive)root.append(node('p','ARCHIVIO · Posizioni osservate il '+when(snapshot?.source?.collectedAt)+'. Non confermano il portafoglio attuale; occorre una nuova lettura dal PC.','notice'));
+ if(old&&currentSnapshot){
+  const b=node('button',viewingArchive?'Torna al portafoglio più recente':'Mostra portafoglio archiviato del '+when(old.source.collectedAt),'secondary');
+  b.type='button';b.onclick=()=>{preferArchive=!viewingArchive;refresh().catch(showError);};root.append(b);
+ }
+}
 function tab(name){if(!['portfolio','reallocate','rankings','alerts'].includes(name))name='portfolio';for(const el of document.querySelectorAll('.tab'))el.hidden=el.id!==name;for(const b of document.querySelectorAll('nav button'))b.setAttribute('aria-selected',String(b.dataset.tab===name));}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
 function metric(parent,label,value){const d=node('div');d.append(node('span',label),node('strong',value));parent.append(d);}
 function renderPortfolio(){
-  const state=snapshotState(snapshot);displayedFreshness=state.status;$('sync-status').textContent=state.label;
+  const state=displayState();displayedFreshness=state.status;$('sync-status').textContent=state.label;renderArchiveControl();
   $('sync-status').className=state.status==='fresh'?'positive':'';
   if(!snapshot){$('sync-detail').textContent='Il portafoglio viene letto dalla sessione Trade Republic del tuo PC.';$('portfolio-count').textContent='';$('portfolio-value').textContent='—';$('cash-value').textContent='—';$('cash-note').hidden=true;$('concentration-note').textContent='';$('portfolio-note').textContent='Nessun dato di esempio: attendi la prima sincronizzazione o importa un export compatibile.';empty($('positions'),'Il telefono non ha ancora ricevuto le tue posizioni.');return;}
   $('sync-detail').textContent='Dati del '+when(snapshot.source.collectedAt)+' · inviati '+when(snapshot.generatedAt)+(snapshot.source.portfolioComplete===true?'':' · copertura non confermata');
@@ -32,7 +47,7 @@ function renderPortfolio(){
   const observedTotal=known.reduce((sum,p)=>sum+p.marketValueEUR,0),largest=observedTotal>0 && known.length===pos.length?known.reduce((a,b)=>a.marketValueEUR>=b.marketValueEUR?a:b):null;
   $('concentration-note').textContent=largest?'Concentrazione delle sole posizioni rilevate: '+(largest.name || largest.id)+' pesa '+percent(largest.marketValueEUR/observedTotal*100)+'. Il denominatore esclude liquidità e strumenti non rilevati. È una misura descrittiva, non un ordine di vendita.':'';
   if(!pos.length)empty($('positions'),snapshot.source.portfolioComplete===true?'Nessuna posizione nello snapshot ricevuto.':'Nessuna posizione disponibile: il portafoglio completo non è stato confermato.');
-  $('portfolio-note').textContent=state.status==='stale'?'Questo snapshot ha più di 15 minuti. Le proposte non vanno considerate aggiornate. Il PC deve essere acceso, connesso e con la sessione Trade Republic disponibile.':snapshot.source.portfolioComplete===true?'Posizioni importate dalla sessione del PC. Il saldo e i costi fiscali restano n.d. se la fonte non li fornisce.':'Il PC non ha confermato un portafoglio completo: nessuna proposta quantitativa viene presentata come eseguibile.';
+  $('portfolio-note').textContent=viewingArchive?'Portafoglio storico: quantità, prezzi e previsioni conservano le date originali. Non è una verifica delle posizioni attuali.':state.status==='stale'?'Questo snapshot ha più di 15 minuti. Le proposte non vanno considerate aggiornate. Il PC deve essere acceso, connesso e con la sessione Trade Republic disponibile.':snapshot.source.portfolioComplete===true?'Posizioni importate dalla sessione del PC. Il saldo e i costi fiscali restano n.d. se la fonte non li fornisce.':'Il PC non ha confermato un portafoglio completo: nessuna proposta quantitativa viene presentata come eseguibile.';
 }
 function adjustmentText(target){
   const lo=target.adjustmentMinEUR,hi=target.adjustmentMaxEUR;
@@ -43,7 +58,7 @@ function adjustmentText(target){
 }
 function renderIndicativePlan(){
   const root=$('balanced-plan'),choices=$('classification-controls');root.replaceChildren();choices.replaceChildren();
-  const p=buildBalancedPlan(snapshot,classifications);
+  const p=buildBalancedPlan(snapshot,classifications);if(viewingArchive&&p.status!=='missing'&&p.status!=='unavailable')p.status='stale';
   if(['missing','unavailable'].includes(p.status)){empty(root,p.reason);return;}
   root.append(node('p',(p.status==='stale'?'DA AGGIORNARE · ':'')+'Valori osservati del '+when(p.asOf)+' · base '+euro(p.totalObservedEUR),'notice'));
   root.append(node('p',p.note,'meta'));
@@ -209,6 +224,7 @@ function showSaleBasis(parent,group,rows,opened,key){
   parent.append(detail);
 }
 function usableBook(row,now){
+  if(viewingArchive)return false;
   return Number.isSafeInteger(row.quoteAt) && row.quoteAt<=now && now-row.quoteAt<120000;
 }
 const romeDate=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Rome'});
@@ -356,7 +372,7 @@ function renderFundedScenarios(){
 
 function renderPlan(){
   renderFundedScenarios();
-  const root=$('proposals');root.replaceChildren();const state=snapshotState(snapshot),plan=snapshot?.reallocation;
+  const root=$('proposals');root.replaceChildren();const state=displayState(),plan=snapshot?.reallocation;
   $('plan-status').textContent=!snapshot?'Attendi uno snapshot del portafoglio.':!plan?'Il PC non ha ancora inviato un confronto di riallocazione.':!state.canUseProposals?'Confronto da aggiornare: dati non recenti o portafoglio incompleto.':'Scenari del modello, da verificare prima di decidere. Non sono previsioni validate.';
   if(Number.isFinite(snapshot?.cashEUR) && snapshot.cashEUR<0){
     $('plan-status').textContent='Saldo negativo. Nessuna liquidità disponibile per nuovi acquisti.';
@@ -428,7 +444,7 @@ function renderRankGroup(type,days,root,meta){
     if((r.quoteStatus==='last_estimate' || r.forecastSource==='screener_pg') && Number.isFinite(r.sampledAt))row.append(node('p','Ultima stima disponibile del '+when(r.sampledAt)+'.','meta'));
     if(r.eligibleForPurchase===false)row.append(node('p','Fuori dai criteri di acquisto del modello.','meta'));
     if(r.forecastSource!=='screener_pg' && Number.isFinite(r.askEUR) && Number.isFinite(r.quoteAt)){
-      const expiry=r.quoteAt+120000,recent=r.quoteStatus!=='last_estimate' && r.quoteAt<=now && now<expiry;
+    const expiry=r.quoteAt+120000,recent=!viewingArchive && r.quoteStatus!=='last_estimate' && r.quoteAt<=now && now<expiry;
       if(recent)nextQuoteExpiry=Math.min(nextQuoteExpiry,expiry);
       row.append(node('p','Prezzo in acquisto '+unitEuro(r.askEUR)+' del '+when(r.quoteAt)+
         (recent?' · quotazione entro 2 minuti.':' · quotazione da aggiornare.'),'meta'));
@@ -464,7 +480,9 @@ async function renderAlerts(){
   const expanded=latest.querySelector('details')?.open;
   root.replaceChildren();latest.replaceChildren();
   const merged=new Map();
-  for(const item of [...list,...archive]){
+  const full=reportData?.report;
+  const complete=full?[{title:'Rapporto completo importato automaticamente',body:full.report.text,tag:'tr-review-'+full.report.slotAt,at:full.report.asOf}]:[];
+  for(const item of [...list,...archive,...complete]){
     if(!item||!Number.isFinite(item.at)||item.at>Date.now()+120000||typeof item.body!=='string')continue;
     const key=isReview(item)?item.tag:String(item.at);
     const old=merged.get(key);if(!old||item.body.length>old.body.length)merged.set(key,item);
@@ -478,14 +496,14 @@ async function renderAlerts(){
     empty(latest,(count?count+' posizioni sincronizzate. ':'')+(matrix?'La matrice di confronto è disponibile qui sotto. Il rapporto testuale di mezz’ora non è ancora arrivato.':
       'L’analisi non è ancora disponibile su questo dispositivo. Puoi rileggere i dati ricevuti o importare il file completo con Top 5 e riallocazioni.'));
   }
-  if($('analysis-recovery'))$('analysis-recovery').hidden=matrix;
+  if($('analysis-recovery'))$('analysis-recovery').hidden=matrix||!!full;
   if(!all.length){empty(root,'Nessun avviso ricevuto su questo telefono.');return;}
   for(const item of all)root.append(alertContent(item));
 }
 async function displayTransferProgress(){
   const target=$('transfer-progress');
   if(!target)return;
-  const progress=await boundedRead(getTransferProgress(),null);
+  const progress=reportData?.pending||await boundedRead(getTransferProgress(),null);
   target.hidden=!progress;
   target.textContent=progress?('Aggiornamento del '+when(progress.generatedAt)+' · '+progress.received+' di '+progress.total+' parti ricevute. '+
     (progress.expired?'Trasferimento scaduto. In attesa di un nuovo aggiornamento completo.':snapshot?'È visibile l’ultimo portafoglio completo.':'In attesa del primo portafoglio completo.')):'';
@@ -493,9 +511,13 @@ async function displayTransferProgress(){
 let refreshId=0;
 async function refresh(){
   const seq=++refreshId;
-  const read=await Promise.all([boundedRead(getSnapshot(),snapshot),boundedRead(getClassifications(),classifications)]);
+  const read=await Promise.all([boundedRead(getSnapshot(),currentSnapshot),boundedRead(getClassifications(),classifications),boundedRead(getReportData(),reportData)]);
   if(seq!==refreshId)return;
-  [snapshot,classifications]=read;
+  const prior=currentSnapshot;
+  [currentSnapshot,classifications,reportData]=read;
+  if(currentSnapshot&&currentSnapshot.id!==prior?.id)preferArchive=false;
+  viewingArchive=!!reportData?.archivedSnapshot&&(!currentSnapshot||preferArchive);
+  snapshot=viewingArchive?reportData.archivedSnapshot:currentSnapshot;
   const reading=Promise.all([renderAlerts(),displayTransferProgress()]);
   for(const render of [renderPortfolio,renderIndicativePlan,renderPlan,renderRanks]){
     try{render();}catch(error){showError(error);}
@@ -512,7 +534,7 @@ const b64u=bytes=>btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace
 function showCode(sub){const j=sub.toJSON();$('subscription-code').value=b64u(new TextEncoder().encode(JSON.stringify({endpoint:j.endpoint,keys:j.keys})));$('code-box').hidden=false;}
 async function setupPush(){
   if(!('serviceWorker' in navigator)){$('push-state').textContent='Notifiche non supportate';$('enable-push').hidden=true;return;}
-  navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='snapshot-pending'){displayTransferProgress().catch(showError);return;}if(e.data?.type==='snapshot-error'){showError('Ultimo aggiornamento del PC non salvato. Sono visibili gli ultimi dati disponibili.');return;}if(['snapshot','nuovo','apri','segnale','portfolio-review'].includes(e.data?.type)){if(['portfolio','reallocate','rankings','alerts'].includes(e.data.tab)){
+  navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='report-pending'){refresh().catch(showError);return;}if(e.data?.type==='snapshot-pending'){displayTransferProgress().catch(showError);return;}if(['snapshot-error','report-error'].includes(e.data?.type)){showError('Ultimo aggiornamento del PC non salvato. Sono visibili gli ultimi dati disponibili.');return;}if(['snapshot','nuovo','apri','segnale','portfolio-review','portfolio-report'].includes(e.data?.type)){if(['portfolio','reallocate','rankings','alerts'].includes(e.data.tab)){
       const url=new URL(location.href);url.hash='';url.searchParams.set('tab',e.data.tab);
       history.replaceState(history.state,'',url);tab(e.data.tab);
     }refresh().catch(showError);}});
@@ -527,7 +549,7 @@ async function setupPush(){
 }
 $('copy-code').onclick=async()=>{try{await navigator.clipboard.writeText($('subscription-code').value);$('action-status').textContent='Codice copiato: condividilo solo con il tuo PC.';}catch{$('subscription-code').select();document.execCommand('copy');}};
 document.addEventListener('portfolio-imported',event=>{
-  ++refreshId;snapshot=event.detail;renderAlerts().catch(showError);
+  ++refreshId;snapshot=currentSnapshot=event.detail;viewingArchive=preferArchive=false;renderAlerts().catch(showError);
   tab('portfolio');renderPortfolio();renderIndicativePlan();renderPlan();renderRanks();
 });
 function showImport() {
@@ -539,7 +561,7 @@ function showImport() {
 window.addEventListener('hashchange',showImport);
 $('settings-import').addEventListener('click',()=>{if(location.hash==='#importa')showImport();});
 $('clear-data').onclick=async()=>{if(!confirm('Cancellare da questo telefono il portafoglio e gli avvisi salvati? La sottoscrizione alle notifiche e l’archivio principale TR Segnali restano attivi.'))return;await clearPrivateData();$('import-status').textContent='';$('import-file').value='';$('snapshot-text').value='';await refresh();$('action-status').textContent='Dati locali cancellati.';};
-function recheckVisibleFreshness(){if(document.hidden)return;if(Date.now()>=nextQuoteExpiry)renderRanks();if(Date.now()>=nextScenarioExpiry){renderFundedScenarios();renderAlerts().catch(showError);}if(snapshotState(snapshot).status===displayedFreshness)return;renderPortfolio();renderIndicativePlan();renderPlan();}
+function recheckVisibleFreshness(){if(document.hidden)return;if(Date.now()>=nextQuoteExpiry)renderRanks();if(Date.now()>=nextScenarioExpiry){renderFundedScenarios();renderAlerts().catch(showError);}if(displayState().status===displayedFreshness)return;renderPortfolio();renderIndicativePlan();renderPlan();}
 setInterval(recheckVisibleFreshness,1000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh().catch(showError);});
 tab(new URLSearchParams(location.search).get('tab') || 'portfolio');showImport();setupPush().catch(showError);

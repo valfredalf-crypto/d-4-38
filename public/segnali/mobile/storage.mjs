@@ -1,5 +1,6 @@
 import {sanitizeAlternative} from '../observed-action.mjs';
 import {validateSnapshot,safeNotification,checkTransferPart,restoreTransfer} from './snapshot.mjs?v=transfer1';
+import {checkReportPart,restoreReport,validateReportBundle} from './report-transfer.mjs';
 const DB='tr-segnali-mobile-v1';
 function open(signal) {
   return new Promise((resolve,reject)=>{
@@ -95,4 +96,56 @@ export async function receiveTransfer(m,{preview=false}={}){
     store.put(full,'latest');store.delete(pendingKey);
     return {updated:true};
   });
+}
+
+const reportKey='latest-full-report',reportPending='private-report-transfer',archiveKey='archived-portfolio';
+async function reportTransaction(fn){
+ const db=await open();
+ return new Promise((resolve,reject)=>{
+  const tx=db.transaction('state','readwrite'),st=tx.objectStore('state');
+  const report=st.get(reportKey),pending=st.get(reportPending),latest=st.get('latest'),archived=st.get(archiveKey);
+  let value,issue;
+  archived.onsuccess=()=>{try{value=fn(st,report.result,pending.result,latest.result,archived.result);}catch(error){issue=error;tx.abort();}};
+  tx.oncomplete=()=>{db.close();resolve(value);};
+  tx.onabort=tx.onerror=()=>{db.close();reject(issue||tx.error||Error('Archivio del rapporto non disponibile'));};
+ });
+}
+export async function getReportData(){
+ return reportTransaction((st,report,pending,latest,archived)=>({report:report||null,archivedSnapshot:archived||null,
+  pending:pending?{received:pending.received,total:pending.count,generatedAt:pending.reportAt,expired:Date.now()-pending.at>86400000}:null}));
+}
+const newerSnapshot=(s,old)=>!old||s.source.collectedAt>old.source.collectedAt||s.source.collectedAt===old.source.collectedAt&&s.generatedAt>old.generatedAt;
+function saveBundle(st,bundle,latest,archived){
+ if(bundle.snapshot&&newerSnapshot(bundle.snapshot,latest))st.put(bundle.snapshot,'latest');
+ const old=bundle.archivedSnapshot;
+ if(old&&(!archived||newerSnapshot(old,archived)))st.put(old,archiveKey);
+ const saved={...bundle,receivedAt:Date.now(),importedOnDevice:true};
+ st.put(saved,reportKey);st.delete(reportPending);
+ return {updated:true,reportAt:bundle.report.asOf,snapshotUpdated:!!bundle.snapshot&&newerSnapshot(bundle.snapshot,latest)};
+}
+export async function saveReportBundle(bundle){
+ await validateReportBundle(bundle);
+ return reportTransaction((st,report,pending,latest,archived)=>{
+  if(report?.report?.asOf>=bundle.report.asOf)return {ignored:true};
+  return saveBundle(st,bundle,latest,archived);
+ });
+}
+export async function receiveReportTransfer(m){
+ checkReportPart(m);
+ const staged=await reportTransaction((st,report,pending)=>{
+  if(report?.report?.asOf>=m.reportAt)return {ignored:true};
+  if(pending&&pending.sha256!==m.sha256&&pending.reportAt>=m.reportAt)return {ignored:true};
+  let v=pending;
+  if(!v||v.sha256!==m.sha256)v={sha256:m.sha256,reportAt:m.reportAt,at:m.at,count:m.count,received:0,parts:Array(m.count).fill(null)};
+  if(v.reportAt!==m.reportAt||v.at!==m.at||v.count!==m.count)throw Error('Identità del rapporto incoerente');
+  const old=v.parts[m.index];if(old&&old!==m.data)throw Error('Parte del rapporto duplicata con dati diversi');
+  if(!old){v.parts[m.index]=m.data;v.received++;}st.put(v,reportPending);
+  return v.received===v.count?{parts:v.parts}:{pending:{received:v.received,total:v.count,generatedAt:v.reportAt}};
+ });
+ if(!staged.parts)return staged;
+ const bundle=await restoreReport(m,staged.parts);
+ return reportTransaction((st,report,pending,latest,archived)=>{
+  if(pending?.sha256!==m.sha256||report?.report?.asOf>=m.reportAt)return {ignored:true};
+  return saveBundle(st,bundle,latest,archived);
+ });
 }

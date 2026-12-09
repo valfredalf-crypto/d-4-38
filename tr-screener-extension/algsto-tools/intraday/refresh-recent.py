@@ -180,7 +180,7 @@ def run(state, publish):
         if publish:
             commit = distributor.publish(output)
             print('Published',commit,flush=True)
-            distributor.purge_pointer()
+            distributor.purge_pointer(pointer)
             for attempt in range(5):
                 try:
                     checks = distributor.verify(output,commit)

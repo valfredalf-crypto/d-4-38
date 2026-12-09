@@ -1,5 +1,9 @@
 # Note di rilascio
 
+## 5.3.5 — Rialzi recenti
+
+Le schede ETF e Azioni rialzi recenti permettono di scegliere 15, 20, 60, 90 e 120 minuti. La classifica usa la variazione percentuale osservata rispetto al prezzo iniziale dell’intervallo. Lo userscript si aggiorna attraverso lo stesso URL delle versioni precedenti.
+
 ## 5.3.4 — sincronizzazione passiva del portafoglio
 
 Aggiunto il content script isolato per il pannello visibile e riconciliato, con inoltro attraverso l’host nativo e destinatario TR Segnali verificato. Nessun nuovo permesso Chrome, navigazione automatica o ordine. La copertura globale e il costo fiscale rimangono sconosciuti quando non osservati. I moduli nativi transitivi sono inclusi con il layout relativo effettivo; un lock fra processi impedisce transazioni duplicate. Configurazioni, cache, chiavi e dati personali rimangono esclusi. La matematica dello screener resta quella della 5.3.3. Il tooltip compatto facilita la lettura senza cambiare i valori.

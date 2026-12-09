@@ -1,6 +1,8 @@
-# Trade Republic Screener 5.3.4
+# Trade Republic Screener 5.3.5
 
-Desktop extension 5.3.4. Installation and live activation were verified on 9 December 2026: all 15 runtime file hashes matched the frozen build, and the reloaded app reported version 5.3.4 with active quote and ranking updates.
+The existing stock and ETF “Rialzi recenti” tabs show percentage price returns for the selected 15, 20, 60, 90 or 120 minute window. Select an interval to rank the observations from highest to lowest. Missing observations show n.d.
+
+Previous desktop extension 5.3.4. Installation and live activation were verified on 9 December 2026: all 15 runtime file hashes matched the frozen build, and the reloaded app reported version 5.3.4 with active quote and ranking updates.
 
 Selection 2 ranks conditional net gain or probability from fresh observed EUR bid/ask quotes. One roundtrip spread, capital-dependent fees, positive-gain tax and post-tax stamp provision are applied consistently. Missing, stale, contradictory or unsupported fixed-prior inputs are unavailable. Four cumulative prospective price-return columns exclude paid cash dividends, fees and capital-gains tax. Original columns remain configurable.
 

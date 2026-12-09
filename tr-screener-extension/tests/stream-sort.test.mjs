@@ -15,7 +15,7 @@ function fixture(){
  box.pgLiveScenario=(r,h,t)=>{const q=quoteCache.get(r.isin);return q&&q.quoteAt+120000>=t?{available:true,meanNetEUR:q.score,probabilityProfitPct:q.prob,quote:q}:{available:false,quote:{ok:false}}};
  box.pgCaptureExecutable=async(id,ticker)=>{quote(id,box.now,ticker.bid.price,ticker.ask.price);box.pgQueueRanks();};
  const c=vm.createContext(box);
- vm.runInContext(read('  function cmp(a, b, dir)','  const total =')+read('  // Streams belong only','  function attachListener(s)'),c);
+ vm.runInContext(read('  const RIA_OBSERVED = ', '  const RIA_H = ')+ 'const riaH=60;\n'+read('  function cmp(a, b, dir)','  const total =')+read('  // Streams belong only','  function attachListener(s)'),c);
  c.applyView=(a)=>{const z=c.pgRankLive(a.props.rows,-1,c.pgSortMetric,c.now);a.props.rows=z.rows;c.record(a,z);};
  vm.runInContext('this.record=(a,z)=>{pgRankExpiry.set(a,z.nextExpiry); pgRankStats.set(a,{available:z.available});};',c);
  return {c,ast,quote,pendingTimers,wsFrames,quoteCache};

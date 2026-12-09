@@ -311,7 +311,9 @@
   // Scheda normale per tutto il resto (filtri, colonne, ordinamento al clic): niente criteri di selezione, niente avvisi.
   const RIA_RE = /rialzi\s*recenti/i;
   const riaServiti = new Set(); // screener azioni «rialzi recenti» gia serviti con l'elenco completo
-  const RIA_H = [[15, '15 min'], [30, '30 min'], [60, '60 min'], [90, '90 min'], [180, '3 h'], [360, '6 h'], [540, '9 h'], [720, '12 h'], [1080, '18 h']];
+  const RIA_OBSERVED = new Set([15, 20, 60, 90, 120]);
+  const isObservedRiaKey = id => typeof id === 'string' && /^rz(15|20|60|90|120)$/.test(id);
+  const RIA_H = [[15, '15 min'], [20, '20 min'], [30, '30 min'], [60, '60 min'], [90, '90 min'], [120, '120 min'], [180, '3 h'], [360, '6 h'], [540, '9 h'], [720, '12 h'], [1080, '18 h']];
   const isRiaId = (id) => { const x = selList.map.get(String(id)); return !!(x && x.type === 'SCREENER' && RIA_RE.test(String(x.name || ''))); };
   const isRiaEtf = (ast) => !!(ast && !isServer(ast) && ast.props.screener && RIA_RE.test(String(ast.props.screener.name || '')) && ast.props.columns.some((c) => c.id === 'ter'));
   const isRiaStock = (ast) => !!(ast && isServer(ast) && isRiaId(screenerIdOf(ast)));
@@ -1436,11 +1438,15 @@
   let riaH = (() => { const v = parseInt(localStorage.getItem('trsort.ria.h') || '60', 10); return RIA_H.some((h) => h[0] === v) ? v : 60; })();
   const riaAperte = () => astCache.filter((a) => !a.isUnmounted && isRiaAst(a));
   function setRiaH(min) {
+    if (!RIA_H.some(([m]) => m === min)) return;
     riaH = min;
     try { localStorage.setItem('trsort.ria.h', String(min)); } catch (e) { /* spazio pieno */ }
     for (const ast of riaAperte()) {
       const st = getState(ast);
       st.key = 'rz' + min; st.dir = -1; st.box = null;
+      refreshProp(ast, 'columns');
+      const dt = findDT(ast);
+      if (dt) { refreshProp(dt, 'columnVisibility'); refreshProp(dt, 'columnOrder'); }
       save(ast, st);
       applyView(ast, true);
     }
@@ -1459,7 +1465,9 @@
       RIA_H.forEach(([m, l]) => {
         const b = el('button', { type: 'button', textContent: l });
         b.dataset.m = String(m);
-        b.title = 'Ordina la scheda per il rialzo degli ultimi ' + l + ', dal piu alto.\nStessa giornata di borsa: variazione giornaliera di adesso − variazione giornaliera di ' + l + ' prima (punti %). A cavallo di una chiusura: variazione % del prezzo.\nA mercato chiuso la finestra finisce all\'ultima chiusura (23:00).\nPrezzi di Trade Republic registrati dall\'estensione. Dato del passato, non una previsione.';
+        b.title = RIA_OBSERVED.has(m)
+          ? 'Ordina dal rendimento osservato più alto. (Prezzo attuale / prezzo di ' + l + ' prima − 1) × 100. Se manca un prezzo confrontabile la riga mostra n.d.'
+          : 'Ordina la scheda per il rialzo degli ultimi ' + l + ', dal piu alto.\nStessa giornata di borsa: variazione giornaliera di adesso − variazione giornaliera di ' + l + ' prima (punti %). A cavallo di una chiusura: variazione % del prezzo.\nA mercato chiuso la finestra finisce all\'ultima chiusura (23:00).\nPrezzi di Trade Republic registrati dall\'estensione. Dato del passato, non una previsione.';
         b.addEventListener('click', (e) => { e.stopPropagation(); setRiaH(m); });
         bar.appendChild(b);
       });
@@ -1470,18 +1478,22 @@
     const sb = document.getElementById('trsort-sel'), sopra = sb && sb.style.display !== 'none' ? (sb.offsetHeight || 34) + 58 : 52;
     bar.style.display = 'flex';
     if (bar.style.bottom !== sopra + 'px') bar.style.bottom = sopra + 'px';
-    const k0 = (state.get(rs[0]) || {}).key;
-    bar.querySelectorAll('button').forEach((b) => b.classList.toggle('on', k0 === 'rz' + b.dataset.m));
+    bar.querySelectorAll('button').forEach((b) => {
+      const selected = Number(b.dataset.m) === riaH;
+      b.classList.toggle('on', selected);
+      b.setAttribute('aria-pressed', String(selected));
+    });
     const ora = Date.now();
     if (ora - riaContaT > 5000) {
       riaContaT = ora;
-      const mk = /^rz(\d+)$/.exec(String(k0 || '')), min = mk ? +mk[1] : riaH, parts = [];
+      const min = riaH, parts = [];
       for (const a of rs) {
         const st = state.get(a), v = (st && st.view) || [];
         let n = 0; for (const r of v) { const x = riaVal(r, min); if (x !== null && x !== undefined) n++; }
         parts.push((isRiaStock(a) ? 'azioni ' : 'ETF ') + n + ' con il dato su ' + v.length + (loads.has(a) ? ' (caricamento…)' : ''));
       }
-      riaContaTxt = parts.join(' · ') + (regAperto(ora) ? '' : ' · mercato chiuso: fino alla chiusura delle ' + oraTxt(ultimaChiusura(ora)));
+      riaContaTxt = parts.join(' · ');
+      if (!regAperto(ora)) riaContaTxt += RIA_OBSERVED.has(min) ? ' · mercato chiuso' : ' · mercato chiuso: fino alla chiusura delle ' + oraTxt(ultimaChiusura(ora));
     }
     const sp = bar.querySelector('.trs-n');
     if (sp.textContent !== riaContaTxt) sp.textContent = riaContaTxt;
@@ -1499,14 +1511,14 @@
       }
       // alla prima apertura la scheda parte ordinata per l'orizzonte della barra (poi resta la scelta dell'utente)
       const vk = 'trsort.riaInit.' + sid(ast);
-      if (!st.key || !localStorage.getItem(vk)) { st.key = 'rz' + riaH; st.dir = -1; save(ast, st); applyView(ast, true); try { localStorage.setItem(vk, '1'); } catch (e) { /* spazio pieno */ } }
+      if (!st.key || (/^rz\d+$/.test(st.key) && st.key !== 'rz' + riaH) || !localStorage.getItem(vk)) { st.key = 'rz' + riaH; st.dir = -1; save(ast, st); applyView(ast, true); try { localStorage.setItem(vk, '1'); } catch (e) { /* spazio pieno */ } }
     }
     riaBar();
-    // orizzonti fino a 90 minuti: per le prime 30 righe il grafico TR della giornata (stesso calcolo delle colonne dIn)
+    // Richiedi il grafico intraday per le prime righe della classifica visibile.
     const s = new Set();
     for (const ast of rs) {
       const st = state.get(ast), mk = /^rz(\d+)$/.exec(String((st && st.key) || ''));
-      if (!mk || +mk[1] > 90 || !st.view) continue;
+      if (!mk || (!RIA_OBSERVED.has(+mk[1]) && +mk[1] !== 30) || !st.view) continue;
       for (const r of st.view.slice(0, 30)) { const i = String(r.isin || r.id || ''); if (i) s.add(i); }
     }
     regChart = s;
@@ -2942,7 +2954,7 @@
     selBar();
     return true;
   }
-  window.__trsortNetUi = { version: 'netmean-live-quality-5.3.4', capital: () => PG_CAP };
+  window.__trsortNetUi = { version: 'netmean-live-quality-5.3.5', capital: () => PG_CAP };
   const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
   // Cella: media netta in % ed euro, probabilita sullo stesso payoff e mediana distinta.
   const pgTxt = (z) => fmtN(z.g) + '% · ' + pgEur(z.g) + ' · prob. ' + fmtN(z.v).replace('+', '') + '% · mediana ' + fmtN(z.median) + '%';
@@ -3080,6 +3092,85 @@
   // (ogni minuto a mercato aperto, ogni 15 minuti a mercato chiuso). Prezzo attuale e prezzo di N minuti prima: entrambi dal grafico (stessa borsa).
   const intraG = new Map(), intraKo = new Map(), intraEx = new Map(); // isin -> { a: [{ x, c }], step, t, ex }; ultimo tentativo vuoto; borsa del grafico
   let intraBusy = false;
+  // Rolling price returns. Only real last trades and completed native chart bars
+  // have comparable timestamps. Keep the clock on the observation, not the download.
+  const observedTicks = new Map();
+  const OBS_WINDOW_AGE = 120000;
+  const OBS_RETENTION = 125 * 60000;
+
+  function observedHome(isin, exchange, now) {
+    const meta = pgQuoteMetadata.get(isin);
+    return meta && meta.payload && meta.payload.exchangeId === exchange &&
+      meta.t <= now && now - meta.t <= 6 * 3600000 ? meta.payload : null;
+  }
+
+  function recordObservedTick(isin, ticker, exchange, now) {
+    if (!ticker || !ticker.last || !cryptoResponseExchange(ticker, exchange)) return;
+    const time = Number(ticker.last.time), price = Number(ticker.last.price);
+    if (!Number.isFinite(price) || price <= 0 || !Number.isSafeInteger(time) ||
+        time > now || now - time > OBS_WINDOW_AGE) return;
+    const unit = cryptoCurrencyEvidence([['last', ticker.last], ['ticker', ticker], ['home', observedHome(isin, exchange, now)]]);
+    if (!unit.currency) return;
+    let s = observedTicks.get(isin);
+    if (s && time < s.times[s.times.length - 1]) return;
+    if (!s || s.ex !== exchange || s.currency !== unit.currency) {
+      s = { times: [], prices: [], ex: exchange, currency: unit.currency, kind: 'ultimo scambio TR' };
+      observedTicks.set(isin, s);
+    }
+    const last = s.times.length - 1;
+    if (last >= 0 && s.times[last] === time && s.prices[last] === price) return;
+    // At most one actual timestamp per 30 s, with enough history for the 120-min window.
+    if (last >= 0 && Math.floor(s.times[last] / 30000) === Math.floor(time / 30000)) {
+      s.times[last] = time;
+      s.prices[last] = price;
+    } else {
+      s.times.push(time);
+      s.prices.push(price);
+      const old = regCerca(s.times, time - OBS_RETENTION);
+      if (old >= 0) { s.times.splice(0, old + 1); s.prices.splice(0, old + 1); }
+    }
+    observedColumnsChanged();
+  }
+
+  function observedBarSeries(bars, step, retrievedAt, exchange, unit) {
+    if (!(step > 0 && step <= 900000) || !exchange || !unit || unit.conflict) return null;
+    const s = { times: [], prices: [], ex: exchange, currency: unit.currency, kind: 'chiusura barra TR' };
+    for (const bar of bars) {
+      const t = bar.x + step;
+      if (!Number.isSafeInteger(t) || t > retrievedAt || retrievedAt - t > OBS_RETENTION ||
+          !Number.isFinite(bar.c) || !(bar.c > 0)) continue;
+      const last = s.times.length - 1;
+      if (s.times[last] === t) s.prices[last] = bar.c;
+      else { s.times.push(t); s.prices.push(bar.c); }
+    }
+    return s.times.length ? s : null;
+  }
+
+  function observedWindow(end, minutes, now) {
+    if (!end || !end.times.length) return null;
+    const n = end.times.length - 1, tNow = end.times[n];
+    if (now < tNow || now - tNow > OBS_WINDOW_AGE) return null;
+    const target = tNow - minutes * 60000, j = regCerca(end.times, target);
+    if (j < 0 || target - end.times[j] > OBS_WINDOW_AGE || berGiorno(end.times[j]) !== berGiorno(tNow)) return null;
+    const pNow = end.prices[n], pThen = end.prices[j];
+    const v = (pNow / pThen - 1) * 100;
+    if (!Number.isFinite(v)) return null;
+    return { v, pNow, tNow, pThen, tThen: end.times[j], ex: end.ex, currency: end.currency,
+      source: end.kind, expiresAt: tNow + OBS_WINDOW_AGE + 1 };
+  }
+
+  function observedIntraday(row, minutes, now = Date.now()) {
+    const isin = String(row && (row.isin || row.id) || '');
+    const g = intraG.get(isin), bar = g && g.observed, tick = observedTicks.get(isin);
+    const barTime = bar ? bar.times[bar.times.length - 1] : 0;
+    const tickTime = tick ? tick.times[tick.times.length - 1] : 0;
+    if (Math.max(barTime, tickTime) < now - OBS_WINDOW_AGE)
+      return { v: null, why: 'Ultimo prezzo con orario verificabile assente o più vecchio di 2 minuti' };
+    const recent = tickTime >= barTime ? tick : bar, alternate = recent === tick ? bar : tick;
+    return observedWindow(recent, minutes, now) || observedWindow(alternate, minutes, now) ||
+      { v: null, why: 'Prezzo comparabile assente nei 2 minuti precedenti il riferimento di ' + minutes + ' minuti' };
+  }
+
   // Prezzo attuale e prezzo di N minuti prima vengono dallo STESSO grafico (stessa borsa, stessa serie): mescolare ticker e
   // grafico dava differenze finte (borse o valute diverse, grafico vecchio con ticker nuovo).
   function intraDati(r, min) {
@@ -3164,9 +3255,33 @@
     if (!a) return null;
     const out = (Array.isArray(a.aggregates) ? a.aggregates : []).map((x) => ({ x: Number(x.time), c: parseFloat(x.close), o: parseFloat(x.open) })).filter((x) => x.c > 0 && x.x > 0).sort((u, w) => u.x - w.x);
     out.ex = ex;
+    const fetched = Date.now();
+    out.observedUnit = cryptoResponseExchange(a, ex) ?
+      cryptoCurrencyEvidence([['grafico', a], ['home', observedHome(isin, ex, fetched)]]) : null;
+    const resolution = Number(a.resolution);
+    out.observedStep = Number.isSafeInteger(resolution) && resolution >= 1000 && resolution <= 900000 ? resolution : null;
     return out;
   }
   const usaIntra = (st) => !!st && (/^dIn/.test(st.key || '') || activeFilters(st).some(([id]) => /^dIn/.test(id)));
+  const riaGraphCursor = new WeakMap();
+  function riaGraphDiscovery(serve) {
+    const found = new Set();
+    for (const ast of riaAperte()) {
+      if (found.size >= 8) break;
+      const rows = baseRows(ast) || [];
+      if (!rows.length) continue;
+      let cursor = (riaGraphCursor.get(ast) || 0) % rows.length, accepted = 0;
+      const limit = Math.min(rows.length, 64);
+      for (let scanned = 0; scanned < limit && accepted < 4 && found.size < 8; scanned++) {
+        const r = rows[cursor]; cursor = (cursor + 1) % rows.length;
+        const id = String(r && (r.isin || r.id) || '');
+        if (!ISIN_RE.test(id) || !riaOk(ast, r) || found.has(id) || !serve(id)) continue;
+        found.add(id); accepted++;
+      }
+      riaGraphCursor.set(ast, cursor);
+    }
+    return [...found];
+  }
   async function intraGiro() {
     if (intraBusy || !ws || ws.readyState !== 1 || document.hidden) return 0;
     const now = Date.now(), eta = marketOpen(now) ? 60e3 : 900e3, voglio = new Set(), fuori = new Set();
@@ -3177,7 +3292,7 @@
       if (g && g.fin && !aperto) return false; // grafico finale della sessione: non cambia fino alla riapertura
       return !(g && now - g.t < ogni) && !(ko && now - ko < Math.max(ogni, 180e3));
     };
-    document.querySelectorAll('[role="gridcell"][data-column-id^="dIn"]').forEach((c) => {
+    document.querySelectorAll('[role="gridcell"][data-column-id^="dIn"], [role="gridcell"][data-column-id^="rz"]').forEach((c) => {
       const r = c.closest('[data-row-id]'), i = r && r.getAttribute('data-row-id');
       if (i && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) && serve(i, eta)) voglio.add(i);
     });
@@ -3190,7 +3305,9 @@
     // memoria: via i grafici non piu guardati da mezz'ora
     for (const [i, g] of intraG) if (now - g.t > 1800e3 && !visti.has(i)) intraG.delete(i);
     for (const [i, t] of intraKo) if (now - t > 900e3) intraKo.delete(i);
-    const lista = [...voglio, ...fuori].slice(0, 40);
+    // Reserve capacity for unranked RIA candidates, independently of visible rows.
+    const probes = aperto ? riaGraphDiscovery(i => serve(i, 900000)) : [];
+    const lista = [...new Set([...probes, ...voglio, ...fuori])].slice(0, 40);
     if (!lista.length) return 0;
     intraBusy = true;
     let k = 0, presi = 0;
@@ -3203,7 +3320,10 @@
           const step = d.length ? d[d.length >> 1] : 60e3;
           // solo gli scambi della giornata dell'ultimo punto (il grafico 1 giorno puo iniziare dalla sera prima), ultime 2 ore
           const ultimo = new Date(A[A.length - 1].x).toDateString(), da = A[A.length - 1].x - 2 * 3600e3, D = A.filter((z) => new Date(z.x).toDateString() === ultimo);
-          intraG.set(i, { a: D.filter((z) => z.x >= da), sal: intraSalto(D), step: step > 0 && step <= 900e3 ? step : 60e3, t: Date.now(), ex: A.ex, ap: marketOpen(Date.now()), fin: !marketOpen(Date.now()) && !marketOpen(Date.now() - 600e3) });
+          const fetched = Date.now();
+          const observedStep = A.observedStep || (d.length >= 2 ? step : null);
+          const observed = observedBarSeries(D, observedStep, fetched, A.ex, A.observedUnit);
+          intraG.set(i, { observed, a: D.filter((z) => z.x >= da), sal: intraSalto(D), step: step > 0 && step <= 900e3 ? step : 60e3, t: Date.now(), ex: A.ex, ap: marketOpen(Date.now()), fin: !marketOpen(Date.now()) && !marketOpen(Date.now() - 600e3) });
           intraKo.delete(i); presi++;
           try { regSerie(i, D, step > 0 && step <= 900e3 ? step : 60e3, A.ex, Date.now()); } catch (e) { /* registro */ }
         } else if (A) { intraG.set(i, { a: [], step: 60e3, t: Date.now(), ex: A.ex, ap: marketOpen(Date.now()), fin: false }); presi++; }
@@ -3211,7 +3331,7 @@
       }
     };
     try { await Promise.all([uno(), uno(), uno()]); } finally { intraBusy = false; }
-    if (presi) { perfDirty = true; paintPerf(); }
+    if (presi) { perfDirty = true; paintPerf(); observedColumnsChanged(); }
     return presi;
   }
   setInterval(() => { intraGiro().catch(() => { intraBusy = false; }); }, 10e3);
@@ -3232,7 +3352,7 @@
      della variazione giornaliera), uguale per tutti gli strumenti; la storia mancante si decide dai buchi delle ultime
      19 ore; dopo le 23:00 un giro di chiusura registra il prezzo finale di ogni strumento. */
   const REG = { ogni: 15 * 60e3, pezzo: 120, conserva: 4 * 86400e3, fresco: 20 * 60e3,
-    H: [[15, '15 min'], [30, '30 min'], [60, '60 min'], [90, '90 min'], [180, '3 h'], [360, '6 h'], [540, '9 h'], [720, '12 h'], [1080, '18 h']] };
+    H: RIA_H };
   const regS = new Map(); // 'ISIN.BORSA' -> { t: [...], p: [...] } in ordine di tempo
   const regExs = new Map(); // isin -> borse con una serie
   const regPre = new Map(); // 'ISIN.BORSA' -> { giorno di borsa: chiusura del giorno prima }
@@ -3373,6 +3493,10 @@
   const REG_ND = { v: null };
   // breve = senza il testo del motivo (classifiche: serve solo il valore)
   function regRialzo(isin, min, ora, breve) {
+    if (RIA_OBSERVED.has(min)) {
+      const observation = observedIntraday({isin}, min, ora);
+      return observation.v === null ? observation : { ...observation, modo: 'rendimento_osservato', fonte: observation.source };
+    }
     const nd = (f) => (breve ? REG_ND : { v: null, why: f() });
     const aperto = regAperto(ora), fine = aperto ? ora : ultimaChiusura(ora);
     // orizzonti fino a 90 minuti con un grafico TR della giornata appena scaricato: lo stesso calcolo delle colonne
@@ -3474,6 +3598,7 @@
           const he = await q({ type: 'homeInstrumentExchange', id: i }, 4000), e2 = he && he.exchangeId;
           if (e2) { tkEx.set(i, e2); if (e2 !== 'TIB') { ex = e2; tk = await q({ type: 'ticker', id: i + '.' + e2 }, 4000); } }
         }
+        if (tk && tk.last) recordObservedTick(i, tk, ex, Date.now());
         const px = tk && tk.last ? parseFloat(tk.last.price) : NaN, pre = tk && tk.pre ? parseFloat(tk.pre.price) : NaN;
         if (px > 0) { regPrezzo(i, px, ex, pre > 0 && preVale ? pre : null); presi++; regKo.delete(i); }
         else { regKo.set(i, Date.now()); if (!aperto) regKoC.set(i, (regKoC.get(i) || 0) + 1); }
@@ -3681,12 +3806,46 @@
     if (!i) return undefined;
     const ora = Date.now();
     if (ora - riaMemoT > 15e3 || ora < riaMemoT) { riaMemo.clear(); riaMemoT = ora; }
+    if (RIA_OBSERVED.has(min)) return observedIntraday(r, min, ora);
     const k = i + '|' + min;
     let z = riaMemo.get(k);
     if (z === undefined) { z = regRialzo(i, min, ora); riaMemo.set(k, z); }
     return z;
   }
-  const riaVal = (r, min) => { const z = riaZ(r, min); return z ? (z.v === undefined ? null : z.v) : undefined; };
+  const riaVal = (r, min) => {
+    const z = riaZ(r, min);
+    if (z && z.expiresAt) trackObservedExpiry(z.expiresAt);
+    return z ? (z.v === undefined ? null : z.v) : undefined;
+  };
+  const observedPriceFormat = new Intl.NumberFormat('it-IT', { maximumSignificantDigits: 9 });
+  const observedTimeFormat = new Intl.DateTimeFormat('it-IT', { timeZone: 'Europe/Rome', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  function paintObservedReturn(cell, row, minutes) {
+    const observation = observedIntraday(row, minutes);
+    let span = cell.querySelector('.trsort-pv');
+    if (!span) {
+      span = document.createElement('span');
+      span.className = 'trsort-pv';
+      cell.replaceChildren(span);
+    }
+    const available = Number.isFinite(observation.v);
+    const text = available ? fmtN(observation.v) + '%' : 'n.d.';
+    const color = !available || observation.v === 0 ? '' : observation.v > 0 ? '#138a43' : '#d32f2f';
+    let title = observation.why || 'Prezzi insufficienti per questo intervallo.';
+    if (available) {
+      trackObservedExpiry(observation.expiresAt);
+      const price = (p) => observedPriceFormat.format(p) + (observation.currency ? ' ' + observation.currency : '');
+      const timed = (t, p) => observedTimeFormat.format(t) + ' · ' + price(p);
+      title = 'Variazione di prezzo osservata negli ultimi ' + minutes + ' minuti' +
+        '\nDal prezzo delle ' + timed(observation.tThen, observation.pThen) +
+        '\nal prezzo delle ' + timed(observation.tNow, observation.pNow) +
+        '\n(prezzo finale / prezzo iniziale − 1) × 100 = ' + text +
+        '\n' + observation.source + ' · ' + observation.ex + ' · ora italiana';
+    }
+    if (span.textContent !== text) span.textContent = text;
+    if (span.style.color !== color) span.style.color = color;
+    if (cell.title !== title) cell.title = title;
+  }
+
   function paintRia(c, pc, row) {
     let s = c.querySelector('.trsort-pv');
     if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
@@ -3742,7 +3901,7 @@
   async function tpTicker() {
     if (tkBusy || !ws || ws.readyState !== 1 || document.hidden) return 0;
     const now = Date.now(), eta = marketOpen(now) ? TP_SEC : 600e3, voglio = new Set();
-    document.querySelectorAll('[role="gridcell"][data-column-id^="raTgt"], [role="gridcell"][data-column-id^="dIn"], [role="gridcell"][data-column-id^="pg"], [role="gridcell"][data-column-id^="m2_"]').forEach((c) => {
+    document.querySelectorAll('[role="gridcell"][data-column-id^="raTgt"], [role="gridcell"][data-column-id^="rz"], [role="gridcell"][data-column-id^="dIn"], [role="gridcell"][data-column-id^="pg"], [role="gridcell"][data-column-id^="m2_"]').forEach((c) => {
       const r = c.closest('[data-row-id]'), i = r && r.getAttribute('data-row-id');
       const lk = liveTk.get(i), soloPre = /^dIn/.test(String((c.getAttribute && c.getAttribute('data-column-id')) || '')) && !!lk && lk.pre > 0 && new Date(lk.t).toDateString() === new Date(now).toDateString();
       if (i && !soloPre && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) && !(lk && now - lk.t < eta) && !(tkKo.get(i) && now - tkKo.get(i) < Math.max(eta, 90e3))) voglio.add(i);
@@ -3759,7 +3918,11 @@
           const he = await q({ type: 'homeInstrumentExchange', id: i }, 4000), ex = he && he.exchangeId;
           if (ex) { tkEx.set(i, ex); if (ex !== 'TIB') tk = await q({ type: 'ticker', id: i + '.' + ex }, 4000); }
         }
-        if (tk) await pgCaptureExecutable(i, tk, tkEx.get(i) || 'TIB');
+        if (tk) {
+          const exchange = tkEx.get(i) || 'TIB';
+          await pgCaptureExecutable(i, tk, exchange);
+          recordObservedTick(i, tk, exchange, Date.now());
+        }
         const px = tk && tk.last ? parseFloat(tk.last.price) : NaN;
         const tt = tk && tk.last ? Number(tk.last.time) : NaN;
         if (Number.isFinite(px) && px > 0 && !(Number.isFinite(tt) && tt > Date.now() + 6e4)) {
@@ -4882,7 +5045,9 @@
     { id: 'pgDataQuality', calc: pgDataQuality, fmt: 'dataQuality', sel: 2, size: 260, label: 'Qualità e disponibilità dati' },
 
     // solo nelle schede «rialzi recenti» (sel 3): un rialzo per orizzonte dal registro prezzi TR
-    ...RIA_H.map(([n, l]) => ({ id: 'rz' + n, calc: (r) => riaVal(r, n), min: n, lab: l, fmt: 'ria', sel: 3, size: 118, label: 'Rialzo ultimi ' + l })),
+    ...RIA_H.map(([n, l]) => ({ id: 'rz' + n, calc: (r) => riaVal(r, n), min: n, lab: l, fmt: 'ria', sel: 3,
+      unit: RIA_OBSERVED.has(n) ? 'percent_price_return' : undefined,
+      size: 145, label: 'Rialzo ultimi ' + l + (RIA_OBSERVED.has(n) ? ' (%)' : '') })),
     { id: 'rzVol', calc: (r) => volAnnua(r), fmt: 'vol', sel: 3, size: 112, label: 'Volatilità annua (%)' }, // utente 9/12/2026
     ...[15, 30, 60].map((n) => ({ id: 'dIn' + n, calc: (r) => intraVal(r, n), min: n, fmt: 'intra', no3: true, size: 130, label: 'Rialzo ultimi ' + n + ' min (punti %)' })),
     { id: 'raTgt', calc: (r) => tpVal(r, 1), fmt: 'tp', size: 200, label: 'Target price (€ · da qui al target %)' },
@@ -5010,15 +5175,40 @@
   let pgStreamPauseUntil = 0, pgRefreshTimer = null;
   const pgActiveRanks = () => [...state].filter(([a, st]) => !a.isUnmounted && st.key === 'pgLiveMargin' &&
     (isSelEtf(a) || isSelStockAst(a)) && selVar(a) === 2);
-  function pgQueueRanks() {
-    if (pgRefreshTimer !== null || document.hidden) return;
+  function observedRankingViews() {
+    return [...state].filter(([ast, st]) => !ast.isUnmounted &&
+      (isObservedRiaKey(st.key) || (st.filters && activeFilters(st).some(([id]) => isObservedRiaKey(id)))) && isRiaAst(ast));
+  }
+  let observedExpiryAt = Infinity, observedExpiryTimer = null;
+  function trackObservedExpiry(expiresAt) {
+    const now = Date.now();
+    if (!Number.isFinite(expiresAt) || expiresAt <= now || expiresAt >= observedExpiryAt) return;
+    clearTimeout(observedExpiryTimer);
+    observedExpiryAt = expiresAt;
+    observedExpiryTimer = setTimeout(() => {
+      observedExpiryAt = Infinity;
+      observedExpiryTimer = null;
+      observedColumnsChanged();
+    }, expiresAt - now);
+  }
+  let pendingMarginRank = false, pendingObserved = false;
+  function observedColumnsChanged() { pgQueueRanks(true); }
+  function pgQueueRanks(observedOnly = false) {
+    if (document.hidden) return;
+    if (observedOnly) pendingObserved = true;
+    else pendingMarginRank = true;
+    if (pgRefreshTimer !== null) return;
     pgRefreshTimer = setTimeout(() => {
       pgRefreshTimer = null;
+      const margin = pendingMarginRank, observed = pendingObserved;
+      pendingMarginRank = false;
+      pendingObserved = false;
       if (document.hidden) return;
-      const active = pgActiveRanks();
-      if (!active.length) return;
-      for (const [ast] of active) applyView(ast, true);
-      requestPerfPaint();
+      const views = new Set();
+      if (margin) for (const [ast] of pgActiveRanks()) views.add(ast);
+      if (observed) for (const [ast] of observedRankingViews()) views.add(ast);
+      for (const ast of views) applyView(ast, true);
+      if (views.size || observed) requestPerfPaint();
     }, 350);
   }
   function pgRankLive(rows, dir, metric, now, scenario = pgLiveScenario) {
@@ -5067,6 +5257,7 @@
             pgExecutableQuotes.delete(sub.isin); perfDirty=true; pgQueueRanks();
           }
         } else await pgCaptureExecutable(sub.isin,ticker,sub.exchange,observed);
+        if (ticker.last) recordObservedTick(sub.isin, ticker, sub.exchange, observed);
       }
     } finally { sub.processing=false; }
   }
@@ -5096,9 +5287,19 @@
     if (now-pgStreamChecked < 700) return;
     pgStreamChecked = now;
     const ranks = document.hidden ? [] : pgActiveRanks();
-    const active = marketOpen(now) ? ranks : [];
-    for (const [ast] of ranks) if ((pgRankExpiry.get(ast) || Infinity) <= now || (!active.length && (pgRankStats.get(ast)?.available || 0)>0)) {pgRankExpiry.delete(ast);pgQueueRanks();}
-    if (!active.length || !ws || ws.readyState !== 1 || now < pgStreamPauseUntil) {
+    const open = !document.hidden && marketOpen(now);
+    const active = open ? [...new Map([...ranks, ...observedRankingViews()])] : [];
+    // Displayed instruments take priority even when another mounted table supplies the rotation pool.
+    const visibleOnly = new Set();
+    if (open && RIA_OBSERVED.has(riaH)) {
+      for (const cell of document.querySelectorAll('[role="gridcell"][data-column-id="rz' + riaH + '"]')) {
+        const row = cell.closest('[data-row-id]'), id = row && row.getAttribute('data-row-id');
+        if (/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(id) && cell.getClientRects().length) visibleOnly.add(id);
+        if (visibleOnly.size >= 24) break;
+      }
+    }
+    for (const [ast] of ranks) if ((pgRankExpiry.get(ast) || Infinity) <= now || (!open && (pgRankStats.get(ast)?.available || 0)>0)) {pgRankExpiry.delete(ast);pgQueueRanks();}
+    if ((!active.length && !visibleOnly.size) || !ws || ws.readyState !== 1 || now < pgStreamPauseUntil) {
       for (const sub of pgStreams.values()) pgStopStream(sub);
       return;
     }
@@ -5107,7 +5308,7 @@
       const id = String(row.isin || row.id || '');
       if (/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(id)) ids.add(id);
     }
-    const wanted = new Set();
+    const wanted = new Set(visibleOnly);
     for (const node of document.querySelectorAll('[data-row-id]')) {
       const id=node.getAttribute('data-row-id');
       if (wanted.size < 24 && ids.has(id) && node.getClientRects().length) wanted.add(id);
@@ -5132,7 +5333,11 @@
     }
   }
 
-  document.addEventListener('visibilitychange',()=>{pgStreamChecked=0;pgSyncStreams();});
+  document.addEventListener('visibilitychange',()=>{
+    pgStreamChecked = 0;
+    pgSyncStreams();
+    if (!document.hidden) observedColumnsChanged();
+  });
   window.addEventListener('pagehide',()=>{for(const sub of pgStreams.values()) pgStopStream(sub);});
   function attachListener(s) {
     s.addEventListener('message', (ev) => {
@@ -5199,7 +5404,10 @@
       const ex = he && he.exchangeId;
       if (ex && ex !== 'TIB') { [pf, tk] = await both(ex); exU = ex; }
     }
-    if (tk) await pgCaptureExecutable(isin, tk, exU);
+    if (tk) {
+      await pgCaptureExecutable(isin, tk, exU);
+      recordObservedTick(isin, tk, exU, Date.now());
+    }
     const last = tk && tk.last ? parseFloat(tk.last.price) : NaN;
     const r = (ref) => {
       const b = parseFloat(ref);
@@ -6054,6 +6262,7 @@
   let sel2View = (() => { try { return cleanSel2View(JSON.parse(localStorage.getItem(SEL2_VIEW_KEY) || 'null')); } catch (e) { return cleanSel2View(null); } })();
   function visibleColFor(p, sel) {
     if (!p || !perSel(p, sel)) return false;
+    if (sel === 3 && p.fmt === 'ria') return p.min === riaH;
     if (sel !== 2) return visCol(p);
     // Il netto standard del periodo rimane disponibile anche quando manca la quotazione live.
     if (p.id === pgSortKey) return true;
@@ -6248,6 +6457,7 @@
     });
   }
   function paintCell(c, pc, rid, row) {
+    if (pc.fmt === 'ria' && RIA_OBSERVED.has(pc.min)) { paintObservedReturn(c, row, pc.min); return; }
     const e = perf[rid];
     const rejectedHistory = !pc.calc && historyQuarantine(row, pc.key, e, trC[dataQualityId(row)]);
     if (rejectedHistory) {
@@ -7729,7 +7939,14 @@
   }
   // Values, composite sort keys and multi-part display components have different meanings.
   // Never publish an ordering penalty (e.g. -1e6 for 'evitare') as a financial percentage.
-  function exportIndicatorRecord(c, r) {
+  function exportIndicatorRecord(c, r, evaluatedAt) {
+    if (c.fmt === 'ria' && RIA_OBSERVED.has(c.min)) {
+      const o = observedIntraday(r, c.min, evaluatedAt);
+      const available = Number.isFinite(o.v);
+      return { value: available ? o.v : null, status: available ? 'available' : 'missing', sortKey: null,
+        details: available ? { minutes: c.min, priceNow: o.pNow, priceThen: o.pThen, timeNow: o.tNow, timeThen: o.tThen,
+          currency: o.currency, exchange: o.ex, source: o.source, expiresAt: o.expiresAt } : { minutes: c.min, reason: o.why } };
+    }
     const v = c.calc ? c.calc(r) : perfVal(r, c.key);
     const result = {
       value: v === undefined || v === null || typeof v === 'number' && !Number.isFinite(v) ? null : exportSnapshot(v),
@@ -7854,7 +8071,7 @@
         const r = entry.raw, isin = entry.isin, calculatedAt = Date.now(), indicators = {}, indicatorStatus = {}, indicatorSortKeys = {}, indicatorDetails = {};
         for (const c of PERF_COLS) {
           try {
-            const record = exportIndicatorRecord(c, r);
+            const record = exportIndicatorRecord(c, r, calculatedAt);
             indicators[c.id] = record.value; indicatorStatus[c.id] = record.status;
             if (c.sortCalc) indicatorSortKeys[c.id] = record.sortKey;
             if (record.details !== null) indicatorDetails[c.id] = record.details;

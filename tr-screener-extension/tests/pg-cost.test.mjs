@@ -79,5 +79,6 @@ test('deterministic PG matches independent after-cost/tax/holding-cost accountin
 test('CSV PG reproduction inputs include the exact post-tax cost and both spread definitions', () => {
   assert.match(after, /postTaxCost: z\.postTaxCost/);
   assert.match(after, /quotedSpread: n\.pgQuotedSpread, spreadObserved: n\.pgSpreadObserved/);
-  assert.match(after, /netmean-live-quality-5\.3\.4/);
+  const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+  assert.ok(after.includes(`netmean-live-quality-${manifest.version}`));
 });

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612091338
-// @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
+// @version      5.3.5
+// @description  Screener Trade Republic con variazioni di prezzo a 15, 20, 60, 90 e 120 minuti nelle schede Azioni rialzi recenti ed ETF rialzi recenti.
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
 // @inject-into  page
@@ -149,7 +149,7 @@
           const hdrs = (init && init.headers) || (input instanceof Request ? input.headers : null);
           if (hdrs) ultimiHdr = hdrs;
           if (await isSelStock(m[1])) {
-            try { return await selStockResponse(m[1], url, merged, hdrs); } catch (e) { /* richiesta originale */ }
+            try { return await selStockResponse(m[1], url, merged, hdrs); } catch (e) { if (e && e.trsortIncomplete) throw e; /* richiesta originale */ }
           }
           // ogni altro screener azioni (anche appena creato): colonne fondamentali sempre richieste (netto atteso,
           // vademecum, convenienza); con ordinamento o filtro su una colonna calcolata, lista completa in una risposta
@@ -160,9 +160,9 @@
               try {
                 const b9 = await selBaseOps(1e4), ho9 = new Set(merged.map(keyOf));
                 return await fullStockResponse(m[1], url, merged.concat(b9.filter((o) => !ho9.has(keyOf(o)))), hdrs);
-              } catch (e) { /* pagine TR */ }
+              } catch (e) { if (e && e.trsortIncomplete) throw e; /* pagine TR */ }
             }
-            if (needsFull(m[1])) { try { return await fullStockResponse(m[1], url, merged, hdrs); } catch (e) { /* pagine TR */ } }
+            if (needsFull(m[1])) { try { return await fullStockResponse(m[1], url, merged, hdrs); } catch (e) { if (e && e.trsortIncomplete) throw e; /* pagine TR */ } }
             try {
               const nb = JSON.stringify(merged), u2 = withCols(url);
               const r2 = input instanceof Request
@@ -198,6 +198,11 @@
     { label: '3 anni', exp: 'expScore3y' }, { label: '5 anni', exp: 'expScore5y' }
   ];
   let selH = (() => { const v = parseInt(localStorage.getItem('trsort.sel.h') || '0', 10); return v >= 0 && v < 4 ? v : 0; })();
+  const PG_SORT_KEYS = ['pg1w', 'pg1m', 'pg1y', 'pg3y', 'pg5y'];
+  const PG_SORT_LABELS = ['1 settimana', '1 mese', '1 anno', '3 anni', '5 anni'];
+  const PG_SORT_STORE = 'trsort.pg.h';
+  let pgSortMetric = (() => { try { return localStorage.getItem('trsort.pg.liveMetric') === 'probability' ? 'probability' : 'net'; } catch (e) { return 'net'; } })();
+  let pgSortKey = (() => { try { const k = localStorage.getItem(PG_SORT_STORE); return PG_SORT_KEYS.includes(k) ? k : 'pg1y'; } catch (e) { return 'pg1y'; } })();
   const API = 'https://api.traderepublic.com/api-gateway/screeners/api/v2/screeners';
   const selList = { t: 0, map: new Map(), p: null };
   function loadSelList(force) {
@@ -234,7 +239,8 @@
     try { ast = astCache.find((a) => !a.isUnmounted && screenerIdOf(a) === id) || null; st = ast ? state.get(ast) : null; } catch (e) { ast = null; }
     if (!st) { try { st = JSON.parse(localStorage.getItem('trsort.w-' + id) || 'null'); } catch (e) { st = null; } ast = null; }
     if (!st) return false;
-    const k = chiaveOk(st.key);
+    const scope = ast ? colKind(ast) : isRiaId(id) ? 3 : isSelStockId(id) ? selVarId(id) : 0;
+    const k = chiaveOk(st.key, scope);
     if (k && PERF_BY_ID[k]) return true;
     return activeFilters({ filters: filtriVecchi(Object.assign({}, st.filters || {})) }).some(([c, f]) => PERF_BY_ID[c] || !(ast ? isSrvFilter(ast, c, f) : srvFilter(c)));
   }
@@ -247,8 +253,21 @@
     u.searchParams.set('columns', [...c].join(','));
     return u.toString().replace(/%2C/gi, ',');
   }
-  // lista completa (fino a FULL_PAGES x 1000 titoli, nell'ordine chiesto da TR) con i filtri TR dello screener
-  const FULL_PAGES = 8;
+  // Lista completa: prosegue fino all'esaurimento del cursore, senza limiti nascosti di pagine.
+  function incompleteStockData(detail) {
+    const e = new Error('Dati screener incompleti: ' + detail);
+    e.trsortIncomplete = true;
+    return e;
+  }
+  function stockPageCursor(j, cursors) {
+    if (!j || !Array.isArray(j.items)) throw incompleteStockData('risposta senza elenco strumenti');
+    const next = j.cursor || null;
+    if (next !== null) {
+      if (typeof next !== 'string' || !j.items.length || cursors.has(next)) throw incompleteStockData('cursore ripetuto o pagina senza avanzamento');
+      cursors.add(next);
+    }
+    return next;
+  }
   const fullC = new Map();
   async function fullStockResponse(id, url, userOps, headers) {
     const u = new URL(url);
@@ -267,16 +286,19 @@
         const hd = new Headers(headers || {});
         hd.set('content-type', 'application/json');
         const body = JSON.stringify(userOps);
-        let all = [], cur = null, pages = 0;
+        let all = [], cur = null;
+        const cursors = new Set();
         do {
           let q2 = base + '?pageSize=1000&sortBy=' + encodeURIComponent(sb) + '&sortOrder=' + so + '&columns=' + cols.join(',');
           if (cur) q2 += '&cursor=' + encodeURIComponent(cur);
-          const r = await nativeFetch.call(window, q2, { method: 'POST', credentials: 'include', headers: hd, body });
-          if (!r.ok) throw new Error('items ' + r.status);
-          const j = await r.json();
-          all = all.concat((j && j.items) || []);
-          cur = j && j.cursor;
-        } while (cur && ++pages < FULL_PAGES);
+          let r;
+          try { r = await nativeFetch.call(window, q2, { method: 'POST', credentials: 'include', headers: hd, body }); } catch (e) { throw incompleteStockData('rete: ' + String(e && e.message || e)); }
+          if (!r.ok) throw incompleteStockData('HTTP ' + r.status);
+          let j;
+          try { j = await r.json(); } catch (e) { throw incompleteStockData('JSON non leggibile'); }
+          cur = stockPageCursor(j, cursors);
+          all = all.concat(j.items);
+        } while (cur);
         const seen = new Set();
         ent.items = all.filter((x) => x && x.isin && !seen.has(x.isin) && seen.add(x.isin));
         try { secPeUpdate(ent.items); } catch (e) { /* al prossimo caricamento */ }
@@ -302,7 +324,9 @@
   // Scheda normale per tutto il resto (filtri, colonne, ordinamento al clic): niente criteri di selezione, niente avvisi.
   const RIA_RE = /rialzi\s*recenti/i;
   const riaServiti = new Set(); // screener azioni «rialzi recenti» gia serviti con l'elenco completo
-  const RIA_H = [[15, '15 min'], [30, '30 min'], [60, '60 min'], [90, '90 min'], [180, '3 h'], [360, '6 h'], [540, '9 h'], [720, '12 h'], [1080, '18 h']];
+  const RIA_OBSERVED = new Set([15, 20, 60, 90, 120]);
+  const isObservedRiaKey = id => typeof id === 'string' && /^rz(15|20|60|90|120)$/.test(id);
+  const RIA_H = [[15, '15 min'], [20, '20 min'], [30, '30 min'], [60, '60 min'], [90, '90 min'], [120, '120 min'], [180, '3 h'], [360, '6 h'], [540, '9 h'], [720, '12 h'], [1080, '18 h']];
   const isRiaId = (id) => { const x = selList.map.get(String(id)); return !!(x && x.type === 'SCREENER' && RIA_RE.test(String(x.name || ''))); };
   const isRiaEtf = (ast) => !!(ast && !isServer(ast) && ast.props.screener && RIA_RE.test(String(ast.props.screener.name || '')) && ast.props.columns.some((c) => c.id === 'ter'));
   const isRiaStock = (ast) => !!(ast && isServer(ast) && isRiaId(screenerIdOf(ast)));
@@ -314,7 +338,37 @@
   const riaOk = (ast, r) => isRiaStock(ast) || !isLev(r);
 
   // criteri: g '>' / '>=' soglia, 'in' [min, max] inclusi, '<' minore stretto (valori >= 0); t = [6M, 1A, 3A, 5A]
-  const SN0 = (r, k) => { const v = r[k]; const n = typeof v === 'number' ? v : parseFloat(v); return isFinite(n) ? n : null; };
+  // Audit primario 09/12/2026: raw invariato, campi contestati esclusi dai calcoli.
+  const DATA_QUALITY_EVIDENCE = Object.freeze({
+    IE00B53SZB19: { asOf: '2026-12-07', source: 'https://www.ishares.com/uk/individual/en/products/253741/ishares-nasdaq-100-ucits-etf', confirmedPB: 8.77, note: 'P/E 30,71 e P/B 8,77 riscontrati con emittente al 07/12/2026; dati originali preservati.' },
+    IE00B4L5Y983: { asOf: '2026-12-07', source: 'https://www.ishares.com/uk/individual/en/products/251882/ishares-msci-world-ucits-etf-acc-fund', index: 'MSCI World Index (Net)', confirmedPB: 4.02, note: 'Alias NASDAQ-100 errato; indice principale MSCI World e P/E/P/B confermati dall’emittente.' },
+    LU1834988278: { asOf: '2026-12-07', source: 'https://www.amundietf.fr/mapi/ProductAPI/getProductsData', index: 'STOXX Europe 600 Energy Screened+ Index', note: 'Alias Oil & Gas obsoleto; indice attuale Energy Screened+, con Siemens Energy e Vestas.' },
+    IE00082MOBL9: { asOf: '2026-12-08', source: 'https://globalxetfs.eu/funds/eusd', inception: '2025-09-02', note: 'Avvio 02/09/2025: dati antecedenti all’avvio non sono rendimenti effettivi della classe.' },
+    IE00B6YX5B26: { asOf: '2026-12-08', source: 'https://www.ssga.com/uk/en_gb/institutional/etfs/state-street-spdr-sp-emerging-markets-dividend-aristocrats-ucits-etf-dist-spyv-gy', quarantine: ['pbRatio', 'yield'], note: 'P/B TR 1,638 contro emittente 0,94: data/metodo irrisolti. Yield TR non definito: distribuzione 4,62% e indice 6,04% sono grandezze distinte. Nessuna sostituzione automatica.' }
+  });
+  const dataQualityId = (r) => typeof r === 'string' ? r : String(r && (r.isin || r.id) || '');
+  const fieldQuarantine = (r, k) => { const e = DATA_QUALITY_EVIDENCE[dataQualityId(r)]; return !!(e && e.quarantine && e.quarantine.includes(k)); };
+  function historyQuarantine(r, key, observation, history, now = Date.now()) {
+    const years = key === 'y3' ? 3 : key === 'y5' ? 5 : 0;
+    if (!years) return null; // Non limita mai un orizzonte di previsione.
+    const ev = DATA_QUALITY_EVIDENCE[dataQualityId(r)];
+    const asOf = observation && Number.isFinite(observation.t) && observation.t > 0 ? Math.min(observation.t, now) : now;
+    if (ev && ev.inception) {
+      const anniversary = new Date(ev.inception + 'T00:00:00Z'); anniversary.setUTCFullYear(anniversary.getUTCFullYear() + years);
+      if (asOf < anniversary.getTime()) return 'Storico insufficiente: classe avviata il ' + ev.inception + '; il valore grezzo non rappresenta ' + years + ' anni effettivi. Fonte: ' + ev.source;
+    }
+    if (history && Number.isFinite(history.span) && history.span > 0 && history.span < years * 365.25 - 7) return 'Storico osservato di ' + Math.floor(history.span) + ' giorni: insufficiente per ' + years + ' anni effettivi.';
+    return null;
+  }
+  function qualityFlags(r) {
+    const ev = DATA_QUALITY_EVIDENCE[dataQualityId(r)];
+    if (!ev) return [];
+    return [{ status: ev.quarantine ? 'unresolved_quarantined' : 'primary_source_evidence', asOf: ev.asOf, source: ev.source,
+      fields: ev.quarantine || (ev.index ? ['index'] : ['y3', 'y5']), note: ev.note, rawPreserved: true,
+      indexUsed: ev.index ? String(r.underlyingIndex || r.index || '') : undefined, originalIndexAlias: r.index }];
+  }
+  function qualityText(r) { return qualityFlags(r).map((e) => 'Qualita dati: ' + e.note + ' Fonte ' + e.source + ' (' + e.asOf + ')').join('; '); }
+  const SN0 = (r, k) => { if (fieldQuarantine(r, k)) return null; const v = r[k]; const n = typeof v === 'number' ? v : parseFloat(v); return isFinite(n) ? n : null; };
   // DATI DI MERCATO LIVE (richiesta utente 7/12/2026: "tutti gli indicatori prospettici, netti attesi compresi, vanno
   // ricalcolati quando arrivano gli aggiornamenti di mercato"). Lo screener TR fotografa prezzo, P/E, dividendo ecc. al
   // momento del caricamento; l'ultimo prezzo TR (ticker, perf[isin].px) arriva dopo. Con f = prezzo live / prezzo dello
@@ -396,21 +450,8 @@
     G.fix.set(i, out);
     return out;
   }
-  /* INDICATORI VALIDATI (utente 9/12/2026: «anche gli altri indicatori verifica da molteplici fonti esterne validate»).
-     Fonti: Trade Republic (screener), Yahoo Finance (scaricato dal PC, tr-esterni.mjs) e, per il P/E degli ETF, la mediana
-     degli ETF fisici sullo stesso indice. Regola fissa (riproducibile):
-       - TR d'accordo con Yahoo (entro la tolleranza) -> vale TR (validato); senza Yahoo, d'accordo con lo stesso indice;
-       - TR in disaccordo, Yahoo e lo stesso indice d'accordo fra loro -> vale Yahoo (TR scartato);
-       - nessun accordo -> il valore che da il risultato piu prudente (P/E, debito e TER piu alti; dividendo, ROE piu bassi;
-         P/B degli ETF piu basso, perche nel modello il P/B alto alza la crescita attesa);
-       - una sola fonte -> quella (non validato).
-     Unita: il P/E degli ETF di Yahoo e sugli utili attesi (forward); si riporta alla base TR col rapporto mediano TR/Yahoo
-     degli ETF (dati del 9/12: 1,26, come trailing/forward delle azioni Yahoo 1,30). Dati del 9/12: il P/B ETF di TR e in
-     mediana 1,8 volte Yahoo (MSCI ACWI 8,76 contro 3,53; indice ufficiale circa 3,5): il P/B TR degli ETF si riporta alla
-     base Yahoo dividendo per il rapporto mediano, cosi tutti gli ETF (con o senza Yahoo) sono sulla stessa base.
-     Revisione 9/12: dati Yahoo solo se di meno di 4 giorni; P/E e P/B delle azioni con prezzo e bilancio in valute diverse
-     non si confrontano; un P/E TR negativo (azienda in perdita) non si sostituisce col positivo di Yahoo; per ROE e P/B il
-     valore prudente e quello che da la crescita attesa piu bassa (ROE oltre ±40% = fuori scala, crescita 4%). */
+  // Confronti puntuali per ISIN. Il P/E prospettico e quello riportato da TR possono
+  // avere denominatori diversi. Le mediane del catalogo non rettificano i singoli fondi.
   const VALX = { c: {}, ver: 0, memo: new Map(), stato: new Map(), k: null };
   // chiave TR -> [campo esterno, tolleranza relativa, tolleranza assoluta, verso prudente (+1 alto, -1 basso), ETF]
   const VAL_K = {
@@ -424,15 +465,22 @@
   // trailing/forward delle azioni Yahoo) e P/B. Si ricalcola a ogni nuovo elenco ETF e a ogni nuovo dato Yahoo.
   function valK(campo) {
     const rows = etfC && etfC.rows, c = VALX.kc || (VALX.kc = {}), o = c[campo];
-    if (o && o.rows === rows && o.ver === VALX.ver) return o;
+    const now = Date.now();
+    if (o && o.rows === rows && o.ver === VALX.ver && now < o.expiresAt) return o;
+    let expiresAt = now + VAL_ETA;
+    const fresh = (e) => {
+      if (!e || e.err || !Number.isFinite(e.td) || e.td > now || now - e.td >= VAL_ETA) return false;
+      expiresAt = Math.min(expiresAt, e.td + VAL_ETA);
+      return true;
+    };
     const a = [], b = [], lo = campo === 'pe' ? 3 : 0.2, hi = campo === 'pe' ? 150 : 60;
     for (const r of rows || []) {
       const e = VALX.c[String(r.isin || r.id || '')], p = SN0(r, campo === 'pe' ? 'peRatio' : 'pbRatio');
-      if (e && e.etf && !e.err && e[campo] > lo && e[campo] < hi && p > lo && p < hi && r.replication !== 'Swap') a.push(p / e[campo]);
+      if (fresh(e) && e.etf && e[campo] > lo && e[campo] < hi && p > lo && p < hi && r.replication !== 'Swap') a.push(p / e[campo]);
     }
-    if (campo === 'pe') for (const e of Object.values(VALX.c)) if (e && !e.etf && e.fd && e.fd.pe > 3 && e.fd.pef > 3 && e.fd.pe < 150 && e.fd.pef < 150) b.push(e.fd.pe / e.fd.pef);
+    if (campo === 'pe') for (const e of Object.values(VALX.c)) if (fresh(e) && !e.etf && e.fd && e.fd.pe > 3 && e.fd.pef > 3 && e.fd.pe < 150 && e.fd.pef < 150) b.push(e.fd.pe / e.fd.pef);
     const v = a.length >= 50 ? medi(a) : b.length >= 50 ? medi(b) : 1;
-    c[campo] = { rows, ver: VALX.ver, v, n: a.length >= 50 ? a.length : b.length, da: a.length >= 50 ? 'ETF' : b.length >= 50 ? 'azioni' : null };
+    c[campo] = { rows, ver: VALX.ver, expiresAt, v, n: a.length >= 50 ? a.length : b.length, da: a.length >= 50 ? 'ETF' : b.length >= 50 ? 'azioni' : null };
     if (campo === 'pe') VALX.k = c[campo];
     return c[campo];
   }
@@ -443,23 +491,42 @@
   function valida(r, k, n) {
     const d = VAL_K[k], isin = String(r.isin || r.id || ''), e = VALX.c[isin];
     if (!d) return n;
-    if (!e || e.err || !e.td || Date.now() - e.td >= VAL_ETA) { // senza dati Yahoo freschi (oltre 4 giorni non si usano)
-      if (d[4] && d[0] === 'pb' && n !== null) { const kt0 = valK('pb').v; if (kt0 !== 1) { VALX.stato.set(isin + '|pb', { stato: 'solo TR', tr: n, y: null, k: 1, kt: kt0, g: null, v: n / kt0, nota: '' }); return n / kt0; } } // P/B ETF sempre sulla stessa base
-      VALX.stato.delete(isin + '|' + d[0]);
-      return n;
+    const now = Date.now(), fresh = e && !e.err && Number.isFinite(e.td) && e.td > 0 && e.td <= now && now - e.td < VAL_ETA;
+    if (d[4] && (d[0] === 'pe' || d[0] === 'pb')) {
+      const field = d[0], key = isin + '|' + field;
+      const external = fresh && e.etf && Number.isFinite(e[field]) && VAL_OK[field](e[field]) ? e[field] : null;
+      const proxy = peFix(r);
+      const note = proxy ? proxy.why : '';
+      const reported = SN0(r, k);
+      let value = n, status = proxy ? 'stima da fondi comparabili' : 'dato TR', explanation = note;
+      if (field === 'pe' && external !== null) {
+        explanation = [note, 'Yahoo P/E forward ' + external + ', sulla base di utili prospettici'].filter(Boolean).join(' · ');
+      } else if (field === 'pb' && external !== null && n !== null) {
+        const conflict = Math.abs(n - external) > d[1] * Math.max(Math.abs(n), Math.abs(external));
+        if (conflict) {
+          const primary = DATA_QUALITY_EVIDENCE[isin];
+          const primaryValue = primary && primary.confirmedPB;
+          const primaryAt = primary && typeof primary.asOf === 'string' ? Date.parse(primary.asOf) : NaN;
+          const primaryFresh = Number.isFinite(primaryAt) && primaryAt <= now && now - primaryAt <= 7 * 864e5;
+          const matchesPrimary = primaryFresh && Number.isFinite(primaryValue) && Math.abs(reported - primaryValue) <= 0.01;
+          status = matchesPrimary ? 'dato TR riscontrato con emittente' : 'discorde, escluso';
+          if (!matchesPrimary) value = null;
+          explanation = [note, 'P/B Yahoo ' + external + ', data o metodologia da riconciliare'].filter(Boolean).join(' · ');
+        } else if (!proxy) status = 'coerente con Yahoo entro tolleranza';
+      }
+      VALX.stato.set(key, {stato: status, tr: reported, y: field === 'pb' ? external : null, k: 1, kt: 1, g: null, v: value, nota: explanation});
+      return value;
     }
+    if (!fresh) { VALX.stato.delete(isin + '|' + d[0]); return n; }
     const etf = !!d[4], campo = d[0];
     let y = etf ? (e.etf ? e[campo] : null) : (!e.etf && e.fd ? e.fd[campo] : null);
     if (typeof y !== 'number' || !isFinite(y) || !(VAL_OK[campo] ? VAL_OK[campo](y) : true)) y = null; // valori Yahoo impossibili scartati
     let nota = '';
     // azioni con prezzo e bilancio in valute diverse (GBp/GBP, CAD/USD, HKD/CNY...): P/E e P/B di Yahoo non confrontabili
     if (!etf && y !== null && (campo === 'pe' || campo === 'pb') && e.fd && e.fd.fcur && e.cur && e.fd.fcur !== e.cur) { y = null; nota = 'Yahoo non usato: prezzo in ' + e.cur + ', bilancio in ' + e.fd.fcur; }
-    const kk = etf && campo === 'pe' ? valKpe() : 1; // Yahoo -> base TR
-    const kt = etf && campo === 'pb' ? valK('pb').v : 1; // TR -> base Yahoo (indici ufficiali)
-    let ys = y === null ? null : y * kk;
-    const nb = n === null ? null : n / kt;
-    let g = null;
-    if (etf && campo === 'pe') { const gg = gemelli().pe.get(idxNorm(r)); if (gg && gg.n >= 3) g = gg.pe; }
+    const kk = 1, kt = 1, g = null;
+    let ys = y;
+    const nb = n;
     const peB = campo === 'pb' ? SNb(r, etf ? 'peRatio' : 'fundamental.peRatio') : null; // P/E validato, stessa base del P/B
     const key = isin + '|' + k + '|' + n + '|' + VALX.ver + '|' + e.td + '|' + kk + '|' + kt + '|' + g + '|' + peB;
     if (VALX.memo.has(key)) return VALX.memo.get(key);
@@ -505,36 +572,227 @@
       const f = (x) => (x === null ? '-' : c === 'dy' || c === 'roe' || c === 'ter' ? virg(r2(x * 100)) + '%' : virg(r2(x)));
       o.push(VAL_NOMI[c] + ' ' + s.stato + ' (TR ' + f(s.tr) + (s.kt && s.kt !== 1 && s.tr !== null ? ' ÷ ' + virg(r2(s.kt)) + ' (base Yahoo) = ' + f(s.tr / s.kt) : '') + ' · Yahoo ' + f(s.y) + (s.k !== 1 && s.y !== null ? ' = utili attesi × ' + virg(r2(s.k)) : '') + (s.g !== null ? ' · stesso indice ' + f(s.g) : '') + ' → usato ' + f(s.v) + (s.nota ? '; ' + s.nota : '') + ')');
     }
-    return o.length ? 'Indicatori: ' + o.join('; ') : 'Indicatori: nessun dato esterno (solo Trade Republic)';
+    return (o.length ? 'Indicatori: ' + o.join('; ') : 'Indicatori: nessun dato esterno (solo Trade Republic)') + (qualityText(r) ? '; ' + qualityText(r) : '');
   }
   // come SN ma senza l'adeguamento al prezzo live (P/E e P/B si adeguano dello stesso fattore: il loro rapporto non cambia)
   function SNb(r, k) {
+    if (fieldQuarantine(r, k)) return null;
     let n = SN0(r, k);
     if ((k === 'peRatio' || k === 'pbRatio') && n !== null) { const fx = peFix(r); if (fx) { n = k === 'peRatio' ? fx.pe : fx.pb; if (n === null) { VALX.stato.delete(String(r.isin || r.id || '') + (k === 'peRatio' ? '|pe' : '|pb')); return null; } } }
     return VAL_K[k] ? valida(r, k, n) : n;
   }
+  // Un solo prezzo compatibile per i calcoli: dati acquisiti in questa sessione,
+  // finiti, non futuri, entro il 15% della scala del prezzo di riferimento.
+  // I rapporti nh/rng restano ancorati al prezzo della risposta performance.
+  // Executable prices are kept separate from last trades and historical prices.
+  const pgExecutableQuotes = new Map(), pgQuoteMetadata = new Map(), pgLiveMemo = new WeakMap();
+  const pgQuoteOverride = new WeakMap();
+  const PG_EXECUTABLE_MAX_AGE = 120000;
+  async function pgCaptureExecutable(isin, ticker, exchange, now = Date.now()) {
+    if (!ticker || !exchange || !cryptoResponseExchange(ticker, exchange)) return;
+    const present = (v) => v !== null && v !== undefined && v !== '';
+    const number = (v) => present(v) && Number.isFinite(Number(v)) ? Number(v) : null;
+    const bid = number(ticker.bid && ticker.bid.price), ask = number(ticker.ask && ticker.ask.price);
+    const bidAt = number(ticker.bid && ticker.bid.time), askAt = number(ticker.ask && ticker.ask.time);
+    if (!(bid > 0) || !(ask >= bid) || !(bidAt > 1e12) || !(askAt > 1e12) || Math.max(bidAt, askAt) > now + 60000) return;
+    let meta = pgQuoteMetadata.get(isin);
+    const metaCurrency = meta && meta.payload ? cryptoCurrencyEvidence([['homeInstrumentExchange', meta.payload]]) : null;
+    const metaTTL = metaCurrency && metaCurrency.currency ? 6 * 3600e3 : 30000;
+    if (!meta || now - meta.t > metaTTL) {
+      const direct = cryptoCurrencyEvidence([['ticker.bid', ticker.bid], ['ticker.ask', ticker.ask], ['ticker', ticker]]);
+      if (!direct.currency) {
+        const home = await q({ type: 'homeInstrumentExchange', id: isin }, 4000);
+        meta = { t: now, payload: home && home.exchangeId ? { exchangeId: home.exchangeId, currencyId: home.currencyId, currency: home.currency } : null };
+      } else meta = { t: now, payload: null };
+      pgQuoteMetadata.set(isin, meta);
+    }
+    const same = meta.payload && meta.payload.exchangeId === exchange ? meta.payload : null;
+    const bidCurrency = cryptoCurrencyEvidence([['ticker.bid', ticker.bid], ['ticker', ticker], ['homeInstrumentExchange', same]]);
+    const askCurrency = cryptoCurrencyEvidence([['ticker.ask', ticker.ask], ['ticker', ticker], ['homeInstrumentExchange', same]]);
+    const preCurrency = cryptoCurrencyEvidence([['ticker.pre', ticker.pre], ['ticker', ticker], ['homeInstrumentExchange', same]]);
+    const previousClose = number(ticker.pre && ticker.pre.price), previousCloseAt = number(ticker.pre && ticker.pre.time);
+    const previous = pgExecutableQuotes.get(isin), time = Math.min(bidAt, askAt);
+    if (previous && time < Math.min(previous.bidAt, previous.askAt)) return;
+    pgExecutableQuotes.set(isin, { bid, ask, bidAt, askAt, exchange, bidCurrency: bidCurrency.currency, askCurrency: askCurrency.currency,
+      previousClose, previousCloseAt, previousCloseCurrency: preCurrency.currency, referenceBasis: 'pre field in same ticker response; publication time unknown unless explicitly supplied',
+      retrievedAt: now, source: 'Trade Republic ticker', requestId: isin + '.' + exchange, currencyEvidence: { bid: bidCurrency, ask: askCurrency } });
+    if (!previous || previous.bid !== bid || previous.ask !== ask || previous.bidAt !== bidAt || previous.askAt !== askAt || previous.bidCurrency !== bidCurrency.currency || previous.askCurrency !== askCurrency.currency) { perfDirty = true; pgQueueRanks(); }
+  }
+  function pgExecutableQuote(r, now = Date.now()) {
+    const no = (why) => ({ ok: false, why });
+    if (!r) return no('Strumento non disponibile');
+    const quote = pgExecutableQuotes.get(String(r.isin || r.id || ''));
+    if (!marketOpen(now)) return no('Mercato chiuso: nessuna quotazione eseguibile attuale attestata');
+    if (!quote) return no('Bid/ask eseguibili non ancora acquisiti');
+    if (quote.bidCurrency !== 'EUR' || quote.askCurrency !== 'EUR' || !quote.exchange) return no('Valuta EUR e borsa dei due prezzi non verificate');
+    if (![quote.bid, quote.ask, quote.bidAt, quote.askAt].every(Number.isFinite) || !(quote.bid > 0) || quote.ask < quote.bid) return no('Bid/ask non validi');
+    if (Math.max(quote.bidAt, quote.askAt) > now + 60000 || now - Math.min(quote.bidAt, quote.askAt) > PG_EXECUTABLE_MAX_AGE || Math.abs(quote.bidAt - quote.askAt) > 60000) return no('Bid/ask non sincronizzati o più vecchi di 2 minuti');
+    let base = SN0(r, 'technical.quoteLastPriceToday');
+    if (!(base > 0)) base = SN0(r, 'price');
+    if (!(base > 0) && quote.previousCloseCurrency === 'EUR' && Number.isFinite(quote.previousClose) && quote.previousClose > 0 && (!quote.previousCloseAt || quote.previousCloseAt <= now + 60000)) base = quote.previousClose;
+    const mid = (quote.bid + quote.ask) / 2;
+    if (!(base > 0) || Math.abs(mid / base - 1) > 0.15) return no('Scala del prezzo eseguibile non coerente con i fondamentali');
+    return { ok: true, ...quote, mid, base, quoteAt: Math.min(quote.bidAt, quote.askAt),
+      quotedSpread: (quote.ask - quote.bid) / mid, executionCost: 1 - quote.bid / quote.ask };
+  }
+  const pgSelectedH = () => ({ pg1w: 1 / 52, pg1m: 1 / 12, pg1y: 1, pg3y: 3, pg5y: 5 }[pgSortKey] || 1);
+  function pgLiveScenario(r, h = pgSelectedH(), now = Date.now()) {
+    const quote = pgExecutableQuote(r, now), no = (why) => ({ available: false, why, h, quote });
+    if (!quote.ok) return no(quote.why);
+    if (r && isEtfR(r) && r.pbRatio != null) {
+      SNb(r, 'pbRatio');
+      const pb = VALX.stato.get(dataQualityId(r) + '|pb');
+      if (pb && pb.stato === 'discorde, escluso') return no('P/B discordante tra fonti: proiezione sospesa');
+    }
+    if (!Number.isFinite(h) || h <= 0) return no('Orizzonte non valido');
+    const stamp = [h, PG_CAP, m2Bump, VALX.ver, Math.floor(now / 3000), quote.bid, quote.ask, quote.bidAt, quote.askAt].join('|');
+    let memo = pgLiveMemo.get(r);
+    if (memo && memo.stamp === stamp) return memo.value;
+    // Copia effimera: SN/P/E/yield sono rivalutati sullo STESSO mid; nessuna
+    // modifica ai dati originali o al prezzo dell'ultimo scambio.
+    const modelRow = Object.assign({}, r);
+    pgQuoteOverride.set(modelRow, { px: quote.mid, base: quote.base, t: now, tt: quote.quoteAt, sp: quote.quotedSpread,
+      spreadTime: quote.quoteAt, source: 'bid/ask midpoint, same exchange EUR' });
+    let result;
+    try {
+      const basisReason = pgForecastReason(modelRow);
+      if (basisReason) return no(basisReason);
+      const x = m2In(modelRow), n = m2Net(modelRow, h);
+      if (fieldQuarantine(r, 'pbRatio') || fieldQuarantine(r, 'yield')) return no(qualityText(r));
+      if (!x || x.bad || x.sigSrc === 'valore tipico della categoria') return no(x && x.bad || 'Volatilità o fondamentali osservati insufficienti');
+      if (!n || !Number.isFinite(n.net) || !Number.isFinite(n.pgGrossMean) || !Number.isFinite(n.pgPriceOnlyMean) || !(n.pgGrossMean > 0) || !(n.pgPriceOnlyMean > 0)) return no(n && n.why || 'Proiezione fondamentale non disponibile');
+      const s = sigScen(modelRow, n.sig, h), error = pgErr(s), sigma = Math.sqrt(s * s * h + error * error * h * h);
+      if (!Number.isFinite(sigma)) return no('Distribuzione non disponibile');
+      const entryRatio = quote.mid / quote.ask, invested = 1 - 1 / PG_CAP;
+      const taxBasis = 1 + entryRatio * (n.pgMeanTaxBasis - 1);
+      const postTaxCost = n.pgStampCost * invested * entryRatio;
+      const dist = pgNetDistribution({ grossMedian: n.pgGrossMean * Math.exp(-sigma * sigma / 2), taxBasis, sigma, capital: PG_CAP,
+        taxRate: n.tGain, spread: quote.executionCost, buyFee: 1, sellFee: 1, deductibleFees: !x.etf, postTaxCost });
+      if (!dist) return no('Calcolo netto non disponibile');
+      result = { available: true, h, capital: PG_CAP, quote, meanNetPct: dist.meanNet * 100, meanNetEUR: dist.meanNetEur,
+        probabilityProfitPct: dist.probabilityProfit * 100, p10NetPct: dist.p10Net * 100, p10NetEUR: dist.p10Net * PG_CAP,
+        medianNetPct: dist.medianNet * 100, p90NetPct: dist.p90Net * 100,
+        pricePerformancePct: (n.pgPriceOnlyMean * entryRatio - 1) * 100,
+        model: { version: 'live-margin-5.3.2', calibrated: false, calculatedAt: now, capital: PG_CAP, buyFee: 1, sellFee: 1, deductibleFees: !x.etf, grossMean: n.pgGrossMean, priceOnlyGrossMean: n.pgPriceOnlyMean,
+          sigma, taxBasis, taxRate: n.tGain, taxScenario: n.pgTaxScenario, postTaxCost, spread: quote.executionCost, entryRatio,
+          futureSpreadAssumption: 'Same relative bid/ask spread as observed now; future executable price is unknown',
+          dividends: 'Deterministic after-tax cash dividends reinvested at mid, without extra reinvestment fees; excluded from pricePerformancePct' } };
+    } finally { pgQuoteOverride.delete(modelRow); }
+    pgLiveMemo.set(r, { stamp, value: result });
+    return result;
+  }
+  const pgLiveMargin = (r) => { const x = pgLiveScenario(r); return x.available ? x.meanNetPct : null; };
+  const pgLivePrice = (r, h) => { const x = pgLiveScenario(r, h); return x.available ? x.pricePerformancePct : null; };
+  function pgObservedRisk(r) {
+    const e = r && trC[String(r.isin || r.id || '')];
+    if (!e || e.f) return { volatility: null, maxDrawdown: null, span: null, retrievedAt: null };
+    const dd = [e.dda, ...['y', 'y3', 'y5'].map(k => e[k] && e[k].dd)].filter(Number.isFinite).map(Math.abs);
+    return { volatility: Number.isFinite(e.sig) && e.sig >= 0 && e.span >= 330 ? e.sig * 100 : null,
+      maxDrawdown: dd.length && e.span > 0 ? Math.max(...dd) : null, span: e.span || null, retrievedAt: e.ts || null };
+  }
+  function pgDataQuality(r) {
+    const q = pgExecutableQuote(r), quality = qualityText(r), x = r && m2In(r);
+    return quality || pgForecastReason(r) || (x && x.bad) || (!q.ok ? q.why : 'Bid/ask verificati; previsione non validata');
+  }
+  function pgLiveCoverage(ast) {
+    const rows = ast ? baseRows(ast) : [...rowByIsin.values()];
+    let available = 0;
+    for (const r of rows) if (pgExecutableQuote(r).ok) available++;
+    const stats=ast && pgRankStats.get(ast);
+    const status=stats ? 'Stime live '+stats.available+'/'+stats.total+' · ' : '';
+    return { available, total: rows.length, scopeLabel: status + 'Bid/ask freschi ' + available + '/' + rows.length +
+      (available < rows.length ? ' · classifica live parziale, dati mancanti esclusi' : ' · copertura quotazioni; stime non validate') };
+  }
+  function paintLiveMetric(c, pc, r) {
+    let text = 'n.d.', tip = '', color = '';
+    const num = (v) => fmtN(v) + '%', compact = (v) => Number(v).toExponential(3).replace('.', ','),
+      tipNum = (v) => Math.abs(v) >= 1e7 ? compact(v) + '%' : num(v),
+      tipEur = (v) => Math.abs(v) >= 1e12 ? compact(v) + ' €' : tpEur(v), clock = (t) => new Date(t).toLocaleTimeString('it-IT', { timeZone: 'Europe/Rome' });
+    if (pc.fmt === 'dataQuality') { text = pgDataQuality(r); tip = text + '\nAssenza di anomalie registrate non certifica i fondamentali né la previsione.'; }
+    else if (pc.fmt === 'observedVol' || pc.fmt === 'observedMdd') {
+      const risk = pgObservedRisk(r), value = pc.fmt === 'observedVol' ? risk.volatility : risk.maxDrawdown;
+      if (Number.isFinite(value)) text = num(value);
+      tip = 'Solo misura storica disponibile; nessun valore tipico o ribasso stimato sostituisce un dato assente.' +
+        (risk.span ? '\nStorico disponibile: ' + Math.round(risk.span) + ' giorni.' : '') + (risk.retrievedAt ? '\nAcquisizione: ' + new Date(risk.retrievedAt).toLocaleString('it-IT') : '') + '\nNon è un limite alle perdite future.';
+    } else {
+      const z = pgLiveScenario(r, pc.h || pgSelectedH());
+      if (!z.available) tip = z.why;
+      else {
+        const q = z.quote;
+        if (pc.fmt === 'livePrice') {
+          text = num(z.pricePerformancePct);
+          tip = 'Performance futura STIMATA del solo prezzo: (prezzo medio futuro del modello / ask attuale − 1) × 100.' +
+            '\nCumulativa per ' + pc.lbl + ', percorso fondamentale ricalcolato anno per anno. Dividendi pagati in contanti esclusi; imposte, commissioni e spread di vendita esclusi. Non è il rendimento netto.';
+        } else {
+          text = num(z.meanNetPct) + ' · ' + pgEur(z.meanNetPct) + ' · P(utile) ' + num(z.probabilityProfitPct) + ' · P10 ' + pgEur(z.p10NetPct) + ' · ' + clock(q.quoteAt);
+          color = z.meanNetPct > 0 ? '#138a43' : '#d32f2f';
+          const tax = z.model.taxScenario;
+          const dividends = tax && tax.foreignDividendWithholding === null ?
+            'dividendi 26%; quota white-list non verificata' :
+            'dividendi: ipotesi estero 15%, poi Italia 26% sul netto = 37,1%; residenza/trattato/ritenuta non verificati, crediti/rimborsi esclusi; non limite massimo';
+          tip = 'Margine netto: media condizionale a ' + (PG_H.find(x => x[0] === z.h) || [0, z.h + ' anni'])[1] + '; capitale ' + tipEur(PG_CAP) +
+            '\nMedia ' + tipNum(z.meanNetPct) + '; P(utile) ' + tipNum(z.probabilityProfitPct) + '; P10 ' + tipNum(z.p10NetPct) + ' (' + tipEur(z.p10NetPct * PG_CAP / 100) + '). Il 10% degli esiti è peggiore; non perdita massima.' +
+            '\nFiscalità di scenario non verificata: guadagni 26%; ' + (tax ? dividends : 'dividendi: scenario non disponibile') + '.' +
+            '\nCosti: 1 € acquisto + 1 € vendita; bollo stimato 0,2% annuo. Acquisto all’ask; spread bid/ask una sola volta.' +
+            '\nVendita: stesso spread relativo odierno, bid futuro ignoto. Dividendi reinvestiti a mid senza altre commissioni.';
+        }
+        tip += '\nAsk ' + tipEur(q.ask) + '; bid ' + tipEur(q.bid) + '; mid ' + tipEur(q.mid) + '; borsa ' + q.exchange + '; EUR.' +
+          '\nOra bid ' + clock(q.bidAt) + ', ask ' + clock(q.askAt) + ' (Roma); freschi ≤2 minuti. Senza profondità; esecuzione non garantita.' +
+          '\nModello NON CALIBRATO/VALIDATO; non promessa di guadagno.';
+      }
+    }
+    let span = c.querySelector('.trsort-pv');
+    if (!span) { span = document.createElement('span'); span.className = 'trsort-pv'; c.appendChild(span); }
+    if (span.textContent !== text) span.textContent = text;
+    if (span.style.color !== color) span.style.color = color;
+    if (c.title !== tip) c.title = tip;
+  }
+
+  function modelLiveQuote(r, now = Date.now()) {
+    if (!r) return null;
+    if (pgQuoteOverride.has(r)) return pgQuoteOverride.get(r);
+    try {
+      const isin = String(r.isin || r.id || ''), p = perf[isin], k = liveTk.get(isin);
+      const valid = (q) => !!q && !q.f && Number.isFinite(q.px) && q.px > 0 &&
+        Number.isFinite(q.t) && q.t > LIVE_T0 && q.t <= now + 60000 && now - q.t <= 864e5 &&
+        (q.tt === null || q.tt === undefined || (Number.isFinite(q.tt) && q.tt > 0 && q.tt <= now + 60000));
+      let base = SN0(r, 'technical.quoteLastPriceToday');
+      if (!(base > 0)) base = SN0(r, 'price');
+      if (!(base > 0) && valid(p) && Number.isFinite(p.d) && p.d > -50 && p.d < 100) base = p.px / (1 + p.d / 100);
+      if (!(base > 0)) return null;
+      const compatible = (q) => valid(q) && Math.abs(q.px / base - 1) <= 0.15;
+      const pp = compatible(p) ? p : null, kk = compatible(k) ? k : null;
+      if (!pp && !kk) return null;
+      const useTick = !!kk && (!pp || (Number.isFinite(kk.tt) && Number.isFinite(pp.tt) ? kk.tt >= pp.tt : kk.t >= pp.t));
+      const q = useTick ? kk : pp;
+      const spreadOk = (v) => Number.isFinite(v) && v >= 0 && v < 1;
+      const sq = spreadOk(q.sp) ? q : pp && spreadOk(pp.sp) ? pp : null;
+      return { px: q.px, t: q.t, tt: q.tt || null, base, sp: sq ? sq.sp : null,
+        spreadTime: sq ? sq.t : null, source: useTick ? 'ticker' : 'performance' };
+    } catch (e) { return null; } // dati non ancora inizializzati
+  }
   const SN = (r, k, senzaVal) => {
+    if (fieldQuarantine(r, k)) return null;
     let n = SN0(r, k);
     const t = LIVE_K[k];
     if ((k === 'peRatio' || k === 'pbRatio') && n !== null) { const fx = peFix(r); if (fx) { n = k === 'peRatio' ? fx.pe : fx.pb; if (n === null) { VALX.stato.delete(String(r.isin || r.id || '') + (k === 'peRatio' ? '|pe' : '|pb')); return null; } } }
     if (VAL_K[k] && !senzaVal) { n = valida(r, k, n); if (n === null) return null; }
-    if (!t || n === null) return n;
+    if (!t || (n === null && t !== 1)) return n;
     try {
-      const p = perf[String(r.isin || r.id || '')];
-      if (!p || p.f || !(p.px > 0) || !(p.t > LIVE_T0)) return n;
-      let base = SN0(r, k.indexOf('.') > 0 ? 'technical.quoteLastPriceToday' : 'price');
-      // ETF senza prezzo nella riga dello screener: base = chiusura precedente TR (prezzo live / (1 + variazione di oggi))
-      if (!(base > 0) && k.indexOf('.') < 0 && typeof p.d === 'number' && p.d > -50 && p.d < 100) base = p.px / (1 + p.d / 100);
-      if (!(base > 0) || Math.abs(p.px / base - 1) > 0.15) return n;
-      const f = p.px / base;
-      if (t === 1) return p.px;
+      const p = perf[String(r.isin || r.id || '')], quote = modelLiveQuote(r);
+      if (!quote) return n;
+      const f = quote.px / quote.base;
+      if (t === 1) return quote.px;
+      // A reference price must accompany the screener multiple. Previous close is
+      // useful for checking the price scale, but is no evidence for the multiple's basis.
+      if ((t === 2 || t === 3) && !(SN0(r, 'technical.quoteLastPriceToday') > 0 || SN0(r, 'price') > 0)) return n;
       if (t === 2) return n * f;
       if (t === 3) return n / f;
-      if (!rngSano(p, String(r.isin || r.id || ''))) return n;
+      if (!p || !rngSano(p, String(r.isin || r.id || ''))) return n;
       const H = p.px / p.nh, L = H / p.rng;
       if (t === 5) return H;
       if (t === 6) return L;
-      return H > L ? Math.max(0, Math.min(1, (p.px - L) / (H - L))) : n;
+      return H > L ? Math.max(0, Math.min(1, (quote.px - L) / (H - L))) : n;
     } catch (e) { return n; } // prima dell'avvio dei dati live
   };
   const SP = (a, b) => (a > 0 && b > 0 ? (a / b - 1) * 100 : null);
@@ -560,7 +818,7 @@
   // (dal 7/12 «ETF selezione 2» non ha il minimo di dimensione: in cache tutti gli ETF senza leva, ~1,6 MB)
   // 8/12/2026: la lista salvata sta in IndexedDB (nel localStorage non c'era piu posto) e porta una versione: quella
   // di prima aveva solo gli ETF sopra 50 Mln e va ricaricata una volta
-  const ETFC_V = 3, ETFC_TTL = 24 * 3600e3, ETFC_MAX = 7 * 24 * 3600e3;
+  const ETFC_V = 4, ETFC_TTL = 24 * 3600e3, ETFC_MAX = 7 * 24 * 3600e3;
   try { localStorage.removeItem('trsort.etfrows'); } catch (e) { /* niente */ }
   let etfC = null, etfCLetta = false;
   // lista rimasta nel localStorage dalle versioni di prima: si usa subito e poi passa in IndexedDB
@@ -569,7 +827,7 @@
   // si puo usare per completare la lista (anche se non e di oggi)
   const etfCUso = () => etfCOk(etfC) && Date.now() - etfC.t < ETFC_MAX;
   // lista completa e recente: non serve ricaricare
-  const etfCFresh = () => etfCOk(etfC) && etfC.v === ETFC_V && Date.now() - etfC.t < ETFC_TTL;
+  const etfCFresh = () => etfCOk(etfC) && etfC.v === ETFC_V && etfC.complete === true && Array.isArray(etfC.allRows) && etfC.allRows.length === etfC.sourceReceived && Date.now() - etfC.t < ETFC_TTL;
   const etfDb = () => new Promise((res, rej) => {
     const o = indexedDB.open('trsort-etf', 1);
     o.onupgradeneeded = () => o.result.createObjectStore('c');
@@ -602,6 +860,25 @@
   // ETF che l'app ha consegnato a ogni scheda (serve a sapere se l'elenco e arrivato tutto: contando tutta la pagina,
   // una scheda riaperta con le sole prime righe risultava completa)
   const etfVivi = new WeakMap();
+  // Conserva quanto l'app ha effettivamente consegnato, prima del merge con vecchie cache.
+  // Anche un caricamento parziale deve essere esportabile senza promuoverlo a completo.
+  const etfReceived = new WeakMap();
+  function captureEtfReceived(ast, rows) {
+    if (!Array.isArray(rows)) return;
+    let e = etfReceived.get(ast);
+    if (!e) { e = { rows: new Map(), batches: 0, largestBatchRows: 0, largestBatchUnique: 0, largestBatchWithoutId: 0, observedAt: null, lastArray: null }; etfReceived.set(ast, e); }
+    e.lastArray = rows; e.batches++; e.observedAt = Date.now();
+    const ids = new Set(); let withoutId = 0;
+    for (const r of rows) {
+      const id = r && (r.isin || r.id);
+      if (!id) { withoutId++; continue; }
+      ids.add(String(id));
+      e.rows.set(String(id), JSON.parse(JSON.stringify(r)));
+    }
+    if (rows.length >= e.largestBatchRows) {
+      e.largestBatchRows = rows.length; e.largestBatchUnique = ids.size; e.largestBatchWithoutId = withoutId;
+    }
+  }
   const viviDi = (ast) => { let s = etfVivi.get(ast); if (!s) etfVivi.set(ast, (s = new Set())); return s; };
   const vuoto = (v) => v === null || v === undefined || v === '';
   // L'app consegna alcune righe senza i dettagli (TER, P/E, dimensione...): una riga incompleta non deve cancellare quella
@@ -613,23 +890,36 @@
     const g = etfUnite.get(r);
     if (g && g.c === c && Object.keys(r).every((k) => vuoto(r[k]) || g.o[k] === r[k])) return g.o; // stesso oggetto: i calcoli in memoria restano
     const o = Object.assign({}, c);
-    for (const k in r) if (!vuoto(r[k])) o[k] = r[k];
+    // Conserva l'eta della fonte ereditata: il nuovo salvataggio dell'elenco non rende freschi questi campi.
+    const cachedFields = Object.assign({}, c._trsortCachedFields || {});
+    const oldSnapshot = etfC && Number.isFinite(etfC.t) ? etfC.t : null;
+    for (const k in c) if (k !== '_trsortCachedFields' && vuoto(r[k]) && !vuoto(c[k])) {
+      if (!cachedFields[k]) cachedFields[k] = { t: oldSnapshot, basis: 'cache_snapshot_not_field_publication', fresh: false };
+    }
+    for (const k in r) if (k !== '_trsortCachedFields' && !vuoto(r[k])) {
+      o[k] = r[k];
+      if (r._trsortCachedFields && r._trsortCachedFields[k]) cachedFields[k] = r._trsortCachedFields[k];
+      else delete cachedFields[k];
+    }
+    if (Object.keys(cachedFields).length) o._trsortCachedFields = cachedFields;
+    else delete o._trsortCachedFields;
     etfUnite.set(r, { c, o });
     return o;
   }
   function saveEtfC(rows, totale, vivi) {
-    if (!(totale > 0) || !vivi || !vivi.size || vivi.size < 0.9 * totale) return;
+    if (!(totale > 0) || !vivi || !vivi.size || vivi.size < totale) return;
     if (etfCOk(etfC) && etfC.n > 0 && totale < 0.8 * etfC.n) return; // elenco filtrato: quello completo salvato resta
     // elenco arrivato per intero: gli ETF che non ci sono piu escono dalla lista salvata
-    if (vivi.size >= 0.99 * totale) rows = rows.filter((r) => vivi.has(String(r.isin || r.id)));
-    const keep = rows.filter(etfStatic).map((r) => { const o = {}; for (const k in r) { const v = r[k]; if (!vuoto(v)) o[k] = v; } return o; });
-    etfC = { t: Date.now(), n: rows.length, v: ETFC_V, rows: keep };
+    rows = rows.filter((r) => vivi.has(String(r.isin || r.id)));
+    const allRows = rows.map((r) => { const o = {}; for (const k in r) { const v = r[k]; if (!vuoto(v)) o[k] = v; } return o; });
+    const keep = allRows.filter(etfStatic);
+    etfC = { t: Date.now(), n: rows.length, v: ETFC_V, complete: true, sourceTotal: totale, sourceReceived: vivi.size, rows: keep, allRows };
     etfScrivi(etfC);
   }
   function etfMerged(cur) {
     const m = new Map();
-    for (const r of etfC.rows) m.set(String(r.isin || r.id), r);
-    for (const r of cur) { const i = String(r.isin || r.id); if (etfStatic(r)) m.set(i, etfCompleta(r, m.get(i))); }
+    for (const r of (etfC.allRows || etfC.rows)) m.set(String(r.isin || r.id), r);
+    for (const r of cur) { const i = String(r.isin || r.id); m.set(i, etfCompleta(r, m.get(i))); }
     return [...m.values()];
   }
   const SEL_Y = [0.5, 1, 3, 5];
@@ -670,8 +960,9 @@
   function etfRangePos(r) {
     const e = rngDi(String(r.isin || r.id), r);
     if (!e || !(e.rng > 1)) return null;
-    const lo = 1 / e.rng;
-    return clamp((e.nh - lo) / (1 - lo), 0, 1) * 100;
+    const lo = 1 / e.rng, p = perf[String(r.isin || r.id)], q = modelLiveQuote(r);
+    const nh = q && p && p.px > 0 ? e.nh * q.px / p.px : e.nh;
+    return clamp((nh - lo) / (1 - lo), 0, 1) * 100;
   }
   function etfHv(r, k) { if (k === 's200') return priceDev(r); const h = etfH[String(r.isin || r.id)]; return h && !h.f && typeof h[k] === 'number' ? h[k] : null; }
 
@@ -705,12 +996,23 @@
   // un ETF che Trade Republic classifica azionario non e obbligazionario, anche con settore "Obbligazioni..." (visto su
   // MSCI ACWI e altri 12, che restavano senza netto)
   const isBondEtf = (r) => !/^(equit|azion)/i.test(String(r.etfType || '')) && (/fixed/i.test(String(r.etfType || '')) || /obbligaz/i.test(String(r.sector || '')) || /\bbond|treasur|govt|gilt|\btips\b|aggregate|corporate|high yield|floating rate|t-bill|money market/i.test(String(r.name || '') + ' ' + String(r.underlyingIndex || '')));
+  // Native ETF rows use the application contract "yield = fraction". This is
+  // an explicit model input convention, not a magnitude guess or a claim that
+  // an independent native formatter has been verified. Imported/conflicting
+  // unit metadata is unavailable until reconciled with the provider schema.
+  const ETF_YIELD_UNIT_CONTRACT = Object.freeze({ unit: 'fraction', basis: 'Contratto applicativo ETF TR: frazione; formatter nativo non verificato indipendentemente' });
+  function etfYieldInfo(r) {
+    const declared = r && r.__trsortUnits && r.__trsortUnits.yield;
+    if (declared !== undefined && declared !== 'fraction') return { pct: null, unit: null, basis: 'Unità yield ambigua o incompatibile: ' + String(declared) };
+    const raw = SN(r, 'yield');
+    if (!Number.isFinite(raw) || raw < 0) return { pct: null, unit: 'fraction', basis: ETF_YIELD_UNIT_CONTRACT.basis };
+    return { pct: raw * 100, unit: 'fraction', basis: ETF_YIELD_UNIT_CONTRACT.basis };
+  }
   function etfGross(r) {
     const t = SN(r, 'ter'), ter = t === null || t < 0 ? 0.35 : t * 100; // TER mancante: costo medio, non zero
     if (isBondEtf(r)) {
-      let y = SN(r, 'yield');
+      const y = etfYieldInfo(r).pct;
       if (y === null) return null;
-      if (y < 0.3) y *= 100;
       return y > 0 && y <= 9 ? y - ter : null; // fuori scala nei dati TR (es. 14,6%): n.d.
     }
     const pe = SN(r, 'peRatio');
@@ -731,10 +1033,11 @@
   const NARROW_RE = /information tech|\btech|tecnolog|health|sanit|financ|energ|utilit|industrial|materials|consumer|real estate|immobil|telecom|communicat|semicond|bank|insur|pharma|biotech|oil|gold|silver|mining|miner|momentum|value|quality|min(imum)? vol|dividend|small cap|esg leaders?\b.*sector|equal weight sector/i;
   const THEME_RE = /cyber|robot|automation|artificial|\bai\b|blockchain|crypto|bitcoin|metaverse|gaming|esport|cloud|clean|hydrogen|battery|lithium|uranium|nuclear|space|defen[cs]|cannabis|genom|electric|mobility|digital|innovation|fintech|water|acqua|disrupt|quantum|\b5g\b|internet of things|\biot\b|smart|ageing|aging|millennial|kensho|thematic|megatrend|future|e-commerce|ecommerce|security|semiconductor|biotech|renewable|solar|wind/i;
   function etfKind(r) {
-    const txt = [r.name, r.underlyingIndex, r.index, r.sector].filter(Boolean).join(' | ');
+    const index = String(r.underlyingIndex || '').trim() || r.index;
+    const txt = [r.name, index, r.sector].filter(Boolean).join(' | ');
     if (isLev(r) || THEME_RE.test(txt)) return 0;
     const sec = String(r.sector || ''), reg = String(r.region || '');
-    if (BROAD_RE.test(String(r.underlyingIndex || r.index || r.name || '')) && !NARROW_RE.test(txt)) return 2;
+    if (BROAD_RE.test(String(index || r.name || '')) && !NARROW_RE.test(txt)) return 2;
     if (reg === 'Globale' && /tra i diversi settori/i.test(sec) && !/small/i.test(sec)) return 2;
     return 1;
   }
@@ -806,16 +1109,19 @@
       const body = JSON.stringify((await selBaseOps(v === 2 ? 1e4 : 3e5)).concat(userOps));
       const hd = new Headers(headers || {});
       hd.set('content-type', 'application/json');
-      let all = [], cur = null, pages = 0;
+      let all = [], cur = null;
+        const cursors = new Set();
       do {
         let u = API + '/' + id + '/items/query?pageSize=1000&sortBy=technical.trAvgDailyValueTraded5d&sortOrder=desc&columns=' + cols.join(',');
         if (cur) u += '&cursor=' + encodeURIComponent(cur);
-        const r = await nativeFetch.call(window, u, { method: 'POST', credentials: 'include', headers: hd, body });
-        if (!r.ok) throw new Error('items ' + r.status);
-        const j = await r.json();
-        all = all.concat((j && j.items) || []);
-        cur = j && j.cursor;
-      } while (cur && ++pages < 12);
+        let r;
+        try { r = await nativeFetch.call(window, u, { method: 'POST', credentials: 'include', headers: hd, body }); } catch (e) { throw incompleteStockData('rete: ' + String(e && e.message || e)); }
+        if (!r.ok) throw incompleteStockData('HTTP ' + r.status);
+        let j;
+        try { j = await r.json(); } catch (e) { throw incompleteStockData('JSON non leggibile'); }
+        cur = stockPageCursor(j, cursors);
+        all = all.concat(j.items);
+      } while (cur);
       const seen = new Set();
       ent.items = all.filter((x) => x && x.isin && !seen.has(x.isin) && seen.add(x.isin));
       try { secPeUpdate(ent.items); } catch (e) { /* al prossimo caricamento */ }
@@ -944,7 +1250,7 @@
     const qc = qClient();
     for (const ast of astCache) {
       const stock = isSelStockAst(ast);
-      if (!stock && !isSelEtf(ast)) continue;
+      if ((!stock && !isSelEtf(ast)) || selVar(ast) === 2) continue;
       const st = getState(ast);
       st.key = selKey(ast, i);
       st.dir = -1;
@@ -958,6 +1264,36 @@
     }
     perfDirty = true; // anche le schede normali filtrate su Convenienza si riapplicano (entro 8 s)
     selBar();
+  }
+  function showPgSortColumns() {
+    // La scelta del periodo conserva un netto standard e rende visibile il margine live.
+    // Non modifica le preferenze delle altre schede, comprese «Rialzi recenti».
+    if (sel2View.visibility.pgLiveMargin === false) {
+      setSel2View({ ...sel2View, visibility: { ...sel2View.visibility, pgLiveMargin: true } });
+    } else refreshSel2Columns();
+  }
+  function setPgSort(key, persist = true) {
+    if (!PG_SORT_KEYS.includes(key)) return false;
+    pgSortKey = key;
+    showPgSortColumns();
+    if (persist) { try { localStorage.setItem(PG_SORT_STORE, key); } catch (e) { /* resta in memoria */ } }
+    for (const ast of astCache) {
+      if ((!isSelEtf(ast) && !isSelStockAst(ast)) || selVar(ast) !== 2) continue;
+      const st = getState(ast);
+      st.key = 'pgLiveMargin'; st.dir = -1; st.box = null;
+      save(ast, st);
+      applyView(ast, true);
+      mark(ast, st);
+    }
+    perfDirty = true;
+    paintPerf();
+    refreshCount();
+    selBar();
+    requestAnimationFrame(() => {
+      const header = [...document.querySelectorAll('[role="columnheader"][data-column-id="pgLiveMargin"]')].find((h) => h.getClientRects().length);
+      if (header) header.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'instant' });
+    });
+    return true;
   }
   function selTip(hi) {
     const m = (g) => 'x' + VAD_M[g][hi];
@@ -975,18 +1311,85 @@
     if (!sels.length) { if (bar) bar.style.display = 'none'; return; }
     if (!bar) {
       bar = el('div', { id: 'trsort-sel' });
-      bar.appendChild(el('span', { className: 'trs-t', textContent: 'Selezionati · orizzonte' }));
+      const legacy = el('span', { className: 'trs-legacy' });
+      legacy.appendChild(el('span', { className: 'trs-t', textContent: 'Selezionati · orizzonte' }));
       SEL_H.forEach((h, i) => {
         const b = el('button', { type: 'button', textContent: h.label });
         b.addEventListener('click', (e) => { e.stopPropagation(); setSelH(i); });
-        bar.appendChild(b);
+        legacy.appendChild(b);
       });
+      bar.appendChild(legacy);
+      const net = el('span', { className: 'trs-net' });
+      net.appendChild(el('span', { className: 'trs-t', textContent: 'Margine netto live · periodo' }));
+      PG_SORT_KEYS.forEach((key, i) => {
+        const b = el('button', { type: 'button', textContent: PG_SORT_LABELS[i], title: 'Ordina il margine netto al prezzo attuale per il periodo scelto; confronto limitato alle quotazioni valide' });
+        b.setAttribute('data-pg-sort', key);
+        b.addEventListener('click', (e) => { e.stopPropagation(); setPgSort(key); });
+        net.appendChild(b);
+      });
+      for (const [mode, label] of [['net','Netto €'],['probability','Probabilità di utile']]) {
+        const b = el('button',{type:'button',textContent:label});
+        b.setAttribute('data-pg-live-metric',mode);
+        b.addEventListener('click',e=>{
+          e.stopPropagation(); pgSortMetric=mode;
+          try { localStorage.setItem('trsort.pg.liveMetric',mode); } catch(e) { /* in memoria */ }
+          setPgSort(pgSortKey);
+        });
+        net.appendChild(b);
+      }
+      bar.appendChild(net);
+      const coverage = el('span', { className: 'trs-live-coverage', textContent: 'Copertura quotazioni in verifica' });
+      bar.appendChild(coverage);
+      const capLabel = el('label', { className: 'trs-cap', textContent: 'Capitale € ' });
+      const capInput = el('input', { type: 'number', min: '10', max: '1000000000', step: 'any', value: String(PG_CAP), title: 'Capitale investito: aggiorna importi e commissioni percentuali dei guadagni netti attesi' });
+      capInput.setAttribute('aria-label', 'Capitale investito in euro');
+      capInput.setAttribute('data-net-capital', '1');
+      let capTimer = null;
+      const capCommit = (report) => {
+        const ok = setPgCapital(capInput.value);
+        capInput.setCustomValidity(ok ? '' : 'Inserisci un capitale tra 10 e 1.000.000.000 euro.');
+        if (!ok && report) capInput.reportValidity();
+      };
+      capInput.addEventListener('input', () => { clearTimeout(capTimer); capTimer = setTimeout(() => capCommit(false), 250); });
+      capInput.addEventListener('change', () => { clearTimeout(capTimer); capCommit(true); });
+      capInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(capTimer); capCommit(true); } });
+      capLabel.appendChild(capInput);
+      bar.appendChild(capLabel);
+      bar.appendChild(el('span', { className: 'trs-validation', textContent: 'Stime non validate', title: 'I controlli verificano dati e calcoli. La capacità di prevedere guadagni futuri del modello PG non è dimostrata.', style: 'color:#8a4b00;font-weight:600;white-space:nowrap;margin-left:6px;' }));
+      const exportButton = el('button', { type: 'button', textContent: 'Esporta CSV', title: 'Carica ed esporta tutte le azioni e gli ETF disponibili, inclusi quelli esclusi dai filtri; i dati mancanti restano dichiarati.' });
+      exportButton.setAttribute('data-complete-export', '1');
+      exportButton.addEventListener('click', (e) => { e.stopPropagation(); exportCompleteScreener(exportButton); });
+      bar.appendChild(exportButton);
+      bar.setAttribute('data-net-capital-revision', '2026-12-09.1');
       bar.appendChild(el('span', { className: 'trs-n' }));
       ['mousedown', 'click', 'wheel', 'keydown'].forEach((ev) => bar.addEventListener(ev, (e) => e.stopPropagation()));
       document.body.appendChild(bar);
     }
     bar.style.display = 'flex';
-    bar.querySelectorAll('button').forEach((b, i) => { b.classList.toggle('on', i === selH); b.title = selTip(i); });
+    const capInput = bar.querySelector('[data-net-capital]');
+    if (capInput && document.activeElement !== capInput && capInput.value !== String(PG_CAP)) capInput.value = String(PG_CAP);
+    const netSels = sels.filter((a) => selVar(a) === 2);
+    bar.querySelector('.trs-legacy').style.display = sels.some((a) => selVar(a) !== 2) ? 'inline-flex' : 'none';
+    bar.querySelector('.trs-net').style.display = netSels.length ? 'inline-flex' : 'none';
+    const coverage = bar.querySelector('.trs-live-coverage');
+    if (coverage) {
+      coverage.style.display = netSels.length ? 'inline' : 'none';
+      let text = 'Copertura quotazioni in verifica';
+      if (typeof pgLiveCoverage === 'function') {
+        try { const labels = netSels.map((a) => pgLiveCoverage(a)).filter(Boolean).map((x) => x.scopeLabel).filter(Boolean); if (labels.length) text = [...new Set(labels)].join(' · '); } catch (e) { /* al prossimo controllo */ }
+      }
+      if (coverage.textContent !== text) coverage.textContent = text;
+    }
+    bar.querySelector('.trs-cap').style.display = netSels.length ? 'inline-flex' : 'none';
+    bar.querySelector('.trs-validation').style.display = netSels.length ? 'inline-flex' : 'none';
+    bar.querySelector('[data-complete-export]').style.display = netSels.length ? 'inline-flex' : 'none';
+    bar.querySelectorAll('.trs-legacy button').forEach((b, i) => { b.classList.toggle('on', i === selH); b.title = selTip(i); });
+    const selected = new Set(netSels.map((a) => { const st = state.get(a); return st && st.key; }));
+    bar.querySelectorAll('[data-pg-sort]').forEach((b) => b.classList.toggle('on', selected.has('pgLiveMargin') && b.getAttribute('data-pg-sort') === pgSortKey));
+    bar.querySelectorAll('[data-pg-live-metric]').forEach(b=>{
+      const active=selected.has('pgLiveMargin') && pgSortMetric===b.getAttribute('data-pg-live-metric');
+      b.classList.toggle('on',active); b.setAttribute('aria-pressed',String(active));
+    });
     const parts = [];
     for (const a of sels) {
       if (!isSelStockAst(a)) continue;
@@ -1014,8 +1417,32 @@
       if (st.selInit) continue;
       st.selInit = true;
       // classifica predittiva: si riparte dal netto atteso dell'orizzonte (poi resta la scelta dell'utente)
-      const vk = 'trsort.rank2.' + sid(ast);
-      if (!st.key || !localStorage.getItem(vk)) { st.key = selKey(ast, selH); st.dir = -1; save(ast, st); applyView(ast, true); try { localStorage.setItem(vk, '1'); } catch (e) { /* spazio pieno */ } }
+      const net2 = selVar(ast) === 2;
+      if (net2) {
+        const previous = restore(ast);
+        const storedHorizon = previous && previous.key || st.key;
+        if (!localStorage.getItem(PG_SORT_STORE) && PG_SORT_KEYS.includes(storedHorizon)) {
+          pgSortKey = storedHorizon;
+          try { localStorage.setItem(PG_SORT_STORE, pgSortKey); } catch (e) { /* resta in memoria */ }
+        }
+        showPgSortColumns();
+        if (!st.key && previous && /^pg(?:1w|1m|3m|1y|3y|5y)$/.test(previous.key || '')) st.key = previous.key;
+      }
+      const vk = (net2 ? 'trsort.liveMargin.v1.' : 'trsort.rank2.') + sid(ast);
+      if (!st.key || !localStorage.getItem(vk)) {
+        if (net2) {
+          // L'orizzonte resta nella preferenza PG; la nuova classifica usa il margine live.
+          // Una scelta salvata nel singolo screener migra solo se manca quella condivisa.
+          if (!localStorage.getItem(PG_SORT_STORE) && PG_SORT_KEYS.includes(st.key)) {
+            pgSortKey = st.key;
+            try { localStorage.setItem(PG_SORT_STORE, pgSortKey); } catch (e) { /* resta in memoria */ }
+          }
+          st.key = 'pgLiveMargin';
+          showPgSortColumns();
+        } else st.key = selKey(ast, selH);
+        st.dir = -1; save(ast, st); applyView(ast, true);
+        try { localStorage.setItem(vk, '1'); } catch (e) { /* spazio pieno */ }
+      }
     }
     selBar();
     etfHistRun();
@@ -1024,11 +1451,15 @@
   let riaH = (() => { const v = parseInt(localStorage.getItem('trsort.ria.h') || '60', 10); return RIA_H.some((h) => h[0] === v) ? v : 60; })();
   const riaAperte = () => astCache.filter((a) => !a.isUnmounted && isRiaAst(a));
   function setRiaH(min) {
+    if (!RIA_H.some(([m]) => m === min)) return;
     riaH = min;
     try { localStorage.setItem('trsort.ria.h', String(min)); } catch (e) { /* spazio pieno */ }
     for (const ast of riaAperte()) {
       const st = getState(ast);
       st.key = 'rz' + min; st.dir = -1; st.box = null;
+      refreshProp(ast, 'columns');
+      const dt = findDT(ast);
+      if (dt) { refreshProp(dt, 'columnVisibility'); refreshProp(dt, 'columnOrder'); }
       save(ast, st);
       applyView(ast, true);
     }
@@ -1047,7 +1478,9 @@
       RIA_H.forEach(([m, l]) => {
         const b = el('button', { type: 'button', textContent: l });
         b.dataset.m = String(m);
-        b.title = 'Ordina la scheda per il rialzo degli ultimi ' + l + ', dal piu alto.\nStessa giornata di borsa: variazione giornaliera di adesso − variazione giornaliera di ' + l + ' prima (punti %). A cavallo di una chiusura: variazione % del prezzo.\nA mercato chiuso la finestra finisce all\'ultima chiusura (23:00).\nPrezzi di Trade Republic registrati dall\'estensione. Dato del passato, non una previsione.';
+        b.title = RIA_OBSERVED.has(m)
+          ? 'Ordina dal rendimento osservato più alto. (Prezzo attuale / prezzo di ' + l + ' prima − 1) × 100. Se manca un prezzo confrontabile la riga mostra n.d.'
+          : 'Ordina la scheda per il rialzo degli ultimi ' + l + ', dal piu alto.\nStessa giornata di borsa: variazione giornaliera di adesso − variazione giornaliera di ' + l + ' prima (punti %). A cavallo di una chiusura: variazione % del prezzo.\nA mercato chiuso la finestra finisce all\'ultima chiusura (23:00).\nPrezzi di Trade Republic registrati dall\'estensione. Dato del passato, non una previsione.';
         b.addEventListener('click', (e) => { e.stopPropagation(); setRiaH(m); });
         bar.appendChild(b);
       });
@@ -1058,18 +1491,22 @@
     const sb = document.getElementById('trsort-sel'), sopra = sb && sb.style.display !== 'none' ? (sb.offsetHeight || 34) + 58 : 52;
     bar.style.display = 'flex';
     if (bar.style.bottom !== sopra + 'px') bar.style.bottom = sopra + 'px';
-    const k0 = (state.get(rs[0]) || {}).key;
-    bar.querySelectorAll('button').forEach((b) => b.classList.toggle('on', k0 === 'rz' + b.dataset.m));
+    bar.querySelectorAll('button').forEach((b) => {
+      const selected = Number(b.dataset.m) === riaH;
+      b.classList.toggle('on', selected);
+      b.setAttribute('aria-pressed', String(selected));
+    });
     const ora = Date.now();
     if (ora - riaContaT > 5000) {
       riaContaT = ora;
-      const mk = /^rz(\d+)$/.exec(String(k0 || '')), min = mk ? +mk[1] : riaH, parts = [];
+      const min = riaH, parts = [];
       for (const a of rs) {
         const st = state.get(a), v = (st && st.view) || [];
         let n = 0; for (const r of v) { const x = riaVal(r, min); if (x !== null && x !== undefined) n++; }
         parts.push((isRiaStock(a) ? 'azioni ' : 'ETF ') + n + ' con il dato su ' + v.length + (loads.has(a) ? ' (caricamento…)' : ''));
       }
-      riaContaTxt = parts.join(' · ') + (regAperto(ora) ? '' : ' · mercato chiuso: fino alla chiusura delle ' + oraTxt(ultimaChiusura(ora)));
+      riaContaTxt = parts.join(' · ');
+      if (!regAperto(ora)) riaContaTxt += RIA_OBSERVED.has(min) ? ' · mercato chiuso' : ' · mercato chiuso: fino alla chiusura delle ' + oraTxt(ultimaChiusura(ora));
     }
     const sp = bar.querySelector('.trs-n');
     if (sp.textContent !== riaContaTxt) sp.textContent = riaContaTxt;
@@ -1087,14 +1524,14 @@
       }
       // alla prima apertura la scheda parte ordinata per l'orizzonte della barra (poi resta la scelta dell'utente)
       const vk = 'trsort.riaInit.' + sid(ast);
-      if (!st.key || !localStorage.getItem(vk)) { st.key = 'rz' + riaH; st.dir = -1; save(ast, st); applyView(ast, true); try { localStorage.setItem(vk, '1'); } catch (e) { /* spazio pieno */ } }
+      if (!st.key || (/^rz\d+$/.test(st.key) && st.key !== 'rz' + riaH) || !localStorage.getItem(vk)) { st.key = 'rz' + riaH; st.dir = -1; save(ast, st); applyView(ast, true); try { localStorage.setItem(vk, '1'); } catch (e) { /* spazio pieno */ } }
     }
     riaBar();
-    // orizzonti fino a 90 minuti: per le prime 30 righe il grafico TR della giornata (stesso calcolo delle colonne dIn)
+    // Richiedi il grafico intraday per le prime righe della classifica visibile.
     const s = new Set();
     for (const ast of rs) {
       const st = state.get(ast), mk = /^rz(\d+)$/.exec(String((st && st.key) || ''));
-      if (!mk || +mk[1] > 90 || !st.view) continue;
+      if (!mk || (!RIA_OBSERVED.has(+mk[1]) && +mk[1] !== 30) || !st.view) continue;
       for (const r of st.view.slice(0, 30)) { const i = String(r.isin || r.id || ''); if (i) s.add(i); }
     }
     regChart = s;
@@ -1111,9 +1548,9 @@
   //  - penalita di volatilita (sigma^2/2) da ATR 14 giorni o dall'escursione 52 settimane
   //  - breve periodo (fino a 1 anno): momentum 12-1 mesi, vicinanza al massimo 52 settimane, inversione a 1 settimana
   //  - costi annui: TER, imposta di bollo 0,2% sul valore (Trade Republic Italia), tassa sui dividendi
-  //    (azioni: 26% Italia e paesi senza ritenuta come GB, HK, SG; altre estere ~37% = ritenuta 15% + 26% sul netto; ETF 26%)
+  //    (scenari non verificati: azioni 15% estero + 26% sul netto frontiera, senza inferenza ISIN; ETF 26% senza quota white-list verificata)
   //  - costi una tantum: spread reale denaro/lettera (o 0,2%), commissioni 1 EUR acquisto + 1 EUR vendita (~0,2% su 1.000 EUR)
-  //  - tassa sul guadagno finale: 26%, titoli di Stato 12,5%, cripto 33% (dal 2026)
+  //  - scenario guadagno azioni/ETF 26%; nessuna agevolazione white-list senza quota verificata; crypto ha modello separato
   //  Orizzonti: 3 mesi, 6 mesi, 1 anno, 3 anni, 5 anni. Stima statistica, non una previsione certa.
   const LEV_RE = /(\d(?:[.,]\d)?x\b|\blev\b|leverag|(?<!ultra[- ])\bshort\b(?![- ]?(?:term|termin|duration|maturity|dated|income))|\bdaily\b|inverse|\bultra\b(?![- ]short)|\bbear\b|\bbull\b)/i;
   // leva scritta solo nell'indice (LevDAX, «2.5 Leveraged», «Daily (x7)»): nell'indice «Daily» e «Short Treasury» non sono leva
@@ -1132,8 +1569,8 @@
     const isin = String(row.isin || row.id || '');
     const h = etfH[isin];
     if (!h || h.f) return null;
-    const p = perf[isin];
-    const live = p && !p.f ? SP(p.px, h.sma) : null; // prezzo live TR (aggiornato ogni 20 min) contro la media 200g
+    const p = modelLiveQuote(row);
+    const live = p ? SP(p.px, h.sma) : null; // ultimo prezzo compatibile contro la media 200g
     return live !== null ? Math.round(live * 100) / 100 : typeof h.s200 === 'number' ? h.s200 : null;
   }
   // quota dello scostamento che si ipotizza rientri entro l'orizzonte (ritorno verso la media, prudente)
@@ -1214,8 +1651,9 @@
   let terPeer = { src: null, m: new Map(), pe: null };
   const idxKey = (r) => String(r.underlyingIndex || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   function terPeers() {
-    const src = etfC && etfC.rows;
-    if (terPeer.src === src) return terPeer;
+    const src = etfC && etfC.rows, bucket = Math.floor(Date.now() / 3000), ver = VALX.ver;
+    // P/E live e confronti esterni: i terzili scadono entro 3 s, senza riscorrere l'universo a ogni cella.
+    if (terPeer.src === src && terPeer.bucket === bucket && terPeer.ver === ver) return terPeer;
     const m = new Map(), pes = [];
     for (const r of src || []) {
       if (isLev(r)) continue;
@@ -1227,7 +1665,7 @@
       m.get(k).push({ i: String(r.isin || r.id), t: t * 100, a: SN(r, 'aum') || 0 });
     }
     for (const v of m.values()) v.sort((x, y) => y.a - x.a);
-    terPeer = { src, m, pe: terz(pes) };
+    terPeer = { src, m, pe: terz(pes), bucket, ver };
     return terPeer;
   }
   function terAvgPeers(r) {
@@ -1241,9 +1679,9 @@
   function convPx(r, etf) {
     const p = perf[String(r.isin || r.id || '')];
     const sp = etf ? SN(r, 'price') : PX(r);
-    const lv = p && !p.f && p.px > 0 && p.t > LIVE_T0 && (!(sp > 0) || Math.abs(p.px / sp - 1) <= 0.15) ? p : null;
+    const lv = modelLiveQuote(r);
     const rg = rngDi(String(r.isin || r.id || ''), r), daG = rg && rg.da ? ', range 52S ' + (rg.n > 1 ? 'mediano di ' + rg.n + ' ETF gemelli (es. ' + rg.da + ')' : 'dell\'ETF gemello ' + rg.da) + ' (quello Trade Republic di questo ETF è sbagliato)' : '';
-    if (lv && rg) { const H = lv.px / rg.nh; return { P: lv.px, H, L: H / rg.rng, src: 'prezzo TR delle ' + oraTxt(lv.t) + daG, t: lv.t }; }
+    if (lv && rg && p && p.px > 0) { const H = p.px / rg.nh; return { P: lv.px, H, L: H / rg.rng, src: 'prezzo TR delle ' + oraTxt(lv.tt || lv.t) + daG, t: lv.t }; }
     const H = etf ? SN(r, 'week52High') : SN(r, 'technical.highPrice52w'), L = etf ? SN(r, 'week52Low') : SN(r, 'technical.lowPrice52w');
     const P = lv ? lv.px : sp;
     const c = p && !p.f && p.px > 0 && rg && Date.now() - p.t < 864e5 && (!(sp > 0) || Math.abs(p.px / sp - 1) <= 0.15) ? p : null;
@@ -1338,7 +1776,7 @@
     const v10 = net === null || sg === null ? null : net - sg;
     add('Scenario sfavorevole', 'su', 'formula del documento: netto atteso 1 anno ' + fx(net) + '% - volatilita ' + fx(sg) + '%' + (adr > 0 ? ' (ADR 20G ' + fx(adr) + '%)' : ' (modello)'), v10, v10 === null ? null : r2(2 * clamp(0.5 + v10 / 40, 0, 1)), 'vol');
     L.src = X.src;
-    L.sp = (() => { const p = perf[isin]; return p && !p.f && p.sp > 0 ? p.sp * 100 : null; })();
+    L.sp = (() => { const p = modelLiveQuote(r); return p && Number.isFinite(p.sp) ? p.sp * 100 : null; })();
     return L;
   }
   const CONV_J = { s: [[7, 'molto conveniente', '#0a6b2f'], [5, 'conveniente', '#138a43'], [3, 'nella media', '#b86e00'], [-1, 'caro', '#d32f2f']],
@@ -1382,7 +1820,9 @@
   }
   // valore della colonna (ordinamento): azioni punti e poi %, "evitare" sotto tutti; ETF la %
   const convCalc = (c) => !!c && (c.sc !== null || c.wpct !== null || c.evita);
-  const convPct = (r) => { const c = convScore(r); return c ? (convCalc(c) ? c.key : null) : (r && perf[String(r.isin || r.id)] ? null : undefined); };
+  const convSortKey = (r) => { const c = convScore(r); return c ? (convCalc(c) ? c.key : null) : (r && perf[String(r.isin || r.id)] ? null : undefined); };
+  // Public numeric value is the percentage actually displayed; composite ordering remains separate.
+  const convPct = (r) => { const c = convScore(r); return c ? c.wpct : (r && perf[String(r.isin || r.id)] ? null : undefined); };
   window.__trsortConv = (r) => ({ s: convScore(r), man: convMan, peTerS, peTerE: terPeers().pe });
   const convNum = (x) => String(r2(x)).replace('.', ',');
   const convTxt = (cs) => (cs.sc === null ? 'n.d.' : convNum(cs.sc) + '/' + cs.full + ' ' + cs.giud) + (cs.wpct === null ? '' : ' · ' + convNum(cs.wpct) + '%') + (cs.evita ? ' · evitare' : '');
@@ -1438,7 +1878,7 @@
      il rischio piccola e con tetto - bollo. La CRESCITA REALE del prezzo (raCrescita) e la voce che pesa di piu: utente
      8/12/2026 «la crescita del prezzo significa crescita guadagni», chi sta crescendo deve stare in cima.
      La volatilita non guida la classifica: la correzione e al massimo 2,5 punti (azioni) o 1 (ETF).
-     ETF obbligazionari: rendimento cedolare - TER. Tasse: 26% sul guadagno (titoli di Stato 12,5%), dividendi tassati
+     ETF obbligazionari: rendimento cedolare - TER. Scenario imposte: 26% sul guadagno senza quota white-list verificata, dividendi tassati
      ogni anno (26%, azioni estere ~37%) e reinvestiti; spread e commissioni una volta. Stima, non una previsione certa. */
   const M2_IDS = ['m2_6m', 'm2_1y', 'm2_3y', 'm2_5y'];
   const M2_CRIT = [{ pe: 26, ter: 0.6, dev: 0, pos: 50 }, { pe: 20, ter: 0.3, dev: -10, pos: 25 }];
@@ -1454,19 +1894,27 @@
     if (!rows || rows.length === etfSecN) return;
     etfSecN = rows.length;
     const by = {};
-    for (const r of rows) { const pe = SN(r, 'peRatio'); if (pe >= 3 && pe <= 150 && !isBondEtf(r)) (by[r.sector || '?'] = by[r.sector || '?'] || []).push(pe); }
+    for (const r of rows) { if (!etfStatic(r)) continue; const pe = SN(r, 'peRatio'); if (pe >= 3 && pe <= 150 && !isBondEtf(r)) (by[r.sector || '?'] = by[r.sector || '?'] || []).push(pe); }
     const m = {};
     for (const k in by) { const v = by[k].sort((a, b) => a - b); if (v.length >= 5) m[k] = v[Math.floor(v.length / 2)]; }
     if (JSON.stringify(m) !== JSON.stringify(etfSecPE)) { etfSecPE = m; m2Bump++; }
   }
   // memoria dei calcoli del modello v2 (velocita, 7/12/2026: all'apertura ~0,4 s per ogni ricalcolo della lista ETF):
-  // stessa riga -> stesso risultato per 3 s. I dati esterni (performance, storici, trend) cambiano con calma e la vista si
-  // ricalcola comunque ogni 8 s quando cambiano; settori e taratura azzerano subito la memoria (m2Bump).
+  // Ogni nuova quotazione o spread invalida solo la riga interessata; scadenza massima di 3 s.
+  // La vista si riordina dopo circa 1,5 s per PG (8 s legacy); settori e taratura usano m2Bump.
   let m2Bump = 0;
   const m2Memo = new WeakMap();
+  function m2QuoteFingerprint(r) {
+    try {
+      const i = String(r.isin || r.id || ''), p = perf[i] || {}, q = liveTk.get(i) || {};
+      const finite = (v) => Number.isFinite(v) ? v : '-';
+      return [p.f ? 1 : 0, p.t, p.tt, p.px, p.sp, q.t, q.tt, q.px, q.sp,
+        SN0(r, 'price'), SN0(r, 'technical.quoteLastPriceToday')].map(finite).join('|');
+    } catch (e) { return 'pending'; }
+  }
   function m2Cached(r, k, f) {
     if (!r || typeof r !== 'object') return f();
-    const v = m2Bump * 1e7 + Math.floor(Date.now() / 3000);
+    const v = m2Bump + '|' + Math.floor(Date.now() / 3000) + '|' + m2QuoteFingerprint(r);
     let e = m2Memo.get(r);
     if (!e || e.v !== v) { e = { v, m: new Map() }; m2Memo.set(r, e); }
     if (e.m.has(k)) return e.m.get(k);
@@ -1508,8 +1956,8 @@
     const bond = etf && isBondEtf(r);
     const peRaw = etf || r['fundamental.peRatio'] === undefined ? SN(r, 'peRatio') : SN(r, 'fundamental.peRatio');
     const pe = peRaw !== null && peRaw >= 3 && peRaw <= 150 ? peRaw : null;
-    let dy;
-    if (etf) { dy = SN(r, 'yield'); if (dy !== null && dy < 0.3) dy *= 100; } else dy = r['fundamental.dividendYield'] === undefined ? null : (S100(r, 'fundamental.dividendYield') || 0);
+    const yieldInfo = etf ? etfYieldInfo(r) : null;
+    const dy = etf ? yieldInfo.pct : S100(r, 'fundamental.dividendYield');
     const t = etf ? SN(r, 'ter') : null;
     const ter = t === null || t < 0 ? null : t * 100;
     const dev = priceDev(r);
@@ -1521,10 +1969,10 @@
       if (adr > 0) { sig = clamp(adr / 100 * 0.6 * Math.sqrt(252), 0.03, 0.9); sigSrc = 'escursione giornaliera 20G'; }
     }
     if (sig === null) { sig = bond ? 0.06 : etf ? [0.25, 0.19, 0.15][etfKind(r)] : 0.35; sigSrc = 'valore tipico della categoria'; }
-    let bad = null;
+    let bad = yieldInfo && yieldInfo.unit === null ? yieldInfo.basis : null;
     if (!bond && peRaw !== null && peRaw > 0 && pe === null) bad = 'P/E ' + r2(peRaw) + ' fuori scala';
     if (dy !== null && dy > 15) bad = 'dividendo ' + r2(dy) + '% fuori scala';
-    return { etf, bond, pe, peRaw, dy, ter, dev, pos, sig, sigSrc, bad };
+    return { etf, bond, pe, peRaw, dy, dyUnit: etf ? yieldInfo.unit : 'fraction converted to percentage points', dyUnitBasis: etf ? yieldInfo.basis : 'fundamental.dividendYield', ter, dev, pos, sig, sigSrc, bad };
   }
   // criteri tabella utente per gli ETF: { ok, L: [[nome, valore, soglia, esito]] }; dato non ancora caricato = attesa (passa)
   function m2Crit(r, hi) {
@@ -1644,7 +2092,7 @@
     const G1 = CR.k1 * s / wt;
     // A chi non ha tanta storia Trade Republic mette in «3 anni» e «5 anni» il rendimento dalla prima quotazione (a volte
     // assurdo, +3000%): non sono 3 o 5 anni veri. Uguali fra loro = storia sotto i 3 anni; poi decide la durata dello storico.
-    const y3 = giovane || (span !== null && span < 1050) ? null : p.y3, y5 = giovane || (span !== null && span < 1750) ? null : p.y5;
+    const y3 = giovane || historyQuarantine(isin, 'y3', p, st) ? null : p.y3, y5 = giovane || historyQuarantine(isin, 'y5', p, st) ? null : p.y5;
     const lunghi = [[y, 1], [y3, 3], [y5, 5]].filter(([v]) => n(v) !== null).map(([v, a]) => crSat((Math.pow(1 + Math.max(v, -99) / 100, 1 / a) - 1) * 100));
     let G2 = lunghi.length ? CR.k2 * lunghi.reduce((a, b) => a + b, 0) / lunghi.length : 0;
     if (G1 < 0 && G2 > 0) G2 *= clamp(1 + G1 / 8, 0, 1);
@@ -1954,6 +2402,7 @@
     const pfx = x.etf ? peFix(r) : undefined;
     const senza = x.bad ? 'dato Trade Republic dubbio: ' + x.bad : x.pe === null ? pfx && pfx.pe === null ? pfx.why : (x.peRaw !== null && x.peRaw <= 0 ? 'utili negativi (P/E < 0)' : 'P/E non disponibile') : null;
     if (senza) {
+      if (x.bad) return no(senza); // dati fuori scala/unità ambigue non diventano una previsione positiva di ripiego
       // ETF senza P/E o con un dato fuori scala: se il prezzo si conosce, si stima dalla crescita reale (base prudente 3%)
       if (!x.etf || !cr) return no(senza);
       const ter = x.ter === null ? 0.35 : x.ter, dpaid = 0, T = () => 3 - ter;
@@ -1995,7 +2444,7 @@
     else {
       const isin = String(r.isin || r.id || ''), lt = etfLtC[isin];
       if (lt && lt.cov >= RA.covMin && typeof lt.u === 'number' && raUmE !== null) {
-        const p = perf[isin], ora = p && !p.f && p.px > 0 ? p.px : null;
+        const p = modelLiveQuote(r), ora = p ? p.px : null;
         // dall'ultima lettura il prezzo dell'ETF si e mosso: l'upside si riporta al prezzo di adesso
         const up = lt.px > 0 && ora ? clamp(((1 + lt.u / 100) * lt.px / ora - 1) * 100, -50, 80) : lt.u;
         const um = raUmE, w = RA.wLt * Math.min(1, lt.cov / RA.covFull);
@@ -2034,7 +2483,7 @@
       voci.push(['Limite: ' + porta.no.join(', '), lim - tot]);
       P = lim - dpaid;
     }
-    return { porta, P, Tot: P + dpaid, A: A0, an, es, G1, G2, dpaid, T, src: es ? 'segnali validati (revisioni, andamento 12 mesi, giudizi, obiettivo, volatilita' + (es.s.e ? ', fonti esterne' : '') + ') + fondamentali Trade Republic' : src + (cr ? ' + crescita del prezzo dal 2° anno' : ''), govt: false, voci, g0, v };
+    return { porta, P, Tot: P + dpaid, A: A0, an, es, G1, G2, dpaid, T, src: es ? 'segnali osservati (revisioni, andamento 12 mesi, giudizi, obiettivo, volatilita' + (es.s.e ? ', fonti esterne' : '') + ') + fondamentali Trade Republic' : src + (cr ? ' + crescita del prezzo dal 2° anno' : ''), govt: false, voci, g0, v };
   }
   // rialzo di PREZZO atteso a h anni (lordo): colonne ra1w, ra1m, ra3m, ra1y
   function raVal(r, h) {
@@ -2143,6 +2592,7 @@
     return { v: r2(alMin ? 999 : Math.min(999, su / giu)), P, H, L, su, giu, alMin, src };
   }
   const gp52Val = (r) => { const z = gp52(r); return z === undefined ? undefined : z.v; };
+  const gp52DisplayVal = (r) => { const z = gp52(r); return z === undefined ? undefined : z.alMin ? null : z.v; };
   // ---- VADEMECUM PARAMETRI (utente 8/12/2026 sera): prezzo vs SMA 200G e calo dal massimo 52S, punti 2/1/0 dalle tabelle ----
   const SMA_TAB = { az: { lo: -15, id: 5, hi: 40 }, etf: { lo: -10, id: 5, hi: 25 } };
   function smaVad(r) {
@@ -2228,17 +2678,13 @@
   const pmaCalc = (P, peRif, peAtt) => { const pma = P * peRif / peAtt; return { pma, diff: (P - pma) / pma * 100 }; };
   // prezzo TR per il PMA: ultimo (ticker a schermo o performance) e chiusura precedente dello screener
   function pmaPx(r) {
-    const isin = String(r.isin || r.id || ''), p = perf[isin], k = liveTk.get(isin);
-    const fresco = k && k.px > 0 && (!p || !(p.t > k.t)) ? k : null;
-    const P = fresco ? fresco.px : p && !p.f && p.px > 0 && p.t > LIVE_T0 ? p.px : null;
-    let base = SN0(r, 'price');
-    if (!(base > 0) && p && typeof p.d === 'number' && p.d > -50 && p.d < 100 && p.px > 0) base = p.px / (1 + p.d / 100);
-    const live = !!P && base > 0 && Math.abs(P / base - 1) <= 0.15;
-    return { P, base, live, f: live ? P / base : 1, fresco, p, ora: fresco ? fresco.tt || fresco.t : p ? p.t : 0 };
+    const quote = modelLiveQuote(r);
+    // Prezzo e base del P/E provengono dallo stesso selettore usato dalle altre colonne.
+    return { P: quote ? quote.px : null, base: quote ? quote.base : SN0(r, 'price'),
+      live: !!quote, f: quote ? quote.px / quote.base : 1, ora: quote ? quote.tt || quote.t : 0 };
   }
   // calcolo diretto: ETF su un indice con P/E storico pubblico calibrato sulla scala TR
   function pmaEtfDir(r) {
-    const isin = String(r.isin || r.id || ''), p = perf[isin], k = liveTk.get(isin);
     const no = (why) => ({ v: null, why });
     const key = idxNorm(r), fam = PMA_FAM[PMA_KEYS[key]], cal = PMA_CAL[key];
     if (!fam) return no('P/E storico non disponibile per l\'indice «' + String(r.underlyingIndex || '?') + '»: nessuna fonte pubblica con P/E storico e attuale confrontabili');
@@ -2248,17 +2694,12 @@
     const mm = pmaMed().get(key), own = pmaPeBase(r);
     const med = mm ? mm.pe : own, n = mm ? mm.n : 1;
     if (!(med > 0)) return no('P/E attuale dell\'indice non disponibile in Trade Republic');
-    // prezzo: ultimo TR (ticker a schermo o performance); variazione di oggi dal prezzo di chiusura precedente
-    const fresco = k && k.px > 0 && (!p || !(p.t > k.t)) ? k : null;
-    const P = fresco ? fresco.px : p && !p.f && p.px > 0 && p.t > LIVE_T0 ? p.px : null;
-    let base = SN0(r, 'price');
-    if (!(base > 0) && p && typeof p.d === 'number' && p.d > -50 && p.d < 100 && p.px > 0) base = p.px / (1 + p.d / 100);
-    const live = !!P && base > 0 && Math.abs(P / base - 1) <= 0.15, f = live ? P / base : 1;
+    const x = pmaPx(r), { P, live, f } = x;
     const peAtt = med * f, peSt = fam.s * cal[0] / fam.a;
     const diff = (peAtt / peSt - 1) * 100;
     const z = live ? pmaCalc(P, peSt, peAtt) : null;
     return { v: r2(diff), etf: true, P: z ? P : null, pma: z ? z.pma : null, peAtt, peSt, med, n, f, live, fam, cal, key, idx: String(r.underlyingIndex || ''),
-      src: z ? 'prezzo Trade Republic delle ' + oraTxt(fresco ? fresco.tt || fresco.t : p.t) : 'prezzo live non ancora arrivato: P/E dello screener' };
+      src: z ? 'prezzo Trade Republic delle ' + oraTxt(x.ora) : 'prezzo live compatibile non disponibile: P/E dello screener' };
   }
   // STIMA (utente 8/12/2026 notte: «popolala»): ETF azionari senza P/E storico proprio = stessa valutazione del mercato di
   // riferimento (settore, poi paese o regione), cioe la mediana della differenza dal PMA degli ETF calibrati di quel mercato
@@ -2390,45 +2831,146 @@
     return { v, net, h };
   }
   const sfUtVal = (r, h) => { const x = sfUt(r, h); return x === undefined ? undefined : x.v; };
-  /* PROBABILITA DI GUADAGNO NETTO (utente 9/12/2026: «un unico indicatore di punteggio che tenga conto di target price,
-     differenza dal PMA, rialzo atteso, netto atteso ... classifica gli ETF per probabilita di guadagno netto»).
-     Tutto cio che entra nel netto atteso (rialzo atteso con titoli contenuti e obiettivi validati, convenienza del prezzo
-     live / PMA, dividendi, volatilita, spread, commissioni, bollo e tasse) da il valore mediano V a fine orizzonte; il
-     prezzo oscilla in modo log-normale con la volatilita degli scenari. Si guadagna, al netto, se V finale > 1 (le tasse
-     tolgono solo una parte del guadagno, non cambiano il segno):
-       P = Φ( ln V / sqrt(σ²·h + (e·h)²) )     e = errore tipico del rendimento atteso (incertezza del modello): 25% della volatilita, fra 0,5% e 3% all'anno
-     A 1 settimana P resta vicina al 50% o sotto (spread e commissioni pesano): e onesto, non e un difetto.
-     GUADAGNO NETTO PROBABILE (utente 9/12/2026 mattina: «ai primi posti deve stare chi ti fa guadagnare di piu, in base a
-     tutte le variabili e ai dati live»): la sola P metteva in testa i monetari (guadagno quasi certo ma piccolo). La
-     colonna vale e si ordina per
-       G = netto atteso × P            (netto atteso > 0)
-       G = netto atteso × (1 − P)      (netto atteso <= 0: perdita attesa per la probabilita di perdere)
-     in % e in euro su 10.000 investiti. Sale con il guadagno e con la sua probabilita; il netto atteso contiene gia
-     rialzo atteso, obiettivi, convenienza del prezzo live / PMA, dividendi, volatilita, spread live, commissioni, bollo
-     e tasse. E un indice di classifica, non un rendimento previsto. */
+  /* GUADAGNO NETTO ATTESO: media degli esiti dopo imposte e costi sul capitale scelto.
+     La probabilita di guadagno e calcolata dalla STESSA distribuzione e resta una colonna
+     informativa: la media non si moltiplica nuovamente per tale probabilita.
+     Si conservano fondamentali, PMA, dividendi e bollo; la legge PG e centrata sulla
+     crescita media, senza aggiungere rendimento dalla volatilita. Ipotesi lognormale e incertezza del modello dichiarata, non validazione predittiva.
+     Spread e commissioni vengono applicati una sola volta sul capitale PG_CAP corrente.
+     Gli altri indicatori conservano il loro modello e capitale originali. */
+  // A fixed prior or a price-only fallback is not evidence for a probability ranking.
+  function pgForecastReason(r) {
+    const e = r && raStima(r), src = e && String(e.src || '');
+    if (!e || !src || !Number.isFinite(e.P)) return e && e.why || 'Base della previsione non verificabile';
+    if (/base prudente|andamento del prezzo/i.test(src)) return 'Ipotesi di ripiego (' + src + '): esclusa da stime e classifiche probabilistiche';
+    return '';
+  }
   const PG_H = [[1 / 52, '1 settimana'], [1 / 12, '1 mese'], [0.25, '3 mesi'], [1, '1 anno'], [3, '3 anni'], [5, '5 anni']], pgErr = (s) => clamp(0.25 * s, 0.005, 0.03);
-  const ncdf = (z) => { const t = 1 / (1 + 0.2316419 * Math.abs(z)), d = 0.3989423 * Math.exp(-z * z / 2), p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return z > 0 ? 1 - p : p; };
+  /* Conditional lognormal net-payoff arithmetic. This does not estimate a forecast
+   * or validate predictive skill. grossMedian and taxBasis come explicitly from
+   * the existing model, after its dividend/annual-cost assumptions but BEFORE
+   * trading costs. sigma is the total log standard deviation for this horizon.
+   * Tax is applied to positive gains in EACH outcome before taking the mean.
+   * Capital includes the purchase commission; sale commission is paid at exit.
+   * Non-deductible cash costs use postTaxCost after excluding them from gross forecasts; no duplicate charge or tax shield.
+   */
+  function pgNormalCdf(z) {
+    if (z === 0) return 0.5;
+    if (z === Infinity) return 1;
+    if (z === -Infinity) return 0;
+    const t = 1 / (1 + 0.2316419 * Math.abs(z));
+    const p = 0.3989422804014327 * Math.exp(-z * z / 2) * t *
+      (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+    return Math.max(0, Math.min(1, z > 0 ? 1 - p : p));
+  }
+
+  function pgNetDistribution({ grossMedian, taxBasis, sigma, capital = 5000,
+    taxRate = 0.26, spread = 0, buyFee = 1, sellFee = 1, deductibleFees = false, postTaxCost = 0 } = {}) {
+    if (![grossMedian, taxBasis, sigma, capital, taxRate, spread, buyFee, sellFee, postTaxCost].every(Number.isFinite) ||
+        !(grossMedian > 0) || !(taxBasis > 0) || sigma < 0 || !(capital > buyFee) ||
+        buyFee < 0 || sellFee < 0 || postTaxCost < 0 || taxRate < 0 || taxRate > 1 || spread < 0 || spread >= 1) return null;
+    const invested = 1 - buyFee / capital;
+    const medianFinal = grossMedian * invested * (1 - spread);
+    const basis = taxBasis * invested + (deductibleFees ? (buyFee + sellFee) / capital : 0);
+    const exitCost = sellFee / capital;
+    const lnMedian = Math.log(medianFinal);
+    const meanFinal = Math.exp(lnMedian + sigma * sigma / 2);
+    // postTaxCost is a fraction of initial capital, charged AFTER tax, never deductible.
+    const netAt = (value) => value - 1 - exitCost - postTaxCost - taxRate * Math.max(0, value - basis);
+    let expectedTax, probabilityProfit, breakEven;
+    if (sigma === 0) {
+      expectedTax = taxRate * Math.max(0, medianFinal - basis);
+      probabilityProfit = netAt(medianFinal) > 0 ? 1 : 0;
+    } else {
+      const d2 = (lnMedian - Math.log(basis)) / sigma;
+      expectedTax = taxRate * Math.max(0, meanFinal * pgNormalCdf(d2 + sigma) - basis * pgNormalCdf(d2));
+      if (1 + exitCost + postTaxCost <= basis) breakEven = 1 + exitCost + postTaxCost;
+      else if (taxRate === 1) breakEven = Infinity;
+      else breakEven = (1 + exitCost + postTaxCost - taxRate * basis) / (1 - taxRate);
+      probabilityProfit = breakEven === Infinity ? 0 : pgNormalCdf((lnMedian - Math.log(breakEven)) / sigma);
+    }
+    const meanNet = meanFinal - 1 - exitCost - postTaxCost - expectedTax;
+    const medianNet = netAt(medianFinal);
+    const p10Net = netAt(Math.exp(lnMedian - 1.2815515655446004 * sigma));
+    const p90Net = netAt(Math.exp(lnMedian + 1.2815515655446004 * sigma));
+    if (![meanFinal, expectedTax, meanNet, medianNet, p10Net, p90Net, probabilityProfit].every(Number.isFinite)) return null;
+    return { meanNet, medianNet, p10Net, p90Net, probabilityProfit, expectedTax,
+      meanNetEur: meanNet * capital, medianNetEur: medianNet * capital,
+      capital, medianFinal, meanFinal, taxBasis: basis, exitCost, postTaxCost, spread, sigma,
+      assumptions: 'Lognormal distribution conditional on existing median forecast; predictive skill not established' };
+  }
+
+  function pgSourceText(r) {
+    const isin = String(r.isin || r.id || ''), p = perf[isin], q = modelLiveQuote(r);
+    const fmt = (t) => new Date(t).toLocaleString('it-IT', { timeZone: 'Europe/Rome' }) + ' (Roma)';
+    const quote = q ? 'Quotazione TR (' + q.source + '): ' + fmt(q.tt || q.t) +
+      (q.tt ? '' : ' (acquisizione; ora scambio non disponibile)') : 'Prezzo screener: ora non verificata';
+    return quote + (q && q.spreadTime ? '; spread rilevato: ' + fmt(q.spreadTime) : '') +
+      (p && Number.isFinite(p.t) ? '; raccolta performance: ' + fmt(p.t) : '') + (qualityText(r) ? '; ' + qualityText(r) : '');
+  }
   function probGuad(r, h) {
     if (!r) return undefined;
-    return m2Cached(r, 'pg' + h, () => {
+    const basisReason = pgForecastReason(r);
+    if (basisReason) return { v: null, why: basisReason };
+    if (fieldQuarantine(r, 'pbRatio') || fieldQuarantine(r, 'yield')) return { v: null, why: qualityText(r), quality: qualityFlags(r) };
+    if (isEtfR(r) && r.pbRatio != null) {
+      SNb(r, 'pbRatio');
+      const pb = VALX.stato.get(dataQualityId(r) + '|pb');
+      if (pb && pb.stato === 'discorde, escluso') return {v: null, why: 'P/B discordante tra fonti per questo ETF: classificazione sospesa'};
+    }
+    return m2Cached(r, 'pgmean-posttax-v2|' + h + '|' + PG_CAP, () => {
       const n = m2Net(r, h);
       if (n === undefined) return undefined;
-      if (!n || n.net === null) return { v: null, why: (n && n.why) || 'netto atteso non calcolabile' };
+      if (!n || !Number.isFinite(n.net)) return { v: null, why: (n && n.why) || 'netto del modello non calcolabile' };
+      const x = m2In(r);
+      if (!x || x.sigSrc === 'valore tipico della categoria') return { v: null, why: 'volatilita osservata non disponibile: la media della categoria non dimostra una probabilita per questo strumento' };
       const s = sigScen(r, n.sig, h);
-      if (!(s > 0) || !(n.V > 0)) return { v: null, why: 'volatilita non disponibile' };
-      const e9 = pgErr(s), den = Math.sqrt(s * s * h + e9 * e9 * h * h), z = Math.log(n.V) / den;
-      const v = r2(ncdf(z) * 100);
-      return { v, g: pgPunti(n.net, v), z, V: n.V, s, e: e9, den, net: n.net, h };
+      if (!Number.isFinite(h) || !(h > 0) || !Number.isFinite(s) || s < 0) return { v: null, why: 'orizzonte o volatilita non disponibili' };
+      const e9 = pgErr(s), den = Math.sqrt(s * s * h + e9 * e9 * h * h);
+      // Il bollo e un costo economico non deducibile: stessa sottrazione in media, quantili e soglia di profitto.
+      // Stima deterministica sui valori attesi alle scadenze annuali/finali, pagata a parte (nessuna vendita simulata).
+      const postTaxCost = n.pgStampCost * (1 - 1 / PG_CAP);
+      const z = pgNetDistribution({ grossMedian: n.pgGrossMean * Math.exp(-den * den / 2), taxBasis: n.pgMeanTaxBasis,
+        sigma: den, capital: PG_CAP, taxRate: n.tGain, spread: n.pgSpread,
+        buyFee: 1, sellFee: 1, deductibleFees: !x.etf, postTaxCost });
+      if (!z) return { v: null, why: 'dati del modello o capitale non validi: nessun valore sostituito con zero' };
+      const net = z.meanNet * 100;
+      return { v: z.probabilityProfit * 100, g: net, net, median: z.medianNet * 100,
+        p10: z.p10Net * 100, p90: z.p90Net * 100, V: z.medianFinal, B: z.taxBasis,
+        s, e: e9, den, h, capital: PG_CAP, spread: n.pgSpread,
+        spreadObserved: n.pgSpreadObserved, quotedSpread: n.pgQuotedSpread, postTaxCost, taxScenario: n.pgTaxScenario, expectedTax: z.expectedTax * 100 };
     });
   }
-  // guadagno netto probabile: netto atteso × probabilita di guadagno (se il netto e una perdita: × probabilita di perdere)
-  const pgPunti = (net, p) => r2(net > 0 ? net * p / 100 : net * (100 - p) / 100);
+  // Ordinamento per la media netta NON arrotondata, senza moltiplicarla per P(guadagno).
   const pgVal = (r, h) => { const x = probGuad(r, h); return x === undefined ? undefined : x.v === null ? null : x.g; };
   // euro su 5.000 investiti (utente 9/12/2026: «se investo ora 5.000 euro ...»); il resto dell'app resta su 10.000
-  const PG_CAP = 5000;
+  const PG_CAP_KEY = 'trsort.capital';
+  const pgCapitalOk = (v) => Number.isFinite(v) && v >= 10 && v <= 1e9;
+  let PG_CAP = (() => { try { const v = Number(localStorage.getItem(PG_CAP_KEY)); return pgCapitalOk(v) ? v : 5000; } catch (e) { return 5000; } })();
+  function setPgCapital(value, persist = true) {
+    const v = Number(value);
+    if (!pgCapitalOk(v)) return false;
+    if (v === PG_CAP) return true;
+    PG_CAP = v;
+    if (persist) { try { localStorage.setItem(PG_CAP_KEY, String(v)); } catch (e) { /* resta in memoria */ } }
+    m2Bump++;
+    perfDirty = true;
+    for (const ast of astCache) {
+      const st = state.get(ast);
+      if (!st) continue;
+      st.box = null;
+      applyView(ast, true);
+      mark(ast, st);
+    }
+    paintPerf();
+    refreshCount();
+    selBar();
+    return true;
+  }
+  window.__trsortNetUi = { version: 'netmean-live-quality-5.3.5', capital: () => PG_CAP };
   const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
-  // cella: guadagno netto probabile in % e in euro, poi la probabilita e il netto atteso (anche in euro) che lo formano
-  const pgTxt = (z) => fmtN(z.g) + '% · ' + pgEur(z.g) + ' · prob. ' + fmtN(z.v).replace('+', '') + '% · netto ' + fmtN(z.net) + '% (' + pgEur(z.net) + ')';
+  // Cella: media netta in % ed euro, probabilita sullo stesso payoff e mediana distinta.
+  const pgTxt = (z) => fmtN(z.g) + '% · ' + pgEur(z.g) + ' · prob. ' + fmtN(z.v).replace('+', '') + '% · mediana ' + fmtN(z.median) + '%';
   function paintInd(c, pc, row) {
     let s = c.querySelector('.trsort-pv');
     if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
@@ -2460,30 +3002,31 @@
       }
     } else if (pc.fmt === 'pg') {
       const z = probGuad(row, pc.h);
-      if (z && z.v === null) { txt = 'n.d.'; tip = 'Guadagno netto probabile non calcolabile: ' + z.why; }
+      if (z && z.v === null) { txt = 'n.d.'; tip = 'Guadagno netto atteso non calcolabile: ' + z.why; }
       else if (z) {
         txt = pgTxt(z);
         col = z.g > 0 ? '#138a43' : z.g < 0 ? '#d32f2f' : '';
         const es = raStima(row), pTxt9 = fmtN(z.v).replace('+', '') + '%';
-        tip = entro('Investendo ora 5.000 €, guadagno netto probabile in ' + pc.lbl + ': ' + fmtN(z.g) + '% = ' + pgEur(z.g) +
-          (z.net > 0
-            ? '\n= netto atteso ' + fmtN(z.net) + '% (' + pgEur(z.net) + ' al netto di tutto) × probabilità di guadagno ' + pTxt9
-            : '\n= netto atteso ' + fmtN(z.net) + '% (' + pgEur(z.net) + ' al netto di tutto) × probabilità di perdita ' + fmtN(r2(100 - z.v)).replace('+', '') + '% (probabilità di guadagno ' + pTxt9 + ')') +
-          '\nLa colonna si ordina e si filtra per questo valore: in testa chi unisce guadagno netto alto e probabilità alta.' +
-          '\nUn guadagno quasi certo ma piccolo (monetari) sta in basso; un guadagno alto ma incerto viene ridotto.' +
-          '\nNetto atteso = caso mediano dopo spread, commissioni, bollo e tasse. Dentro: rialzo atteso (' + (es ? es.src : '') + '), convenienza del prezzo live / PMA, dividendi, volatilità.' +
-          '\nProbabilità di guadagno = Φ(ln V ÷ ' + fmtN(z.den * 100).replace('+', '') + '%), V = ' + fmtN(z.V).replace('+', '') + ' (valore finale mediano per 1 €); volatilità ' + Math.round(z.s * 100) + '% + incertezza del modello ' + virg(r2(z.e * 100)) + '% all\'anno' +
-          '\nÈ un indice di classifica su stime, non un rendimento previsto. Non è una garanzia né un consiglio di acquisto o vendita.' +
+        tip = entro('Stima del modello su ' + tpEur(PG_CAP) + ', guadagno netto atteso in ' + pc.lbl + ': ' + fmtN(z.g) + '% = ' + pgEur(z.g) +
+          '\nSTIMA NON CALIBRATA: media lognormale dopo imposte e costi, non moltiplicata per la probabilità.' +
+          '\n' + pgSourceText(row) +
+          '\nOrdinamento: guadagno netto atteso decrescente. Probabilità di guadagno sugli stessi esiti netti: ' + pTxt9 + '.' +
+          '\nMediana ' + fmtN(z.median) + '%; intervallo del modello 10°–90° percentile: ' + fmtN(z.p10) + '% / ' + fmtN(z.p90) + '%.' +
+          '\nCommissioni 1 € acquisto + 1 € vendita sul capitale scelto; costo spread andata/ritorno ' + (z.spreadObserved ? 'da bid/ask osservati ' : 'ipotizzato ') + virg(r2(z.spread * 100)) + '%' + (z.spreadObserved ? ' (spread quotato sul prezzo medio ' + virg(r2(z.quotedSpread * 100)) + '%)' : '') + '.' +
+          '\nBollo stimato ' + tpEur(z.postTaxCost * PG_CAP) + ', sottratto dopo le imposte senza deduzione fiscale: 0,2% annuo sui valori attesi alle scadenze annuali/finali, frazioni anno proporzionali; pagato a parte, senza disinvestimenti simulati.' +
+          '\n' + (z.taxScenario ? z.taxScenario.note : 'Fiscalita: scenario non verificato') + '\nDividendi reinvestiti: base fiscale deterministica del percorso medio.' +
+          '\nLognormale centrata sul rendimento medio fondamentale; volatilità ' + Math.round(z.s * 100) + '%, più incertezza ipotizzata ' + virg(r2(z.e * 100)) + '% annua.' +
+          '\nStime condizionate al modello, non probabilità validate né garanzia di guadagno. Fonte stima: ' + (es ? es.src : 'non disponibile') + '.' +
           '\n' + valTxt(row));
       }
     } else if (pc.fmt === 'pma') {
       const z = pmaDati(row);
       if (z && z.v === null) { txt = /^ETF non azionario/.test(z.why) ? 'non azionario' : /^ETF a leva/.test(z.why) ? 'leva/short' : 'n.d.'; tip = 'Differenza dal PMA non calcolabile: ' + z.why + (/^ETF non azionario/.test(z.why) ? ' (obbligazioni, materie prime e monetari non hanno P/E)' : ''); }
       else if (z) {
-        txt = (z.stima ? '≈ ' : '') + fmtN(z.v) + '% · PMA ' + (z.pma ? tpEur(z.pma) : 'n.d.');
+        txt = (z.stima ? '≈ ' : '') + fmtN(z.v) + '% · PMA teorico ' + (z.pma ? tpEur(z.pma) : 'n.d.');
         col = z.v <= 0 ? '#138a43' : '#d32f2f';
         const d2 = (n) => virg(r2(n).toFixed(2));
-        tip = 'Differenza dal PMA = (prezzo − PMA) ÷ PMA × 100' + (z.stima ? ' — STIMA (≈)' : '') +
+        tip = 'PMA teorico: valutazione da multipli, non costo medio di acquisto.\nDifferenza = (prezzo − PMA) ÷ PMA × 100' + (z.stima ? ' — STIMA (≈)' : '') +
           (z.etf && z.stima
             ? '\nQuesto ETF non ha un P/E storico proprio: ' + z.motivo.replace(/:.*$/, '') + '.' +
               '\nStima: stessa valutazione del mercato di riferimento, ' + z.nome + ' = ' + fmtN(z.v) + '%' +
@@ -2562,6 +3105,85 @@
   // (ogni minuto a mercato aperto, ogni 15 minuti a mercato chiuso). Prezzo attuale e prezzo di N minuti prima: entrambi dal grafico (stessa borsa).
   const intraG = new Map(), intraKo = new Map(), intraEx = new Map(); // isin -> { a: [{ x, c }], step, t, ex }; ultimo tentativo vuoto; borsa del grafico
   let intraBusy = false;
+  // Rolling price returns. Only real last trades and completed native chart bars
+  // have comparable timestamps. Keep the clock on the observation, not the download.
+  const observedTicks = new Map();
+  const OBS_WINDOW_AGE = 120000;
+  const OBS_RETENTION = 125 * 60000;
+
+  function observedHome(isin, exchange, now) {
+    const meta = pgQuoteMetadata.get(isin);
+    return meta && meta.payload && meta.payload.exchangeId === exchange &&
+      meta.t <= now && now - meta.t <= 6 * 3600000 ? meta.payload : null;
+  }
+
+  function recordObservedTick(isin, ticker, exchange, now) {
+    if (!ticker || !ticker.last || !cryptoResponseExchange(ticker, exchange)) return;
+    const time = Number(ticker.last.time), price = Number(ticker.last.price);
+    if (!Number.isFinite(price) || price <= 0 || !Number.isSafeInteger(time) ||
+        time > now || now - time > OBS_WINDOW_AGE) return;
+    const unit = cryptoCurrencyEvidence([['last', ticker.last], ['ticker', ticker], ['home', observedHome(isin, exchange, now)]]);
+    if (!unit.currency) return;
+    let s = observedTicks.get(isin);
+    if (s && time < s.times[s.times.length - 1]) return;
+    if (!s || s.ex !== exchange || s.currency !== unit.currency) {
+      s = { times: [], prices: [], ex: exchange, currency: unit.currency, kind: 'ultimo scambio TR' };
+      observedTicks.set(isin, s);
+    }
+    const last = s.times.length - 1;
+    if (last >= 0 && s.times[last] === time && s.prices[last] === price) return;
+    // At most one actual timestamp per 30 s, with enough history for the 120-min window.
+    if (last >= 0 && Math.floor(s.times[last] / 30000) === Math.floor(time / 30000)) {
+      s.times[last] = time;
+      s.prices[last] = price;
+    } else {
+      s.times.push(time);
+      s.prices.push(price);
+      const old = regCerca(s.times, time - OBS_RETENTION);
+      if (old >= 0) { s.times.splice(0, old + 1); s.prices.splice(0, old + 1); }
+    }
+    observedColumnsChanged();
+  }
+
+  function observedBarSeries(bars, step, retrievedAt, exchange, unit) {
+    if (!(step > 0 && step <= 900000) || !exchange || !unit || unit.conflict) return null;
+    const s = { times: [], prices: [], ex: exchange, currency: unit.currency, kind: 'chiusura barra TR' };
+    for (const bar of bars) {
+      const t = bar.x + step;
+      if (!Number.isSafeInteger(t) || t > retrievedAt || retrievedAt - t > OBS_RETENTION ||
+          !Number.isFinite(bar.c) || !(bar.c > 0)) continue;
+      const last = s.times.length - 1;
+      if (s.times[last] === t) s.prices[last] = bar.c;
+      else { s.times.push(t); s.prices.push(bar.c); }
+    }
+    return s.times.length ? s : null;
+  }
+
+  function observedWindow(end, minutes, now) {
+    if (!end || !end.times.length) return null;
+    const n = end.times.length - 1, tNow = end.times[n];
+    if (now < tNow || now - tNow > OBS_WINDOW_AGE) return null;
+    const target = tNow - minutes * 60000, j = regCerca(end.times, target);
+    if (j < 0 || target - end.times[j] > OBS_WINDOW_AGE || berGiorno(end.times[j]) !== berGiorno(tNow)) return null;
+    const pNow = end.prices[n], pThen = end.prices[j];
+    const v = (pNow / pThen - 1) * 100;
+    if (!Number.isFinite(v)) return null;
+    return { v, pNow, tNow, pThen, tThen: end.times[j], ex: end.ex, currency: end.currency,
+      source: end.kind, expiresAt: tNow + OBS_WINDOW_AGE + 1 };
+  }
+
+  function observedIntraday(row, minutes, now = Date.now()) {
+    const isin = String(row && (row.isin || row.id) || '');
+    const g = intraG.get(isin), bar = g && g.observed, tick = observedTicks.get(isin);
+    const barTime = bar ? bar.times[bar.times.length - 1] : 0;
+    const tickTime = tick ? tick.times[tick.times.length - 1] : 0;
+    if (Math.max(barTime, tickTime) < now - OBS_WINDOW_AGE)
+      return { v: null, why: 'Ultimo prezzo con orario verificabile assente o più vecchio di 2 minuti' };
+    const recent = tickTime >= barTime ? tick : bar, alternate = recent === tick ? bar : tick;
+    return observedWindow(recent, minutes, now) || observedWindow(alternate, minutes, now) ||
+      { v: null, why: 'Prezzo comparabile assente nei 2 minuti precedenti il riferimento di ' + minutes + ' minuti' };
+  }
+
   // Prezzo attuale e prezzo di N minuti prima vengono dallo STESSO grafico (stessa borsa, stessa serie): mescolare ticker e
   // grafico dava differenze finte (borse o valute diverse, grafico vecchio con ticker nuovo).
   function intraDati(r, min) {
@@ -2646,9 +3268,33 @@
     if (!a) return null;
     const out = (Array.isArray(a.aggregates) ? a.aggregates : []).map((x) => ({ x: Number(x.time), c: parseFloat(x.close), o: parseFloat(x.open) })).filter((x) => x.c > 0 && x.x > 0).sort((u, w) => u.x - w.x);
     out.ex = ex;
+    const fetched = Date.now();
+    out.observedUnit = cryptoResponseExchange(a, ex) ?
+      cryptoCurrencyEvidence([['grafico', a], ['home', observedHome(isin, ex, fetched)]]) : null;
+    const resolution = Number(a.resolution);
+    out.observedStep = Number.isSafeInteger(resolution) && resolution >= 1000 && resolution <= 900000 ? resolution : null;
     return out;
   }
   const usaIntra = (st) => !!st && (/^dIn/.test(st.key || '') || activeFilters(st).some(([id]) => /^dIn/.test(id)));
+  const riaGraphCursor = new WeakMap();
+  function riaGraphDiscovery(serve) {
+    const found = new Set();
+    for (const ast of riaAperte()) {
+      if (found.size >= 8) break;
+      const rows = baseRows(ast) || [];
+      if (!rows.length) continue;
+      let cursor = (riaGraphCursor.get(ast) || 0) % rows.length, accepted = 0;
+      const limit = Math.min(rows.length, 64);
+      for (let scanned = 0; scanned < limit && accepted < 4 && found.size < 8; scanned++) {
+        const r = rows[cursor]; cursor = (cursor + 1) % rows.length;
+        const id = String(r && (r.isin || r.id) || '');
+        if (!ISIN_RE.test(id) || !riaOk(ast, r) || found.has(id) || !serve(id)) continue;
+        found.add(id); accepted++;
+      }
+      riaGraphCursor.set(ast, cursor);
+    }
+    return [...found];
+  }
   async function intraGiro() {
     if (intraBusy || !ws || ws.readyState !== 1 || document.hidden) return 0;
     const now = Date.now(), eta = marketOpen(now) ? 60e3 : 900e3, voglio = new Set(), fuori = new Set();
@@ -2659,7 +3305,7 @@
       if (g && g.fin && !aperto) return false; // grafico finale della sessione: non cambia fino alla riapertura
       return !(g && now - g.t < ogni) && !(ko && now - ko < Math.max(ogni, 180e3));
     };
-    document.querySelectorAll('[role="gridcell"][data-column-id^="dIn"]').forEach((c) => {
+    document.querySelectorAll('[role="gridcell"][data-column-id^="dIn"], [role="gridcell"][data-column-id^="rz"]').forEach((c) => {
       const r = c.closest('[data-row-id]'), i = r && r.getAttribute('data-row-id');
       if (i && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) && serve(i, eta)) voglio.add(i);
     });
@@ -2672,7 +3318,9 @@
     // memoria: via i grafici non piu guardati da mezz'ora
     for (const [i, g] of intraG) if (now - g.t > 1800e3 && !visti.has(i)) intraG.delete(i);
     for (const [i, t] of intraKo) if (now - t > 900e3) intraKo.delete(i);
-    const lista = [...voglio, ...fuori].slice(0, 40);
+    // Reserve capacity for unranked RIA candidates, independently of visible rows.
+    const probes = aperto ? riaGraphDiscovery(i => serve(i, 900000)) : [];
+    const lista = [...new Set([...probes, ...voglio, ...fuori])].slice(0, 40);
     if (!lista.length) return 0;
     intraBusy = true;
     let k = 0, presi = 0;
@@ -2685,7 +3333,10 @@
           const step = d.length ? d[d.length >> 1] : 60e3;
           // solo gli scambi della giornata dell'ultimo punto (il grafico 1 giorno puo iniziare dalla sera prima), ultime 2 ore
           const ultimo = new Date(A[A.length - 1].x).toDateString(), da = A[A.length - 1].x - 2 * 3600e3, D = A.filter((z) => new Date(z.x).toDateString() === ultimo);
-          intraG.set(i, { a: D.filter((z) => z.x >= da), sal: intraSalto(D), step: step > 0 && step <= 900e3 ? step : 60e3, t: Date.now(), ex: A.ex, ap: marketOpen(Date.now()), fin: !marketOpen(Date.now()) && !marketOpen(Date.now() - 600e3) });
+          const fetched = Date.now();
+          const observedStep = A.observedStep || (d.length >= 2 ? step : null);
+          const observed = observedBarSeries(D, observedStep, fetched, A.ex, A.observedUnit);
+          intraG.set(i, { observed, a: D.filter((z) => z.x >= da), sal: intraSalto(D), step: step > 0 && step <= 900e3 ? step : 60e3, t: Date.now(), ex: A.ex, ap: marketOpen(Date.now()), fin: !marketOpen(Date.now()) && !marketOpen(Date.now() - 600e3) });
           intraKo.delete(i); presi++;
           try { regSerie(i, D, step > 0 && step <= 900e3 ? step : 60e3, A.ex, Date.now()); } catch (e) { /* registro */ }
         } else if (A) { intraG.set(i, { a: [], step: 60e3, t: Date.now(), ex: A.ex, ap: marketOpen(Date.now()), fin: false }); presi++; }
@@ -2693,7 +3344,7 @@
       }
     };
     try { await Promise.all([uno(), uno(), uno()]); } finally { intraBusy = false; }
-    if (presi) { perfDirty = true; paintPerf(); }
+    if (presi) { perfDirty = true; paintPerf(); observedColumnsChanged(); }
     return presi;
   }
   setInterval(() => { intraGiro().catch(() => { intraBusy = false; }); }, 10e3);
@@ -2714,7 +3365,7 @@
      della variazione giornaliera), uguale per tutti gli strumenti; la storia mancante si decide dai buchi delle ultime
      19 ore; dopo le 23:00 un giro di chiusura registra il prezzo finale di ogni strumento. */
   const REG = { ogni: 15 * 60e3, pezzo: 120, conserva: 4 * 86400e3, fresco: 20 * 60e3,
-    H: [[15, '15 min'], [30, '30 min'], [60, '60 min'], [90, '90 min'], [180, '3 h'], [360, '6 h'], [540, '9 h'], [720, '12 h'], [1080, '18 h']] };
+    H: RIA_H };
   const regS = new Map(); // 'ISIN.BORSA' -> { t: [...], p: [...] } in ordine di tempo
   const regExs = new Map(); // isin -> borse con una serie
   const regPre = new Map(); // 'ISIN.BORSA' -> { giorno di borsa: chiusura del giorno prima }
@@ -2855,6 +3506,10 @@
   const REG_ND = { v: null };
   // breve = senza il testo del motivo (classifiche: serve solo il valore)
   function regRialzo(isin, min, ora, breve) {
+    if (RIA_OBSERVED.has(min)) {
+      const observation = observedIntraday({isin}, min, ora);
+      return observation.v === null ? observation : { ...observation, modo: 'rendimento_osservato', fonte: observation.source };
+    }
     const nd = (f) => (breve ? REG_ND : { v: null, why: f() });
     const aperto = regAperto(ora), fine = aperto ? ora : ultimaChiusura(ora);
     // orizzonti fino a 90 minuti con un grafico TR della giornata appena scaricato: lo stesso calcolo delle colonne
@@ -2956,6 +3611,7 @@
           const he = await q({ type: 'homeInstrumentExchange', id: i }, 4000), e2 = he && he.exchangeId;
           if (e2) { tkEx.set(i, e2); if (e2 !== 'TIB') { ex = e2; tk = await q({ type: 'ticker', id: i + '.' + e2 }, 4000); } }
         }
+        if (tk && tk.last) recordObservedTick(i, tk, ex, Date.now());
         const px = tk && tk.last ? parseFloat(tk.last.price) : NaN, pre = tk && tk.pre ? parseFloat(tk.pre.price) : NaN;
         if (px > 0) { regPrezzo(i, px, ex, pre > 0 && preVale ? pre : null); presi++; regKo.delete(i); }
         else { regKo.set(i, Date.now()); if (!aperto) regKoC.set(i, (regKoC.get(i) || 0) + 1); }
@@ -3163,12 +3819,46 @@
     if (!i) return undefined;
     const ora = Date.now();
     if (ora - riaMemoT > 15e3 || ora < riaMemoT) { riaMemo.clear(); riaMemoT = ora; }
+    if (RIA_OBSERVED.has(min)) return observedIntraday(r, min, ora);
     const k = i + '|' + min;
     let z = riaMemo.get(k);
     if (z === undefined) { z = regRialzo(i, min, ora); riaMemo.set(k, z); }
     return z;
   }
-  const riaVal = (r, min) => { const z = riaZ(r, min); return z ? (z.v === undefined ? null : z.v) : undefined; };
+  const riaVal = (r, min) => {
+    const z = riaZ(r, min);
+    if (z && z.expiresAt) trackObservedExpiry(z.expiresAt);
+    return z ? (z.v === undefined ? null : z.v) : undefined;
+  };
+  const observedPriceFormat = new Intl.NumberFormat('it-IT', { maximumSignificantDigits: 9 });
+  const observedTimeFormat = new Intl.DateTimeFormat('it-IT', { timeZone: 'Europe/Rome', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  function paintObservedReturn(cell, row, minutes) {
+    const observation = observedIntraday(row, minutes);
+    let span = cell.querySelector('.trsort-pv');
+    if (!span) {
+      span = document.createElement('span');
+      span.className = 'trsort-pv';
+      cell.replaceChildren(span);
+    }
+    const available = Number.isFinite(observation.v);
+    const text = available ? fmtN(observation.v) + '%' : 'n.d.';
+    const color = !available || observation.v === 0 ? '' : observation.v > 0 ? '#138a43' : '#d32f2f';
+    let title = observation.why || 'Prezzi insufficienti per questo intervallo.';
+    if (available) {
+      trackObservedExpiry(observation.expiresAt);
+      const price = (p) => observedPriceFormat.format(p) + (observation.currency ? ' ' + observation.currency : '');
+      const timed = (t, p) => observedTimeFormat.format(t) + ' · ' + price(p);
+      title = 'Variazione di prezzo osservata negli ultimi ' + minutes + ' minuti' +
+        '\nDal prezzo delle ' + timed(observation.tThen, observation.pThen) +
+        '\nal prezzo delle ' + timed(observation.tNow, observation.pNow) +
+        '\n(prezzo finale / prezzo iniziale − 1) × 100 = ' + text +
+        '\n' + observation.source + ' · ' + observation.ex + ' · ora italiana';
+    }
+    if (span.textContent !== text) span.textContent = text;
+    if (span.style.color !== color) span.style.color = color;
+    if (cell.title !== title) cell.title = title;
+  }
+
   function paintRia(c, pc, row) {
     let s = c.querySelector('.trsort-pv');
     if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
@@ -3224,7 +3914,7 @@
   async function tpTicker() {
     if (tkBusy || !ws || ws.readyState !== 1 || document.hidden) return 0;
     const now = Date.now(), eta = marketOpen(now) ? TP_SEC : 600e3, voglio = new Set();
-    document.querySelectorAll('[role="gridcell"][data-column-id^="raTgt"], [role="gridcell"][data-column-id^="dIn"]').forEach((c) => {
+    document.querySelectorAll('[role="gridcell"][data-column-id^="raTgt"], [role="gridcell"][data-column-id^="rz"], [role="gridcell"][data-column-id^="dIn"], [role="gridcell"][data-column-id^="pg"], [role="gridcell"][data-column-id^="m2_"]').forEach((c) => {
       const r = c.closest('[data-row-id]'), i = r && r.getAttribute('data-row-id');
       const lk = liveTk.get(i), soloPre = /^dIn/.test(String((c.getAttribute && c.getAttribute('data-column-id')) || '')) && !!lk && lk.pre > 0 && new Date(lk.t).toDateString() === new Date(now).toDateString();
       if (i && !soloPre && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) && !(lk && now - lk.t < eta) && !(tkKo.get(i) && now - tkKo.get(i) < Math.max(eta, 90e3))) voglio.add(i);
@@ -3241,10 +3931,23 @@
           const he = await q({ type: 'homeInstrumentExchange', id: i }, 4000), ex = he && he.exchangeId;
           if (ex) { tkEx.set(i, ex); if (ex !== 'TIB') tk = await q({ type: 'ticker', id: i + '.' + ex }, 4000); }
         }
+        if (tk) {
+          const exchange = tkEx.get(i) || 'TIB';
+          await pgCaptureExecutable(i, tk, exchange);
+          recordObservedTick(i, tk, exchange, Date.now());
+        }
         const px = tk && tk.last ? parseFloat(tk.last.price) : NaN;
         const tt = tk && tk.last ? Number(tk.last.time) : NaN;
-        if (px > 0) { const pre = tk && tk.pre ? parseFloat(tk.pre.price) : NaN;
-          liveTk.set(i, { px, t: Date.now(), tt: tt > 1e12 && tt <= Date.now() + 6e4 ? tt : null, pre: pre > 0 ? pre : null }); tkKo.delete(i); presi++;
+        if (Number.isFinite(px) && px > 0 && !(Number.isFinite(tt) && tt > Date.now() + 6e4)) {
+          const pre = tk && tk.pre ? parseFloat(tk.pre.price) : NaN, previous = liveTk.get(i);
+          const quoteTime = tt > 1e12 ? tt : null;
+          if (previous && previous.tt && quoteTime && quoteTime < previous.tt) continue; // risposta arrivata fuori ordine
+          const bid = tk && tk.bid ? parseFloat(tk.bid.price) : NaN, ask = tk && tk.ask ? parseFloat(tk.ask.price) : NaN;
+          const spread = Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask >= bid ? (ask - bid) / ((ask + bid) / 2) : null;
+          const next = { px, t: Date.now(), tt: quoteTime, pre: Number.isFinite(pre) && pre > 0 ? pre : null,
+            sp: spread !== null && spread < 1 ? spread : null };
+          liveTk.set(i, next); tkKo.delete(i); presi++;
+          if (!previous || previous.px !== next.px || previous.tt !== next.tt || previous.sp !== next.sp) perfDirty = true;
           try { regPrezzo(i, px, tkEx.get(i) || 'TIB', pre > 0 ? pre : null); } catch (e) { /* registro */ } } else tkKo.set(i, Date.now());
       }
     };
@@ -3288,6 +3991,19 @@
     return isEtfR(r) ? s : Math.max(0.15, s);
   }
   function m2NetRaw(r, h, solo) { // solo = con la sola volatilita dell'ultimo anno (riga di confronto nel riquadro)
+  function pgItalianTaxScenario({ etf = false, crypto = false } = {}) {
+    if (crypto) return { applicable: false, status: 'separate_crypto_model', reason: 'Crypto: serve il modello con aliquota di scenario esplicita, non la fiscalita azioni/ETF' };
+    // Nessuna fonte attuale espone quota white-list, periodo fiscale e documento
+    // dell'emittente: nome, indice, domicilio e prefisso ISIN non la dimostrano.
+    const tGain = 0.26, foreignWithholding = etf ? null : 0.15;
+    const tDiv = etf ? 0.26 : 1 - (1 - foreignWithholding) * (1 - 0.26);
+    return { applicable: true, status: 'scenario_not_verified', tGain, tDiv,
+      whiteListSharePct: null, whiteListAsOf: null, whiteListSource: null, issuerTaxResidence: null,
+      foreignDividendWithholding: foreignWithholding, italianDividendRate: 0.26,
+      taxReliefOrRefundModelled: false, lawAssumedUnchanged: true,
+      note: etf ? 'Scenario fiscale ETF 26% su guadagni e distribuzioni: quota white-list, data e fonte non verificate; nessun 12,5% dedotto dal nome. Ipotesi prudenziale rispetto alla sola agevolazione white-list, non attestazione del prelievo effettivo.' :
+        'Scenario azioni: plusvalenze 26%; dividendi con ritenuta estera IPOTIZZATA 15%, poi Italia 26% sul netto frontiera (totale 37,1%). Residenza fiscale, trattato e ritenuta effettiva non verificati; nessuna inferenza dal prefisso ISIN. Crediti/rimborsi non modellati; il 37,1% non e un massimo garantito.' };
+  }
     if (!r) return undefined;
     const e = raStima(r);
     if (e.leva) return null;
@@ -3303,19 +4019,29 @@
     const trend = !!pr && raCrescita(String(r.isin || r.id || '')) !== null && typeof pr.m === 'number' && typeof pr.m3 === 'number' ? Math.max(pr.m, pr.m3) : 0;
     const sfuma = clamp(1 + trend / 5, 0, 1); // 1 se almeno un periodo non scende, 0 con entrambi sotto -5%
     const cpPt = cp === null ? 0 : (cp > 0.5 ? sfuma : 1) * (cp - 0.5) * 6;
-    const tDiv = e.govt ? 0.125 : x.etf ? 0.26 : (/^(IT|GB|HK|SG|BM|KY|JE|GG|IM|VG)/.test(String(r.isin || '')) ? 0.26 : 0.371);
-    const tGain = e.govt ? 0.125 : 0.26;
+    const pgTaxScenario = pgItalianTaxScenario({ etf: x.etf, crypto: ['crypto', 'cryptocurrency'].includes(String(r.assetType || r.type || r.etfType || '').toLowerCase()) });
+    if (!pgTaxScenario.applicable) return { net: null, why: pgTaxScenario.reason };
+    const { tDiv, tGain } = pgTaxScenario;
     // SCENARI REALISTICI (utente 8/12): a lungo orizzonte la volatilita prevale sulla crescita. Il netto e il caso mediano:
     // chi oscilla piu di un indice mondiale rende, composto negli anni, meta della differenza fra i quadrati in meno.
     // Dal 2° anno (volatilita che torna verso quella di lungo periodo); il 1° anno resta com'era
     const vAnno = (k9) => (solo ? sig : sigAnno(r, sig, k9)), attrito = (k9) => Math.max(0, vAnno(k9) * vAnno(k9) - RA.sm * RA.sm) / 2 * 100;
     const att0 = Math.max(0, sig * sig - RA.sm * RA.sm) / 2 * 100; // azioni (8/12 sera): l'attrito vale anche il 1° anno
     let V = 1, B = 1, left = h, k = 0, b = null, l1 = null;
+    // Media PG: stessa crescita fondamentale, senza attrito da varianza duplicato.
+    let pgGrossMean = 1, pgPriceOnlyMean = 1, pgMeanTaxBasis = 1, pgStampCost = 0;
     while (left > 1e-9) {
       const dt = Math.min(1, left);
       const lordo = e.T(k + 1) + e.A * RA.phi[Math.min(k, 4)] + (k === 0 ? e.G1 || 0 : (e.G2 || 0) * Math.pow(0.8, k - 1)) + cpPt * [1, 0.4, 0.15, 0, 0][Math.min(k, 4)];
       // azioni che non rispettano i due requisiti: lo stesso limite del rialzo atteso, in ogni anno
       const prezzo = Math.max(-90, (e.porta && !e.porta.ok ? azLim(lordo) : lordo) - e.dpaid - (k === 0 ? (x.etf ? pen : Math.max(pen, att0)) : Math.max(pen, attrito(k))) - 0.2);
+      const pgPriceMean = Math.max(-90, (e.porta && !e.porta.ok ? azLim(lordo) : lordo) - e.dpaid - pen);
+      pgPriceOnlyMean *= Math.pow(1 + pgPriceMean / 100, dt);
+      const pgDividend = pgGrossMean * e.dpaid / 100 * dt * (1 - tDiv);
+      pgGrossMean = pgGrossMean * Math.pow(1 + pgPriceMean / 100, dt) + pgDividend;
+      pgMeanTaxBasis += pgDividend; // ipotesi fiscale deterministica, non traiettorie di dividendi simulate
+      // PG soltanto: bollo fuori dalla base imponibile, sul patrimonio atteso di fine periodo.
+      pgStampCost += 0.002 * dt * pgGrossMean;
       if (k === 0) l1 = lordo;
       if (b === null) b = lordo - pen - 0.2 - (e.G1 || 0); // taratura di prudenza: senza la spinta della crescita
       const d = V * e.dpaid / 100 * dt * (1 - tDiv);
@@ -3330,12 +4056,19 @@
     P.push(['Volatilita ' + Math.round(sig * 100) + '%' + (mdd ? ', ribasso ' + Math.round(mdd.v) + '%' : '') + ' (correzione, max ' + virg(RA.pen[x.etf ? 'e' : 's'].cap) + ')', -pen], ['Bollo', -0.2]);
     if (!x.etf && att0 > pen) P.push(['1° anno: attrito volatilita ' + Math.round(sig * 100) + '%', -(att0 - pen)]);
     if (h > 1 && attrito(1) > pen) P.push(['Dal 2° anno: volatilita ' + Math.round(vAnno(1) * 100) + '%', -attrito(1)]);
-    const pe9 = perf[String(r.isin || r.id || '')], spOk = !!pe9 && pe9.sp > 0, costo = (spOk ? Math.min(pe9.sp * 100, 5) : 0.2) + 0.02;
+    const pe9 = modelLiveQuote(r), spOk = !!pe9 && Number.isFinite(pe9.sp) && pe9.sp >= 0, costo = (spOk ? Math.min(pe9.sp * 100, 5) : 0.2) + 0.02;
     P.push(['Spread ' + (spOk ? '' : '(stimato) ') + 'e commissioni 1 + 1 € (una tantum)', -costo]);
+    // PG ricalcola separatamente spread e commissioni sul suo capitale: nessun doppio costo.
+    const pgGrossMedian = V, pgTaxBasis = B;
+    const pgHasSpread = !!pe9 && pe9.sp !== null && pe9.sp !== undefined;
+    const pgSpreadObserved = pgHasSpread && Number.isFinite(pe9.sp) && pe9.sp >= 0 && pe9.sp < 2;
+    const pgQuotedSpread = pgHasSpread ? (pgSpreadObserved ? pe9.sp : null) : null;
+    // La fonte usa (ask-bid)/mid; il rapporto bid/ask implica una perdita s/(1+s/2).
+    const pgSpread = pgHasSpread ? (pgSpreadObserved ? pgQuotedSpread / (1 + pgQuotedSpread / 2) : null) : 0.002;
     V *= 1 - costo / 100;
     const gain = V - B;
     const net = r2((V - (gain > 0 ? gain * tGain : 0) - 1) * 100);
-    return { net, b: r2(b), mom: 0, sig, div: r2(e.dpaid), P, band: r2(sigScen(r, sig, h) * Math.sqrt(h) * 100 * (1 - tGain)), tDiv, tGain, V, B };
+    return { net, b: r2(b), mom: 0, sig, div: r2(e.dpaid), P, band: r2(sigScen(r, sig, h) * Math.sqrt(h) * 100 * (1 - tGain)), tDiv, tGain, pgTaxScenario, V, B, pgGrossMedian, pgTaxBasis, pgSpread, pgSpreadObserved, pgGrossMean, pgPriceOnlyMean, pgMeanTaxBasis, pgStampCost, pgQuotedSpread };
   }
   function m2Up(r) { const u = SP(SN(r, 'fundamental.targetPrice'), PX(r)); return u !== null && Math.abs(u) <= 80 ? u : null; }
   function m2Val(r, h) { const n = m2Net(r, h); return n === undefined ? undefined : n && n.net !== null ? n.net : null; }
@@ -3583,7 +4316,7 @@
         const voci = n.P.map(([k, v]) => breve(k) + ': ' + fmtN(v) + '%').join('\n');
         tip = stringi(scenariRighe(row).join('\n') + '\n' + NOTA_SCEN +
           '\n\nNetto ' + pc.lbl + ': ' + fmtN(n.net) + '% = ' + euroTxt(n.net) + ' (scarto tipico +/- ' + String(n.band).replace('.', ',') + '%)' +
-          '\nTasse: plusvalenza ' + virg(Math.round(n.tGain * 1000) / 10) + '%' + (n.tDiv ? ', dividendi ' + virg(Math.round(n.tDiv * 1000) / 10) + '%' : '') +
+          '\n' + (n.pgTaxScenario ? n.pgTaxScenario.note : 'Fiscalita: scenario non verificato') + '\nAliquote di scenario: plusvalenza ' + virg(Math.round(n.tGain * 1000) / 10) + '%' + (n.tDiv ? ', dividendi ' + virg(Math.round(n.tDiv * 1000) / 10) + '%' : '') +
           '\n\nCome si calcola (punti l\'anno; analisti solo 1° anno, * sfuma):\n' + voci);
         }
       }
@@ -4318,24 +5051,32 @@
   }
   const raAnniVal = (r, n) => { const z = raAnni(r, n); return z === undefined ? undefined : z.v; };
   const PERF_COLS = [
+    { id: 'pgLiveMargin', calc: pgLiveMargin, fmt: 'liveMargin', sel: 2, size: 420, label: 'Margine netto al prezzo attuale (% · € · probabilità · P10 · ora)' },
+    ...[[1/12, '1 mese', '1m'], [0.25, '3 mesi', '3m'], [1, '1 anno', '1y'], [3, '3 anni', '3y']].map(([h,lbl,id]) => ({ id: 'pglPrice' + id, calc: r => pgLivePrice(r,h), h, lbl, fmt: 'livePrice', no3: true, size: 180, label: 'Performance stimata ' + lbl + ' (%)' })),
+    { id: 'pgObservedVol', calc: r => pgObservedRisk(r).volatility, fmt: 'observedVol', sel: 2, size: 170, label: 'Volatilità storica annua (%)' },
+    { id: 'pgObservedMdd', calc: r => pgObservedRisk(r).maxDrawdown, fmt: 'observedMdd', sel: 2, size: 180, label: 'Ribasso massimo storico (%)' },
+    { id: 'pgDataQuality', calc: pgDataQuality, fmt: 'dataQuality', sel: 2, size: 260, label: 'Qualità e disponibilità dati' },
+
     // solo nelle schede «rialzi recenti» (sel 3): un rialzo per orizzonte dal registro prezzi TR
-    ...RIA_H.map(([n, l]) => ({ id: 'rz' + n, calc: (r) => riaVal(r, n), min: n, lab: l, fmt: 'ria', sel: 3, size: 118, label: 'Rialzo ultimi ' + l })),
+    ...RIA_H.map(([n, l]) => ({ id: 'rz' + n, calc: (r) => riaVal(r, n), min: n, lab: l, fmt: 'ria', sel: 3,
+      unit: RIA_OBSERVED.has(n) ? 'percent_price_return' : undefined,
+      size: 145, label: 'Rialzo ultimi ' + l + (RIA_OBSERVED.has(n) ? ' (%)' : '') })),
     { id: 'rzVol', calc: (r) => volAnnua(r), fmt: 'vol', sel: 3, size: 112, label: 'Volatilità annua (%)' }, // utente 9/12/2026
     ...[15, 30, 60].map((n) => ({ id: 'dIn' + n, calc: (r) => intraVal(r, n), min: n, fmt: 'intra', no3: true, size: 130, label: 'Rialzo ultimi ' + n + ' min (punti %)' })),
     { id: 'raTgt', calc: (r) => tpVal(r, 1), fmt: 'tp', size: 200, label: 'Target price (€ · da qui al target %)' },
     { id: 'raTgtD', calc: (r) => tpVal(r, -1), fmt: 'tp', diff: true, size: 200, label: 'Prezzo live − Target price (€ · %)' },
     { id: 'raTgtM', calc: (r) => tpVal(r, 1), fmt: 'marg', size: 170, label: 'Margine verso il prezzo obiettivo (%)' },
-    { id: 'raTgtR', calc: (r) => gp52Val(r), fmt: 'gp', size: 190, label: 'Rapporto guadagno/perdita 52 settimane' },
+    { id: 'raTgtR', calc: gp52DisplayVal, sortCalc: gp52Val, unit: 'gain_to_loss_ratio', fmt: 'gp', size: 190, label: 'Rapporto guadagno/perdita 52 settimane' },
     { id: 'raVadS', calc: vadVal(smaVad), fmt: 'vadS', size: 190, label: 'Prezzo vs SMA 200G (% · punti)' },
     { id: 'raVadC', calc: vadVal(caloVad), fmt: 'vadC', size: 190, label: 'Calo dal massimo 52S (% · punti)' },
     { id: 'raVadP', calc: vadVal(ptVad), fmt: 'vadP', size: 170, label: 'Punti SMA 200G + calo dal massimo (0-4)' },
-    { id: 'raPma', calc: pmaVal, fmt: 'pma', size: 200, label: 'Differenza dal PMA (%)' },
+    { id: 'raPma', calc: pmaVal, fmt: 'pma', size: 200, label: 'Differenza dal PMA teorico (%)' },
     ...[1, 3, 5].map((n) => ({ id: 'raSf' + n, calc: (r) => sfUtVal(r, n), hs: n, fmt: 'sf', size: 210, label: 'CAGR netto atteso ' + (n === 1 ? '1 anno' : n + ' anni') + ' (% e € all\'anno)' })),
     { id: 'ra1w', calc: (r) => raVal(r, 1 / 52), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 settimana (%)' },
     { id: 'ra1m', calc: (r) => raVal(r, 1 / 12), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 mese (%)' },
     { id: 'ra3m', calc: (r) => raVal(r, 0.25), fmt: 'ra', size: 176, label: 'Rialzo atteso 3 mesi (%)' },
     { id: 'ra1y', calc: (r) => raVal(r, 1), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 anno (%)' },
-    ...PG_H.map(([h, lbl], i) => ({ id: 'pg' + ['1w', '1m', '3m', '1y', '3y', '5y'][i], calc: (r) => pgVal(r, h), h, lbl, fmt: 'pg', size: 390, label: 'Guadagno netto probabile ' + lbl + ' (% · € su 5.000 · probabilità · netto atteso)' })),
+    ...PG_H.map(([h, lbl], i) => ({ id: 'pg' + ['1w', '1m', '3m', '1y', '3y', '5y'][i], calc: (r) => pgVal(r, h), h, lbl, fmt: 'pg', size: 390, label: 'Stima netta modello ' + lbl + ' (% · € · probabilità · mediana)' })),
     ...[2, 3, 5].map((n) => ({ id: 'ra' + n + 'y', calc: (r) => raAnniVal(r, n), anni: n, fmt: 'raN', size: 210, label: 'Rialzo atteso ' + n + ' anni (%)' })),
     { id: 'tsTR', calc: (r) => crVal(r, 'tr'), g: 'tr', fmt: 'cresc', size: 130, label: 'TR tot 1g-1a (1-10)' },
     { id: 'tsTL', calc: (r) => crVal(r, 'tl'), g: 'tl', fmt: 'cresc', size: 130, label: 'TL tot 1-3a (1-10)' },
@@ -4364,10 +5105,10 @@
     { id: 'expScore1y', calc: (r) => vadScoreVal(r, 1), hi: 1, label: 'Punteggio 1 anno (1-10)', sel: 1, fmt: 'score' },
     { id: 'expScore3y', calc: (r) => vadScoreVal(r, 2), hi: 2, label: 'Punteggio 3 anni (1-10)', sel: 1, fmt: 'score' },
     { id: 'expScore5y', calc: (r) => vadScoreVal(r, 3), hi: 3, label: 'Punteggio 5 anni (1-10)', sel: 1, fmt: 'score' },
-    { id: 'expConv', calc: (r) => convPct(r), size: 210, label: 'Convenienza prezzo (punti · %)', fmt: 'conv' }, // anche in selezione 2 (richiesta utente 7/12 sera)
-    { id: 'expDelta1', calc: (r) => rapScen(r, 1), hz: 1, size: 180, fmt: 'rap', label: 'Sfavorevole / moderato 1 anno (%)' },
-    { id: 'expDelta3', calc: (r) => rapScen(r, 3), hz: 3, size: 180, fmt: 'rap', label: 'Sfavorevole / moderato 3 anni (%)' },
-    { id: 'expDelta5', calc: (r) => rapScen(r, 5), hz: 5, size: 180, fmt: 'rap', label: 'Sfavorevole / moderato 5 anni (%)' },
+    { id: 'expConv', calc: convPct, sortCalc: convSortKey, unit: 'convenience_percent_0_100', size: 210, label: 'Convenienza prezzo (punti · %)', fmt: 'conv' }, // anche in selezione 2 (richiesta utente 7/12 sera)
+    { id: 'expDelta1', calc: (r) => rapScen(r, 1), hz: 1, unit: 'adverse_net_divided_by_moderate_net_times_100', size: 180, fmt: 'rap', label: 'Sfavorevole / moderato 1 anno (%)' },
+    { id: 'expDelta3', calc: (r) => rapScen(r, 3), hz: 3, unit: 'adverse_net_divided_by_moderate_net_times_100', size: 180, fmt: 'rap', label: 'Sfavorevole / moderato 3 anni (%)' },
+    { id: 'expDelta5', calc: (r) => rapScen(r, 5), hz: 5, unit: 'adverse_net_divided_by_moderate_net_times_100', size: 180, fmt: 'rap', label: 'Sfavorevole / moderato 5 anni (%)' },
     // id che iniziano con "exp": si scarica lo storico lungo anche quando si ordina o filtra per queste colonne
     ...[1, 3, 5].map((h) => ({ id: 'expRib' + h + '_3', calc: (r) => menoRibasso(r, h), hn: h, size: 200, fmt: 'rib', label: 'Netto ' + anniTxt(h) + ' − ribasso mediano 3 anni (%)' })),
     { id: 'pxNav', calc: (r) => pxNav(r), label: 'Prezzo / NAV (%)', fmt: 'nav' },
@@ -4434,12 +5175,190 @@
     attached.add(s);
     attachListener(s);
   }
+  // Streams belong only to this page's live selection. Own IDs can be released without
+  // touching the app's quotes or orders. The remainder rotates over the source universe.
+  const pgStreams = new Map(), pgStreamIds = new Map(), pgStreamBackoff = new Map();
+  const pgRankExpiry = new WeakMap();
+  let pgRotation = [], pgRotationOffset = 0, pgRotatedAt = 0, pgStreamChecked = 0;
+  const pgStreamStats = {tickCount:0, lastTickTime:null, lastRankComputedAt:null};
+  const pgRankStats = new WeakMap();
+  window.__trsortLiveRanking = () => ({...pgStreamStats, subscriptions:pgStreams.size, pausedUntil:pgStreamPauseUntil || null,
+    source:'Trade Republic ticker', metric:pgSortMetric, horizon:pgSortKey, maxQuoteAgeMs:PG_EXECUTABLE_MAX_AGE,
+    views:pgActiveRanks().map(([a])=>({name:a.props.screener && a.props.screener.name, ...pgRankStats.get(a)}))});
+  let pgStreamPauseUntil = 0, pgRefreshTimer = null;
+  const pgActiveRanks = () => [...state].filter(([a, st]) => !a.isUnmounted && st.key === 'pgLiveMargin' &&
+    (isSelEtf(a) || isSelStockAst(a)) && selVar(a) === 2);
+  function observedRankingViews() {
+    return [...state].filter(([ast, st]) => !ast.isUnmounted &&
+      (isObservedRiaKey(st.key) || (st.filters && activeFilters(st).some(([id]) => isObservedRiaKey(id)))) && isRiaAst(ast));
+  }
+  let observedExpiryAt = Infinity, observedExpiryTimer = null;
+  function trackObservedExpiry(expiresAt) {
+    const now = Date.now();
+    if (!Number.isFinite(expiresAt) || expiresAt <= now || expiresAt >= observedExpiryAt) return;
+    clearTimeout(observedExpiryTimer);
+    observedExpiryAt = expiresAt;
+    observedExpiryTimer = setTimeout(() => {
+      observedExpiryAt = Infinity;
+      observedExpiryTimer = null;
+      observedColumnsChanged();
+    }, expiresAt - now);
+  }
+  let pendingMarginRank = false, pendingObserved = false;
+  function observedColumnsChanged() { pgQueueRanks(true); }
+  function pgQueueRanks(observedOnly = false) {
+    if (document.hidden) return;
+    if (observedOnly) pendingObserved = true;
+    else pendingMarginRank = true;
+    if (pgRefreshTimer !== null) return;
+    pgRefreshTimer = setTimeout(() => {
+      pgRefreshTimer = null;
+      const margin = pendingMarginRank, observed = pendingObserved;
+      pendingMarginRank = false;
+      pendingObserved = false;
+      if (document.hidden) return;
+      const views = new Set();
+      if (margin) for (const [ast] of pgActiveRanks()) views.add(ast);
+      if (observed) for (const [ast] of observedRankingViews()) views.add(ast);
+      for (const ast of views) applyView(ast, true);
+      if (views.size || observed) requestPerfPaint();
+    }, 350);
+  }
+  function pgRankLive(rows, dir, metric, now, scenario = pgLiveScenario) {
+    let nextExpiry = Infinity, available=0;
+    const scores = rows.map(r => {
+      const current = scenario(r, pgSelectedH(), now), id = String(r.isin || r.id || '');
+      if (current.quote && current.quote.ok) nextExpiry = Math.min(nextExpiry, current.quote.quoteAt + PG_EXECUTABLE_MAX_AGE + 1);
+      const net = current.available && Number.isFinite(current.meanNetEUR) ? current.meanNetEUR : null;
+      const probability = current.available && Number.isFinite(current.probabilityProfitPct) ? current.probabilityProfitPct : null;
+      if (net!==null && probability!==null) available++;
+      return {r,id,primary:metric === 'probability' ? probability : net,secondary:metric === 'probability' ? net : probability};
+    });
+    scores.sort((a,b) => cmp(a.primary,b.primary,dir) || cmp(a.secondary,b.secondary,-1) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return {rows:scores.map(x=>x.r), nextExpiry,available};
+  }
+  function pgDecodeTick(previous, code, payload) {
+    if (code === 'A') return payload;
+    if (code !== 'D' || !previous) throw Error('Snapshot ticker assente');
+    let offset = 0, next = '';
+    for (const token of payload.split('\t')) {
+      const op = token[0], arg = token.slice(1);
+      if (op === '+') { next += decodeURIComponent(arg.replace(/\+/g,' ')); continue; }
+      if (!['=','-'].includes(op) || !/^\d+$/.test(arg)) throw Error('Delta ticker non valido');
+      const end = offset + Number(arg);
+      if (end > previous.length) throw Error('Delta ticker fuori intervallo');
+      if (op === '=') next += previous.slice(offset,end);
+      offset = end;
+    }
+    if (offset !== previous.length) throw Error('Delta ticker incompleto');
+    return next;
+  }
+  function pgStopStream(sub) {
+    pgStreams.delete(sub.id);
+    pgStreamIds.delete(sub.isin);
+    if (sub.socket.readyState === 1) { try { sub.socket.send('unsub ' + sub.id); } catch (e) { /* closed */ } }
+  }
+  async function pgConsumeTicks(sub) {
+    if (sub.processing) return;
+    sub.processing=true;
+    try {
+      while (sub.pending && pgStreams.get(sub.id)===sub) {
+        const {ticker,observed}=sub.pending; sub.pending=null;
+        if (!ticker.bid || !ticker.ask || !(Number(ticker.bid.price)>0) || !(Number(ticker.ask.price)>=Number(ticker.bid.price))) {
+          const old=pgExecutableQuotes.get(sub.isin);
+          if (old && old.exchange===sub.exchange && old.retrievedAt<=observed) {
+            pgExecutableQuotes.delete(sub.isin); perfDirty=true; pgQueueRanks();
+          }
+        } else await pgCaptureExecutable(sub.isin,ticker,sub.exchange,observed);
+        if (ticker.last) recordObservedTick(sub.isin, ticker, sub.exchange, observed);
+      }
+    } finally { sub.processing=false; }
+  }
+  function pgStreamMessage(socket, id, code, payload) {
+    const sub = pgStreams.get(id);
+    if (!sub || sub.socket !== socket) return false;
+    try {
+      if (code === 'C' || code === 'E') {
+        if (code === 'E' && /limit|too.many|429/i.test(payload)) pgStreamPauseUntil = Date.now()+60000;
+        throw Error('Sottoscrizione terminata');
+      }
+      const raw = pgDecodeTick(sub.previous, code, payload);
+      const ticker = JSON.parse(raw);
+      sub.previous = raw;
+      if (!ticker || typeof ticker !== 'object' || Array.isArray(ticker)) throw Error('Ticker senza dati');
+      const observed=Date.now();
+      pgStreamStats.tickCount++;pgStreamStats.lastTickTime=observed;
+      sub.pending={ticker,observed};
+      pgConsumeTicks(sub).catch(()=>{});
+    } catch (e) {
+      pgStopStream(sub);
+      pgStreamBackoff.set(sub.isin, Date.now()+30000);
+    }
+    return true;
+  }
+  function pgSyncStreams(now = Date.now()) {
+    if (now-pgStreamChecked < 700) return;
+    pgStreamChecked = now;
+    const ranks = document.hidden ? [] : pgActiveRanks();
+    const open = !document.hidden && marketOpen(now);
+    const active = open ? [...new Map([...ranks, ...observedRankingViews()])] : [];
+    // Displayed instruments take priority even when another mounted table supplies the rotation pool.
+    const visibleOnly = new Set();
+    if (open && RIA_OBSERVED.has(riaH)) {
+      for (const cell of document.querySelectorAll('[role="gridcell"][data-column-id="rz' + riaH + '"]')) {
+        const row = cell.closest('[data-row-id]'), id = row && row.getAttribute('data-row-id');
+        if (/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(id) && cell.getClientRects().length) visibleOnly.add(id);
+        if (visibleOnly.size >= 24) break;
+      }
+    }
+    for (const [ast] of ranks) if ((pgRankExpiry.get(ast) || Infinity) <= now || (!open && (pgRankStats.get(ast)?.available || 0)>0)) {pgRankExpiry.delete(ast);pgQueueRanks();}
+    if ((!active.length && !visibleOnly.size) || !ws || ws.readyState !== 1 || now < pgStreamPauseUntil) {
+      for (const sub of pgStreams.values()) pgStopStream(sub);
+      return;
+    }
+    const ids = new Set();
+    for (const [ast] of active) for (const row of baseRows(ast)) {
+      const id = String(row.isin || row.id || '');
+      if (/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(id)) ids.add(id);
+    }
+    const wanted = new Set(visibleOnly);
+    for (const node of document.querySelectorAll('[data-row-id]')) {
+      const id=node.getAttribute('data-row-id');
+      if (wanted.size < 24 && ids.has(id) && node.getClientRects().length) wanted.add(id);
+    }
+    if (!pgRotatedAt || now-pgRotatedAt >= 15000 || pgRotation.some(id=>!ids.has(id))) {
+      const ordered=[...ids].sort(); pgRotation=[];
+      for(let i=0;i<Math.min(12,ordered.length);i++) pgRotation.push(ordered[(pgRotationOffset+i)%ordered.length]);
+      pgRotationOffset=ordered.length ? (pgRotationOffset+pgRotation.length)%ordered.length : 0;
+      pgRotatedAt=now;
+    }
+    for (const id of pgRotation) wanted.add(id);
+    for (const sub of pgStreams.values()) if (!wanted.has(sub.isin) || sub.socket!==ws || sub.exchange !== (tkEx.get(sub.isin)||'TIB')) pgStopStream(sub);
+    let remaining=4;
+    for (const isin of wanted) {
+      if (pgStreamIds.has(isin) || (pgStreamBackoff.get(isin)||0)>now) continue;
+      pgStreamBackoff.delete(isin);
+      if (!remaining--) break;
+      const exchange=tkEx.get(isin)||'TIB', id=nid++, sub={id,isin,exchange,socket:ws,previous:null};
+      pgStreams.set(id,sub);pgStreamIds.set(isin,id);
+      try { ws.send('sub '+id+' '+JSON.stringify({type:'ticker',id:isin+'.'+exchange})); }
+      catch(e) { pgStopStream(sub);pgStreamBackoff.set(isin,now+30000); }
+    }
+  }
+
+  document.addEventListener('visibilitychange',()=>{
+    pgStreamChecked = 0;
+    pgSyncStreams();
+    if (!document.hidden) observedColumnsChanged();
+  });
+  window.addEventListener('pagehide',()=>{for(const sub of pgStreams.values()) pgStopStream(sub);});
   function attachListener(s) {
     s.addEventListener('message', (ev) => {
       if (typeof ev.data !== 'string') return;
       const m = ev.data.match(/^(\d+) ([ADCE])(?: ([\s\S]*))?$/);
       if (!m) return;
       const id = Number(m[1]);
+      if (pgStreamMessage(s,id,m[2],m[3] || '')) return;
       if (m[2] === 'A' && m[3] && pfSubs.has(id)) { try { pfCapture(id, m[3]); } catch (e) { /* formato inatteso */ } }
       const p = pend.get(id);
       if (!p) return;
@@ -4498,6 +5417,10 @@
       const ex = he && he.exchangeId;
       if (ex && ex !== 'TIB') { [pf, tk] = await both(ex); exU = ex; }
     }
+    if (tk) {
+      await pgCaptureExecutable(isin, tk, exU);
+      recordObservedTick(isin, tk, exU, Date.now());
+    }
     const last = tk && tk.last ? parseFloat(tk.last.price) : NaN;
     const r = (ref) => {
       const b = parseFloat(ref);
@@ -4520,8 +5443,10 @@
       perfDirty = true;
       return;
     }
+    const quoteTime = tk && tk.last ? Number(tk.last.time) : NaN;
     perf[isin] = {
       t: Date.now(),
+      tt: Number.isFinite(quoteTime) && quoteTime > 1e12 ? quoteTime : null,
       w: pf ? r(pf.price_5d) : null,
       m: pf ? r(pf.price_1m) : null,
       m3: pf ? r(pf.price_3m) : null,
@@ -5143,6 +6068,9 @@
   // Scheda dello Screener scelta nel widget e widget a tutto schermo: ricordati e riapplicati ovunque.
   const TAB_KEY = 'trsort.scrTab', EXP_KEY = 'trsort.expand';
   function syncFromStore(key, val) {
+    if (key === PG_SORT_STORE) { setPgSort(val || 'pg1y', false); return; }
+    if (key === SEL2_VIEW_KEY) { let view = null; try { view = JSON.parse(val || 'null'); } catch (e) { /* predefinita */ } setSel2View(view, false); return; }
+    if (key === PG_CAP_KEY) { setPgCapital(val === null ? 5000 : Number(val), false); return; }
     if (key === 'trsort.sel.h') {
       const v = parseInt(val || '0', 10);
       if (v >= 0 && v < 4 && v !== selH) setSelH(v);
@@ -5168,7 +6096,7 @@
       if (sid(ast) !== m[1]) continue;
       const st = state.get(ast);
       if (!st) continue;
-      Object.assign(st, statoSalvato(o)); st.box = null;
+      Object.assign(st, statoSalvato(o, colKind(ast))); st.box = null;
       applyView(ast, true);
       try { syncServer(ast); } catch (e) { /* al prossimo giro */ }
       try { updateButton(); } catch (e) { /* idem */ }
@@ -5259,6 +6187,7 @@
 
   function perfVal(row, key) {
     const e = perf[String(row.isin || row.id)];
+    if (historyQuarantine(row, key, e, trC[dataQualityId(row)])) return null;
     return e && e[key] !== undefined ? e[key] : null;
   }
 
@@ -5333,15 +6262,61 @@
   // GESTISCI COLONNE (utente 8/12/2026 sera): { id: true/false } scelto dall'utente; senza scelta vale il predefinito
   let colVis = {};
   try { const v = JSON.parse(localStorage.getItem('trsort.colVis') || '{}'); if (v && typeof v === 'object' && !Array.isArray(v)) colVis = v; } catch (e) { colVis = {}; }
-  const visCol = (p) => (typeof colVis[p.id] === 'boolean' ? colVis[p.id] : !p.hide);
+  const visCol = (p) => !!p && (typeof colVis[p.id] === 'boolean' ? colVis[p.id] : !p.hide);
   const perSel = (p, sel) => (p.sel ? p.sel === sel : !(sel === 2 && p.no2) && !(sel === 3 && p.no3));
-  const colsFor = (sel) => PERF_COLS.filter((p) => visCol(p) && perSel(p, sel));
-  const notFor = (x, sel) => { const p = PERF_BY_ID[x]; return !!p && (!visCol(p) || !perSel(p, sel)); };
+  const SEL2_VIEW_KEY = 'trsort.sel2View.v1';
+  const SEL2_CORE_COLS = ['pgLiveMargin', 'pglPrice1m', 'pglPrice3m', 'pglPrice1y', 'pglPrice3y', 'pgObservedVol', 'pgObservedMdd', 'pgDataQuality'];
+  function cleanSel2View(value) {
+    const v = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    const visibility = {};
+    if (v.visibility && typeof v.visibility === 'object') for (const [id, shown] of Object.entries(v.visibility)) if (typeof shown === 'boolean' && PERF_BY_ID[id]) visibility[id] = shown;
+    return { essential: v.essential !== false, allHorizons: v.allHorizons === true, visibility };
+  }
+  let sel2View = (() => { try { return cleanSel2View(JSON.parse(localStorage.getItem(SEL2_VIEW_KEY) || 'null')); } catch (e) { return cleanSel2View(null); } })();
+  function visibleColFor(p, sel) {
+    if (!p || !perSel(p, sel)) return false;
+    if (sel === 3 && p.fmt === 'ria') return p.min === riaH;
+    if (sel !== 2) return visCol(p);
+    // Il netto standard del periodo rimane disponibile anche quando manca la quotazione live.
+    if (p.id === pgSortKey) return true;
+    if (typeof sel2View.visibility[p.id] === 'boolean') return sel2View.visibility[p.id];
+    if (!sel2View.essential) return visCol(p);
+    return SEL2_CORE_COLS.includes(p.id) || (sel2View.allHorizons && PG_SORT_KEYS.includes(p.id));
+  }
+  const colsFor = (sel) => {
+    const cols = PERF_COLS.filter((p) => visibleColFor(p, sel));
+    if (sel !== 2 || !sel2View.essential) return cols;
+    const order = [...SEL2_CORE_COLS, ...PG_SORT_KEYS];
+    return cols.sort((a, b) => { const rank = (p) => order.includes(p.id) ? order.indexOf(p.id) : order.length; return rank(a) - rank(b); });
+  };
+  const notFor = (x, sel) => { const p = PERF_BY_ID[x]; return !!p && !visibleColFor(p, sel); };
+  function refreshSel2Columns() {
+    for (const a of astCache) {
+      if (a.isUnmounted || colKind(a) !== 2) continue;
+      try {
+        refreshProp(a, 'columns');
+        const dt = findDT(a);
+        if (dt) { refreshProp(dt, 'columnVisibility'); refreshProp(dt, 'columnOrder'); }
+        const st = state.get(a);
+        if (st && st.key && PERF_BY_ID[st.key] && !visibleColFor(PERF_BY_ID[st.key], 2)) {
+          st.key = visibleColFor(PERF_BY_ID.pgLiveMargin, 2) ? 'pgLiveMargin' : pgSortKey;
+          st.dir = -1; st.box = null; save(a, st); applyView(a, true);
+        }
+      } catch (e) { /* componente smontato */ }
+    }
+    perfDirty = true;
+    requestPerfPaint();
+  }
+  function setSel2View(value, persist = true) {
+    sel2View = cleanSel2View(value);
+    if (persist) { try { localStorage.setItem(SEL2_VIEW_KEY, JSON.stringify(sel2View)); } catch (e) { /* resta in memoria */ } }
+    refreshSel2Columns();
+  }
   // mai ordinati da una colonna nascosta; chi ordinava per il vecchio Rialzo passa al rialzo atteso a 1 anno
-  const chiaveOk = (k) => {
+  const chiaveOk = (k, sel = 0) => {
     if (k === 'rialzo') return 'ra1y';
     if (/^expRib[135]_[15]$/.test(String(k || ''))) k = k.slice(0, -1) + '3';
-    return k && !(PERF_BY_ID[k] && !visCol(PERF_BY_ID[k])) ? k : null;
+    return k && !(PERF_BY_ID[k] && !visibleColFor(PERF_BY_ID[k], sel)) ? k : null;
   };
   // colonne di Trade Republic con la variazione del giorno: accanto ci vanno gli euro su 10.000 €
   const GIORNO_IDS = ['change', 'technical.deltaClosingPricePct1d', 'technical.deltaClosingPricePctToday'];
@@ -5418,15 +6393,76 @@
   const PAINT_SEL = '[role="gridcell"][data-column-id^="rz"], [role="gridcell"][data-column-id^="perf"], [role="gridcell"][data-column-id^="exp"], [role="gridcell"][data-column-id="pxNav"], [role="gridcell"][data-column-id^="trend"], [role="gridcell"][data-column-id^="m2"], [role="gridcell"][data-column-id^="ra"], [role="gridcell"][data-column-id^="dIn"], [role="gridcell"][data-column-id^="pg"], [role="gridcell"][data-column-id^="tsRec"], [role="gridcell"][data-column-id^="tsInt"], [role="gridcell"][data-column-id^="tsLun"], [role="gridcell"][data-column-id="tsTR"], [role="gridcell"][data-column-id="tsTL"]';
   const paintMancanti = () => typeof document.createElement('div').matches !== 'function' ? [] : Object.keys(PERF_BY_ID).filter((id) => { const d = document.createElement('div'); d.setAttribute('role', 'gridcell'); d.setAttribute('data-column-id', id); return !d.matches(PAINT_SEL) && !d.matches(GIORNO_SEL); });
   let paintErr = ''; // ultimo errore di disegno: lo riporta la verifica automatica
+  let rowIdentityAudit = [];
+  // Il DOM virtualizzato puo riutilizzare i nodi: identita e celle devono appartenere
+  // allo stesso strumento anche durante il rendering successivo a un ordinamento.
+  const rowIdentityString = (r) => r && typeof r === 'object' ? String(r.isin || r.id || '') : '';
+  function renderedRowIdentity(el) {
+    const rid = String(el.getAttribute('data-row-id') || ''), row = rowByIsin.get(rid);
+    const out = { rid, row, ok: false, name: row && row.name || '', nativeName: '', nativeId: '', why: '' };
+    if (!rid || !row) { out.why = 'Dati della riga non ancora disponibili; attendo lo stesso ISIN.'; return out; }
+    if (rowIdentityString(row) !== rid) { out.why = 'Identita incoerente fra riga e dati del modello.'; return out; }
+    const nameCell = el.querySelector('[data-column-id="name"]');
+    const isinCell = el.querySelector('[data-column-id="isin"]');
+    out.nativeName = nameCell ? String(nameCell.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    const explicitIsin = isinCell && String(isinCell.textContent || '').trim();
+    if (explicitIsin && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(explicitIsin)) out.nativeId = explicitIsin;
+    // Legge solo il contesto della cella nativa, mai un indice della vista ordinata.
+    let vm = (nameCell && nameCell.__vueParentComponent) || (isinCell && isinCell.__vueParentComponent) || el.__vueParentComponent;
+    for (let depth = 0; vm && depth < 8; depth++, vm = vm.parent) {
+      const p = vm.props || {}, candidate = (p.cell && p.cell.row && p.cell.row.original) || (p.row && p.row.original) ||
+        (p.row && p.row.isin ? p.row : null) || (p.item && p.item.isin ? p.item : null);
+      if (!candidate) continue;
+      const nativeId = rowIdentityString(candidate);
+      if (nativeId && ((out.nativeId && nativeId !== out.nativeId) || nativeId !== rid)) {
+        out.nativeId = nativeId; out.why = 'La cella nativa e gli indicatori si riferiscono a ISIN diversi; attendo il rendering coerente.'; return out;
+      }
+      if (nativeId) out.nativeId = nativeId;
+      break;
+    }
+    if (out.nativeId && out.nativeId !== rid) { out.why = 'ISIN visibile diverso dalla riga del modello; indicatori sospesi.'; return out; }
+    // Il nome e un controllo aggiuntivo, quando e presente per intero. I nomi
+    // abbreviati con ellissi e le colonne non renderizzate non diventano falsi errori.
+    const norm = (v) => String(v || '').normalize('NFKC').toLocaleLowerCase('it-IT').replace(/\s+/g, ' ').trim();
+    const actual = norm(out.nativeName), expected = norm(row.name);
+    if (actual && expected && !/[.]{3}|…/.test(actual) && !actual.includes(expected) && !expected.includes(actual)) {
+      out.why = 'Nome nativo non coerente con l’ISIN del modello; indicatori sospesi durante il riordino.'; return out;
+    }
+    out.ok = true;
+    return out;
+  }
+  function clearIdentityCell(c, info) {
+    if (c.textContent !== 'n.d.') c.textContent = 'n.d.';
+    const title = 'Identita riga non verificata: ' + info.why;
+    if (c.title !== title) c.title = title;
+    c.trK = null;
+    if (c.getAttribute('data-trsort-instrument')) c.removeAttribute('data-trsort-instrument');
+    if (c.getAttribute('data-trsort-identity') !== 'blocked') c.setAttribute('data-trsort-identity', 'blocked');
+  }
+  window.__trsortRowIdentity = () => rowIdentityAudit.map((x) => Object.assign({}, x));
   function paintPerf() {
+    const identities = new Map();
     document.querySelectorAll(PAINT_SEL).forEach((c) => {
       const pc = PERF_BY_ID[c.getAttribute('data-column-id')];
       if (!pc) return;
       const r = c.closest('[data-row-id]');
       if (!r) return;
-      const rid = r.getAttribute('data-row-id');
-      try { paintCell(c, pc, rid, rowByIsin.get(rid)); } catch (e) { paintErr = pc.id + ' ' + rid + ': ' + String((e && e.message) || e).slice(0, 120); }
+      let info = identities.get(r);
+      if (!info) { info = renderedRowIdentity(r); identities.set(r, info); }
+      if (!info.ok) { clearIdentityCell(c, info); return; }
+      const rid = info.rid;
+      if (c.getAttribute('data-trsort-identity') === 'blocked') {
+        c.textContent = ''; c.title = ''; c.trK = null; c.removeAttribute('data-trsort-identity');
+      }
+      try {
+        paintCell(c, pc, rid, info.row);
+        if (c.getAttribute('data-trsort-instrument') !== rid) c.setAttribute('data-trsort-instrument', rid);
+      } catch (e) {
+        clearIdentityCell(c, { why: 'Calcolo della riga non disponibile; nessun valore precedente riutilizzato.' });
+        paintErr = pc.id + ' ' + rid + ': ' + String((e && e.message) || e).slice(0, 120);
+      }
     });
+    rowIdentityAudit = [...identities.values()].slice(0, 100).map(({ rid, ok, name, nativeName, nativeId, why }) => ({ rid, ok, name, nativeName, nativeId, why }));
     document.querySelectorAll(GIORNO_SEL).forEach((c) => {
       const r = c.closest('[data-row-id]');
       if (!r) return;
@@ -5434,9 +6470,19 @@
     });
   }
   function paintCell(c, pc, rid, row) {
+    if (pc.fmt === 'ria' && RIA_OBSERVED.has(pc.min)) { paintObservedReturn(c, row, pc.min); return; }
     const e = perf[rid];
-    const v = pc.calc ? pc.calc(row) : (e ? e[pc.key] : null);
+    const rejectedHistory = !pc.calc && historyQuarantine(row, pc.key, e, trC[dataQualityId(row)]);
+    if (rejectedHistory) {
+      let label = c.querySelector('.trsort-pv');
+      if (!label) { label = document.createElement('span'); label.className = 'trsort-pv'; c.replaceChildren(label); }
+      if (label.textContent !== 'n.d.') label.textContent = 'n.d.'; label.style.color = ''; label.title = '';
+      if (c.title !== rejectedHistory) c.title = rejectedHistory;
+      c.trK = null; return;
+     }
+    const v = pc.calc ? pc.calc(row) : perfVal(row, pc.key);
     const sc = pc.fmt === 'score', nv = pc.fmt === 'nav', cv = pc.fmt === 'conv';
+    if (['liveMargin', 'livePrice', 'observedVol', 'observedMdd', 'dataQuality'].includes(pc.fmt)) { paintLiveMetric(c, pc, row); return; }
     if (pc.fmt === 'm2' || pc.fmt === 'm2s') { paintM2(c, pc, row); return; }
     if (pc.fmt === 'tp') { paintTp(c, pc, row); return; }
     if (pc.fmt === 'intra') { paintIntra(c, pc, row); return; }
@@ -5598,11 +6644,24 @@
     }
   }
   let paintQueued = false, lastPaint = 0;
-  new MutationObserver(() => {
+  function requestPerfPaint() {
     if (paintQueued) return;
     paintQueued = true;
     setTimeout(() => requestAnimationFrame(() => { paintQueued = false; lastPaint = Date.now(); paintPerf(); }), Math.max(0, 150 - (Date.now() - lastPaint)));
-  }).observe(document.documentElement, { childList: true, subtree: true });
+  }
+  function nativePaintMutation(m) {
+    if (m.type === 'attributes') return m.attributeName === 'data-row-id';
+    const el = m.target && (m.target.nodeType === 1 ? m.target : m.target.parentElement);
+    if (!el || !el.closest) return false;
+    // Le nostre scritte possono cambiare ad ogni quotazione: non devono innescare
+    // altre pitture. Le celle native e l'identita della riga restano osservate.
+    if (el.closest(PAINT_SEL) || el.closest('.trsort-eur')) return false;
+    if (m.type === 'characterData') return !!el.closest('[data-row-id]');
+    return m.type === 'childList';
+  }
+  new MutationObserver((records) => {
+    if (records.some(nativePaintMutation)) requestPerfPaint();
+  }).observe(document.documentElement, { childList: true, characterData: true, attributes: true, attributeFilter: ['data-row-id'], subtree: true });
 
   const state = new Map();
   const live = new Map();
@@ -5655,6 +6714,9 @@
       #trsort-sel button { background: #f2f2f2; color: #1a1a1a; border: 1px solid #c8c8c8; border-radius: 4px; padding: 3px 9px; cursor: pointer; font: 12px sans-serif; }
       #trsort-sel button.on { background: #2196F3; border-color: #2196F3; color: #fff; font-weight: 700; }
       #trsort-sel .trs-n { color: #1565c0; margin-left: 6px; }
+      #trsort-sel .trs-legacy, #trsort-sel .trs-net { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+      #trsort-sel .trs-cap { display: inline-flex; gap: 4px; align-items: center; margin-left: 6px; white-space: nowrap; }
+      #trsort-sel .trs-cap input { width: 96px; padding: 3px 5px; background: #fff; color: #1a1a1a; border: 1px solid #c8c8c8; border-radius: 4px; font: 12px sans-serif; }
       #trsort-ria { position: fixed; left: 16px; bottom: 52px; z-index: 99999; display: none; gap: 4px; align-items: center; flex-wrap: wrap;
         max-width: 980px; background: #fff; color: #1a1a1a; border: 1px solid #d0d0d0; box-shadow: 0 2px 10px rgba(0,0,0,.12); border-radius: 8px; padding: 6px 8px; font: 12px sans-serif; }
       #trsort-ria .trs-t { font-weight: 700; margin-right: 4px; }
@@ -5767,6 +6829,13 @@
     return v;
   }
 
+  function sortVal(row, colId, key) {
+    const pc = PERF_BY_ID[colId];
+    if (!pc || !pc.sortCalc) return val(row, colId, key);
+    const v = pc.sortCalc(row);
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  }
+
   function cmp(a, b, dir) {
     if (a === null && b === null) return 0;
     if (a === null) return 1;
@@ -5841,8 +6910,8 @@
   }
   // stato salvato con un indicatore scenari precedente: le soglie min/max (in punti) si tolgono, una volta sola (save()
   // scrive dv). Senza dv l'ordine voleva dire "piu piccolo = meglio": riparte dal piu alto.
-  function statoSalvato(o) {
-    const key = chiaveOk(o.key), filters = filtriVecchi(o.filters || {});
+  function statoSalvato(o, sel = 0) {
+    const key = chiaveOk(o.key, sel), filters = filtriVecchi(o.filters || {});
     let dir = o.dir || -1;
     if (o.dv !== 3) {
       if (o.dv !== 2 && /^expDelta/.test(key || '')) dir = -1;
@@ -5857,7 +6926,7 @@
     if (!force && cur === st.view) return;
     let base = st.view && cur === st.view ? st.orig : cur;
     if (isSelEtf(ast) || riaEtfIntera(ast)) {
-      if (base === cur) { const s = viviDi(ast); for (const r of cur) s.add(String(r.isin || r.id)); }
+      if (base === cur) { captureEtfReceived(ast, cur); const s = viviDi(ast); for (const r of cur) s.add(String(r.isin || r.id)); }
       // righe appena consegnate dall'app, o lista salvata cambiata
       if (etfCUso() && (base === cur || st.etfT !== etfC.t)) { base = etfMerged(base); st.etfT = etfC.t; }
     }
@@ -5876,7 +6945,12 @@
         if (!loads.has(ast) && isLeader && intera && pfDue('etf')) { try { pfAlerts('etf', base, null); } catch (e) { /* al prossimo giro */ } }
       } else arr = arr.filter((r) => evalEtf(r, hi).ok);
     }
-    if (st.key) {
+    if (st.key === 'pgLiveMargin') {
+      const ranked=pgRankLive(arr,st.dir,pgSortMetric,Date.now());
+      arr=ranked.rows; pgRankExpiry.set(ast,ranked.nextExpiry);
+      pgStreamStats.lastRankComputedAt=Date.now();
+      pgRankStats.set(ast,{lastRankComputedAt:pgStreamStats.lastRankComputedAt,available:ranked.available,total:arr.length});
+    } else if (st.key) {
       const vc = SORT_AS[st.key] || st.key;
       const key = accessor(ast, vc);
       const sc = !!PERF_BY_ID[vc] && (PERF_BY_ID[vc].fmt === 'score' || PERF_BY_ID[vc].fmt === 'm2s');
@@ -5898,13 +6972,18 @@
       // TR tot / TL tot: a parita di punteggio la variazione scritta nella cella, nello stesso verso dell'ordine
       const cresc = !!pc && pc.fmt === 'cresc';
       const pariCr = (r) => { const x = crescita(r, pc.g); return [x ? (st.dir === -1 ? x.tutto : -x.tutto) : -1e9, 0]; };
-      const dec = arr.map((r, i) => [val(r, vc, key), i, r, sc ? tie(r) : punt ? pari(r) : conv ? pariConv(r) : cresc ? pariCr(r) : null]);
+      const dec = arr.map((r, i) => [sortVal(r, vc, key), i, r, sc ? tie(r) : punt ? pari(r) : conv ? pariConv(r) : cresc ? pariCr(r) : null]);
       dec.sort((x, y) => cmp(x[0], y[0], st.dir) || (sc || punt || conv || cresc ? (y[3][0] - x[3][0]) || (y[3][1] - x[3][1]) : 0) || x[1] - y[1]);
       arr = dec.map((d) => d[2]);
     }
     if (cur === st.view && sameRows(cur, arr)) return;
     st.view = arr;
-    if (cur !== arr) ast.props.rows = arr;
+    if (cur !== arr) {
+      ast.props.rows = arr;
+      // I dati nuovi devono essere disponibili prima del frame che disegna le celle.
+      for (const r of arr) { const id = rowIdentityString(r); if (id) rowByIsin.set(id, r); }
+      requestPerfPaint(); // dopo il flush microtask di Vue, non sulla vecchia riga DOM
+    }
   }
   function sameRows(a, b) {
     if (!a || !b || a.length !== b.length) return false;
@@ -5943,7 +7022,7 @@
     let st = state.get(ast);
     if (st) return st;
     const saved = restore(ast) || {};
-    st = Object.assign(statoSalvato(saved), { orig: null, view: null, box: null, liveDone: false });
+    st = Object.assign(statoSalvato(saved, colKind(ast)), { orig: null, view: null, box: null, liveDone: false });
     state.set(ast, st);
     registerLive(ast, st);
     if (st.key || activeFilters(st).length) applyView(ast, true);
@@ -5974,7 +7053,7 @@
           refreshCount();
         }
       } catch (e) { /* tiene le righe gia caricate */ }
-      if (etf && !ast.isUnmounted && conta() >= 0.9 * total(ast)) { saveEtfC(baseRows(ast), total(ast), viviDi(ast)); applyView(ast, true); }
+      if (etf && !ast.isUnmounted && conta() >= total(ast)) { saveEtfC(baseRows(ast), total(ast), viviDi(ast)); applyView(ast, true); }
       badge('');
       if (panel && panel.style.display !== 'none' && target === ast && !panel.contains(document.activeElement)) buildPanel();
     })().finally(() => loads.delete(ast));
@@ -6075,7 +7154,7 @@
   }
 
   function refreshCount() {
-    if (!panel || panel.style.display === 'none' || !target) return;
+    if (!panel || panel.style.display === 'none' || panel.dataset.modo === 'colonne' || !target) return;
     const c = panel.querySelector('.trf-count');
     if (!c) return;
     const st = state.get(target);
@@ -6128,7 +7207,7 @@
     const list = ast.props.columns.map((c) => c.id).filter((id) => id !== 'sparkline' && id !== 'local.sparkline1d');
     // il filtro della percentuale sta sotto quello del punteggio; le colonne nascoste restano filtrabili
     const iw = list.indexOf('tsLun'), selF = colKind(ast);
-    list.splice(iw >= 0 ? iw + 1 : list.length, 0, ...PERF_COLS.filter((p) => !visCol(p) && perSel(p, selF) && !list.includes(p.id)).map((p) => p.id));
+    list.splice(iw >= 0 ? iw + 1 : list.length, 0, ...PERF_COLS.filter((p) => !visibleColFor(p, selF) && perSel(p, selF) && !list.includes(p.id)).map((p) => p.id));
     const ic = list.indexOf('expConv');
     if (ic >= 0) list.splice(ic + 1, 0, 'convLive');
     const extra = st.extra || (st.extra = new Set());
@@ -6216,6 +7295,7 @@
     }
     try { paintPerf(); } catch (e) { /* al prossimo giro */ }
   }
+  let columnPanelScope = 'selection2';
   function buildCols() {
     if (!panel) {
       panel = el('div', { id: 'trsort-panel' });
@@ -6225,30 +7305,61 @@
     panel.replaceChildren();
     panel.style.display = 'block';
     panel.dataset.modo = 'colonne';
+    const hasSel2 = astCache.some((a) => !a.isUnmounted && colKind(a) === 2);
+    const scoped = hasSel2 && columnPanelScope === 'selection2';
+    const columns = scoped ? PERF_COLS.filter((p) => perSel(p, 2)) : PERF_COLS;
+    const shown = (p) => scoped ? visibleColFor(p, 2) : visCol(p);
     const head = el('div', { className: 'trf-head' });
     head.appendChild(el('div', { className: 'trf-title', textContent: 'Gestisci colonne' }));
-    const n = PERF_COLS.filter(visCol).length;
-    head.appendChild(el('span', { className: 'trf-count', textContent: n + ' accese su ' + PERF_COLS.length }));
+    if (hasSel2) {
+      const scope = el('select', { title: 'Schede a cui applicare la scelta delle colonne' });
+      scope.setAttribute('aria-label', 'Ambito delle colonne');
+      scope.appendChild(el('option', { value: 'selection2', textContent: 'Selezione 2', selected: scoped }));
+      scope.appendChild(el('option', { value: 'general', textContent: 'Altre schede', selected: !scoped }));
+      scope.addEventListener('change', () => { columnPanelScope = scope.value; buildCols(); });
+      head.appendChild(scope);
+    }
+    head.appendChild(el('span', { className: 'trf-count', textContent: columns.filter(shown).length + ' accese su ' + columns.length }));
+    const bulk = (value) => {
+      const v = {}; columns.forEach((p) => { v[p.id] = value; });
+      if (scoped) setSel2View({ ...sel2View, visibility: v }); else colVisSet(v);
+      buildCols();
+    };
     const tutte = el('button', { type: 'button', textContent: 'Tutte' });
-    tutte.addEventListener('click', () => { const v = {}; PERF_COLS.forEach((p) => { v[p.id] = true; }); colVisSet(v); buildCols(); });
-    const nessuna = el('button', { type: 'button', textContent: 'Nessuna' });
-    nessuna.addEventListener('click', () => { const v = {}; PERF_COLS.forEach((p) => { v[p.id] = false; }); colVisSet(v); buildCols(); });
-    const pred = el('button', { type: 'button', textContent: 'Predefinite' });
-    pred.addEventListener('click', () => { colVisSet({}); buildCols(); });
+    tutte.addEventListener('click', () => bulk(true));
+    const nessuna = el('button', { type: 'button', textContent: scoped ? 'Solo netto del periodo' : 'Nessuna' });
+    nessuna.addEventListener('click', () => bulk(false));
+    const pred = el('button', { type: 'button', textContent: scoped ? 'Vista essenziale' : 'Predefinite' });
+    pred.addEventListener('click', () => { if (scoped) setSel2View(null); else colVisSet({}); buildCols(); });
     const close = el('button', { type: 'button', textContent: 'Chiudi' });
     close.addEventListener('click', () => { panel.style.display = 'none'; });
     [tutte, nessuna, pred, close].forEach((b) => head.appendChild(b));
     panel.appendChild(head);
-    panel.appendChild(el('div', { className: 'trf-note', textContent: 'Togli la spunta per nascondere una colonna. La scelta resta salvata; le colonne nascoste restano filtrabili da «Filtri colonne». Punteggio, Convenienza e classifiche non cambiano.' }));
+    if (scoped) {
+      const showPg = el('input', { type: 'checkbox', checked: sel2View.allHorizons });
+      showPg.addEventListener('change', () => {
+        const visibility = { ...sel2View.visibility }; PG_SORT_KEYS.forEach((id) => { delete visibility[id]; });
+        setSel2View({ ...sel2View, allHorizons: showPg.checked, visibility }); buildCols();
+      });
+      panel.appendChild(el('label', { className: 'trf-note' }, [showPg, document.createTextNode(' Mostra tutti i cinque netti standard per periodo')]));
+    }
+    panel.appendChild(el('div', { className: 'trf-note', textContent: scoped
+      ? 'Questa scelta riguarda solo Selezione 2. Il netto standard del periodo resta visibile quando il margine live non è disponibile. Gli altri indicatori si possono riattivare qui; nome, ISIN e prezzo nativi restano invariati.'
+      : 'Le preferenze generali regolano le altre schede. Le colonne nascoste restano disponibili nei filtri.' }));
     const dove = (p) => (p.sel === 3 ? ' · solo schede «rialzi recenti»' : p.sel === 1 ? ' · solo schede «selezionati»' : p.sel === 2 ? ' · solo schede «selezione 2»' : p.no2 ? ' · non nelle schede «selezione 2»' : '');
     const box = el('div', { className: 'trf-enum trc-lista' });
-    for (const p of PERF_COLS) {
-      const cb = el('input', { type: 'checkbox', checked: visCol(p) });
-      cb.addEventListener('change', () => { const v = Object.assign({}, colVis); v[p.id] = cb.checked; colVisSet(v); const c = panel.querySelector('.trf-count'); if (c) c.textContent = PERF_COLS.filter(visCol).length + ' accese su ' + PERF_COLS.length; });
+    for (const p of columns) {
+      const activeNet = scoped && p.id === pgSortKey;
+      const cb = el('input', { type: 'checkbox', checked: shown(p), disabled: activeNet });
+      cb.addEventListener('change', () => {
+        if (scoped) setSel2View({ ...sel2View, visibility: { ...sel2View.visibility, [p.id]: cb.checked } });
+        else colVisSet({ ...colVis, [p.id]: cb.checked });
+        const count = panel.querySelector('.trf-count'); if (count) count.textContent = columns.filter(shown).length + ' accese su ' + columns.length;
+      });
       const lab = el('label', null, [cb, document.createTextNode(' ' + p.label)]);
-      const d = dove(p);
-      if (d) lab.appendChild(el('small', { textContent: d }));
-      if (p.hide) lab.appendChild(el('small', { textContent: ' · spenta in origine' }));
+      const d = dove(p); if (d) lab.appendChild(el('small', { textContent: d }));
+      if (activeNet) lab.appendChild(el('small', { textContent: ' · periodo selezionato' }));
+      else if (p.hide) lab.appendChild(el('small', { textContent: ' · spenta in origine' }));
       box.appendChild(lab);
     }
     panel.appendChild(box);
@@ -6344,7 +7455,7 @@
         let fresh = 0, last = 0;
         for (const i of isins) {
           const e = perf[i];
-          if (!e || e.f || !('nh' in e)) continue;
+          if (!e || e.f || !Number.isFinite(e.px) || !(e.px > 0) || !Number.isFinite(e.nh) || !(e.nh > 0) || !Number.isFinite(e.t) || !(e.t > 0) || e.t > now) continue;
           last = Math.max(last, e.t);
           if (now - e.t <= ttlFor(i, now) + 300e3) fresh++;
         }
@@ -6479,7 +7590,10 @@
     const attese = ids(baseRows(ast).filter((r) => (!fl.length || passes(ast, r, fl)) && scelta(r)));
     const mostrate = ids(view), set = new Set(attese), errori = [];
     if (mostrate.length !== attese.length || mostrate.some((i) => !set.has(i))) errori.push('filtri: ' + mostrate.length + ' righe mostrate, ' + attese.length + ' attese');
-    if (st.key) {
+    if (st.key === 'pgLiveMargin') {
+      const expected=pgRankLive(view,st.dir,pgSortMetric,Date.now()).rows;
+      if (!sameRows(view,expected)) errori.push('Ordine live '+pgSortMetric+' non corrispondente ai valori attuali');
+    } else if (st.key) {
       const vc = SORT_AS[st.key] || st.key, key = accessor(ast, vc);
       let fuori = 0, nan = 0, pv = null;
       view.forEach((r, i) => {
@@ -6577,13 +7691,14 @@
         const cs = convScore(r);
         if (cs && (cs.sc !== null || cs.wpct !== null)) nConv++;
         if (cs && !etf) { nCsAz++; const ep = cs.L.find((x) => x.n === 'Crescita EPS annuale attuale'); if (ep && ep.v !== null) nEps++; }
-        if (p && !p.f && p.px > 0 && p.t > LIVE_T0) {
-          const k = etf ? 'peRatio' : 'fundamental.peRatio', raw = SN0(r, k), adj = SN(r, k, true);
-          if (raw !== null && adj !== null && raw !== adj && !(etf && peFix(r))) {
-            live++;
-            let b0 = SN0(r, etf ? 'price' : 'technical.quoteLastPriceToday');
-            if (!(b0 > 0) && etf && typeof p.d === 'number') b0 = p.px / (1 + p.d / 100);
-            if (!(b0 > 0) || Math.abs(adj / raw - p.px / b0) > 1e-9) liveBad.push(id);
+        {
+          const k = etf ? 'peRatio' : 'fundamental.peRatio', raw = SN0(r, k);
+          if (Number.isFinite(raw) && !(etf && peFix(r))) {
+            const q = modelLiveQuote(r), effective = SN(r, k, true);
+            const base = SN0(r, 'technical.quoteLastPriceToday') || SN0(r, 'price');
+            const expected = q && base > 0 ? raw * q.px / base : raw;
+            if (q && base > 0 && q.px !== base) live++;
+            if (!Number.isFinite(effective) || Math.abs(effective - expected) > 1e-8 * Math.max(1, Math.abs(expected))) liveBad.push(id);
           }
         }
         if (convPrezzo(r) !== null) nc++;
@@ -6608,7 +7723,7 @@
       add('Dati di mercato (prezzo e performance)', conPrezzi < n * 0.9 || datiRotti.length > n * 0.01 ? 'warn' : 'ok', conPrezzi + ' su ' + n + ', ' + falliti + ' senza risposta' + (datiRotti.length ? '; ' + datiRotti.length + ' impossibili, riscaricati: ' + es(datiRotti, 3) : '; nessun valore impossibile'));
       add('Grafici (trend e andamenti)', conGrafici < n * 0.7 || graficiRotti.length > n * 0.01 ? 'warn' : 'ok', conGrafici + ' su ' + n + (graficiRotti.length ? '; ' + graficiRotti.length + ' incoerenti, riscaricati: ' + es(graficiRotti, 4) : '; nessun valore incoerente'));
       if (navStrani.length) add('Prezzo / NAV insolito (dato di Trade Republic)', navStrani.length > n * 0.02 ? 'warn' : 'ok', navStrani.length + ' fuori da 70-140%: ' + es(navStrani, 4));
-      add('Adeguamento al prezzo live', liveBad.length ? 'err' : 'ok', live + ' strumenti con P/E adeguato al prezzo live' + (liveBad.length ? '; incoerenti: ' + es(liveBad) : ''));
+      add('Adeguamento al prezzo live', liveBad.length ? 'err' : 'ok', live + ' strumenti con P/E adeguato al prezzo live' + (liveBad.length ? '; incoerenti: ' + liveBad.length + ' (' + es(liveBad) + ')' : ''));
       const regola = (k, nome, bene) => add(nome, regole[k] ? 'err' : 'ok', regole[k] ? regole[k].length + ' fuori regola: ' + es(regole[k]) : bene);
       regola('rialzo', 'Rialzo atteso 1 settimana, 1 mese, 3 mesi, 1 anno', 'coerenti su ' + n);
       add('Rialzo atteso: stime degli analisti usate', (raQ.s[0] && raQ.s[1] < raQ.s[0] * 0.5) || (raQ.e[0] && raQ.e[1] < raQ.e[0] * 0.3) ? 'warn' : 'ok',
@@ -6665,7 +7780,7 @@
         const em = trC.IE00BKM4GZ66, wo = trC.IE00B4L5Y983, p = (e) => (e && e.sig > 0 ? Math.round(e.sig * 100) + '%/' + (e.sigL > 0 ? Math.round(e.sigL * 100) + '%' : '-') : '-');
         const Lp = ids.filter((i) => trC[i] && trC[i].pv > 0), quali = (f) => Lp.filter((i) => f(trC[i]));
         const puliti = quali((e) => e.pul > 0), sett = quali((e) => e.sporco), contra = quali((e) => e.y && typeof e.dda === 'number' && e.y.dd > e.dda * 1.2 + 3);
-        add('Congruita degli storici (1 anno contro 5 anni)', contra.length > ids.length * 0.02 ? 'warn' : 'ok', Lp.length + ' riletti su ' + ids.length + '; punti anomali tolti in ' + puliti.length +
+        add('Congruita degli storici (1 anno contro 5 anni)', contra.length ? 'warn' : 'ok', Lp.length + ' riletti su ' + ids.length + '; punti anomali tolti in ' + puliti.length +
           (puliti.length ? ' (es. ' + puliti.slice(0, 3).join(', ') + ')' : '') + '; ultimo anno preso dal settimanale: ' + sett.length + '; ancora contraddittori: ' + contra.length +
           (contra.length ? ' (es. ' + contra.slice(0, 3).join(', ') + ')' : ''));
         add('Volatilita ultimo anno / lungo periodo', 'ok', L.length + ' con entrambe; mediane ' + m('sig') + '%/' + m('sigL') + '%; ultimo anno oltre 1,4 volte il lungo: ' +
@@ -6677,6 +7792,7 @@
       const quanti = (d, w) => have.filter((i) => trC[i].d.v >= d && trC[i].w.v >= w).length;
       add('Andamenti 1 giorno e 1 settimana', fresh.length / n >= 0.7 ? 'ok' : 'warn', have.length + ' calcolati su ' + n + ', ' + fresh.length + ' aggiornati; con 1G>=1 e 1S>=0: ' + quanti(1, 0) + '; con 1G>=0 e 1S>=0: ' + quanti(0, 0));
     }
+    { const bad = rowIdentityAudit.filter((x) => !x.ok); add('Identita delle righe visibili', bad.length ? 'err' : rowIdentityAudit.length ? 'ok' : 'warn', bad.length ? bad.length + ' righe sospese: ' + bad.slice(0, 3).map((x) => x.rid + ' ' + x.why).join(' · ') : rowIdentityAudit.length + ' righe controllate per ISIN e contesto nativo'); }
     if (paintErr) { add('Disegno delle celle a schermo', 'err', paintErr); paintErr = ''; }
     if (marketOpen(Date.now())) {
       const hs = [...hot].filter((i) => tutti.has(i)), now = Date.now();
@@ -6784,6 +7900,270 @@
   window.__trsortSelfTest = selfTest;
   // Dati degli ETF in un file locale (TR-Screener-Autorun\dati-etf.json) per controllare a parte netti, crescita e
   // convenienza (utente 8/12/2026). Solo dati di mercato e calcoli: niente portafoglio, niente accesso, niente Drive.
+  // Esportazione esplicita: universo degli endpoint/cache, mai st.view o filtri della tabella.
+  const COMPLETE_EXPORT_VERSION = 'complete-screener-export-2026-12-09.3';
+  let completeExportBusy = false;
+  const exportSnapshot = (x) => x === undefined ? null : JSON.parse(JSON.stringify(x, (k, v) => typeof v === 'number' && !Number.isFinite(v) ? null : v));
+  const exportTry = (fn) => { try { return exportSnapshot(fn()); } catch (e) { return { exportError: String(e && e.message || e) }; } };
+  async function cryptoExportCatalog() {
+    await cryptoCacheReady;
+    let catalog = cryptoCatalog, refreshError = null;
+    const listed = new Map(cryptoRows);
+    let from = 'cache';
+    const fresh = c => c && c.complete && Array.isArray(c.isins) && c.isins.length === c.count &&
+      Number.isFinite(c.t) && c.t <= Date.now() && Date.now() - c.t < 6 * 3600e3;
+    if (!fresh(catalog)) {
+      try {
+        if (!ensureWs()) throw new Error('Connessione al catalogo TR non disponibile');
+        const items = await cryptoFetchCatalog();
+        for (const r of items) listed.set(r.isin, { ...listed.get(r.isin), ...r });
+        catalog = { complete: true, isins: items.map(r => r.isin), count: items.length, t: Date.now() };
+        from = 'endpoint';
+      } catch (e) { refreshError = String(e && e.message || e); }
+    }
+    const ids = Array.isArray(catalog.isins) ? new Set(catalog.isins) : null;
+    const rows = [...listed.values()].filter(r => typeof r.isin === 'string' && (!ids || ids.has(r.isin)));
+    const completeEndpoint = fresh(catalog) && rows.length === catalog.count && ids.size === rows.length;
+    return { rows, coverage: { source: 'Trade Republic neonSearch crypto IT', from, completeEndpoint,
+      declaredCount: catalog.count, received: rows.length, retrievedAt: catalog.t || null, error: refreshError,
+      quoteAndHistoryScope: 'Ultime osservazioni già ricevute dallo screener crypto. Mancanti o scadute: stima non disponibile.' } };
+  }
+  function cryptoExportRow(observation, capital, taxRate, calculatedAt) {
+    const row = exportSnapshot(observation), pg = {}, indicators = {}, indicatorStatus = {};
+    for (const [k, h, label] of [['1w',7/365.25,'7 giorni'],['1m',1/12,'1 mese'],['3m',.25,'3 mesi'],['1y',1,'1 anno'],['3y',3,'3 anni'],['5y',5,'5 anni']]) {
+      let z;
+      try { z = cryptoForecast(row, h, capital, { taxRate, now: calculatedAt }); }
+      catch (e) { z = {status:'error',reason:String(e && e.message || e)}; }
+      const ok = z.status === 'conditional_uncalibrated', m = z.model;
+      const item = { horizonYears:h, label, status:z.status, reason:z.reason || null };
+      for (const key of ['meanNetEUR','meanNetPct','probabilityProfitPct','medianNetEUR','medianNetPct','p10NetEUR','p10NetPct','p90NetPct']) item[key] = ok ? z[key] : null;
+      item.p90NetEUR = ok ? z.p90NetPct * capital / 100 : null;
+      item.input = ok ? { grossMedian:m.grossMean * Math.exp(-m.sigma * m.sigma / 2), grossMean:m.grossMean,
+        taxBasis:1, sigma:m.sigma, capital, taxRate:m.taxRate, spread:m.roundTripSpreadFraction, spreadObserved:true,
+        quotedSpread:m.quotedMidSpreadFraction, buyFee:m.commissionBuy, sellFee:m.commissionSell,
+        deductibleFees:m.feesDeductible, postTaxCost:m.postTaxCostFraction } : null;
+      item.details = ok ? { volatilityPct:z.volatilityPct, maxDrawdownPct:z.maxDrawdownPct, source:z.source, modelJSON:JSON.stringify(m) } : null;
+      pg[k] = item; indicators['pg'+k] = item.meanNetPct; indicatorStatus['pg'+k] = ok ? 'available' : z.status;
+    }
+    return {isin:row.isin, assetType:'crypto', name:row.name || null, capitalEUR:capital, modelVersion:CRYPTO_MODEL_VERSION,
+      predictiveValidation:'not_validated', calculatedAt, sourceNames:['Trade Republic neonSearch crypto IT','trsort-crypto'],
+      quoteMarketTimestamp:row.quoteAt || null, quoteRetrievedAt:row.quoteRetrievedAt || null,
+      performanceRetrievedAt:row.historyRetrievedAt || null, raw:row, indicators, indicatorStatus, pg};
+  }
+  // Values, composite sort keys and multi-part display components have different meanings.
+  // Never publish an ordering penalty (e.g. -1e6 for 'evitare') as a financial percentage.
+  function exportIndicatorRecord(c, r, evaluatedAt) {
+    if (c.fmt === 'ria' && RIA_OBSERVED.has(c.min)) {
+      const o = observedIntraday(r, c.min, evaluatedAt);
+      const available = Number.isFinite(o.v);
+      return { value: available ? o.v : null, status: available ? 'available' : 'missing', sortKey: null,
+        details: available ? { minutes: c.min, priceNow: o.pNow, priceThen: o.pThen, timeNow: o.tNow, timeThen: o.tThen,
+          currency: o.currency, exchange: o.ex, source: o.source, expiresAt: o.expiresAt } : { minutes: c.min, reason: o.why } };
+    }
+    const v = c.calc ? c.calc(r) : perfVal(r, c.key);
+    const result = {
+      value: v === undefined || v === null || typeof v === 'number' && !Number.isFinite(v) ? null : exportSnapshot(v),
+      status: v === undefined ? 'loading_or_unavailable' : v === null ? 'missing' : typeof v === 'number' && !Number.isFinite(v) ? 'nonfinite' : 'available',
+      sortKey: c.sortCalc ? exportTry(() => c.sortCalc(r)) : null,
+      details: null
+    };
+    if (c.fmt === 'conv') {
+      const x = convScore(r);
+      result.details = x ? { score: x.sc, scoreMax: x.full, percentage: x.wpct, avoid: x.evita, judgement: x.giud, displayedText: convTxt(x), percentageMeaning: 'Indice di convenienza; non probabilità di guadagno né rendimento' } : null;
+    } else if (c.fmt === 'gp') {
+      const x = gp52(r);
+      if (x && x.v !== null) {
+        result.details = { displayedText: x.alMin ? 'al minimo' : String(x.v), atMinimum: x.alMin,
+          exactRatio: x.giu > 0 ? x.su / x.giu : null, denominatorZero: x.giu === 0,
+          displayCapped: !x.alMin && x.giu > 0 && x.su / x.giu > 999,
+          atMinimumTolerancePct: 0.1, meaning: 'Rapporto (massimo 52S − prezzo)/(prezzo − minimo 52S); 999 è chiave convenzionale per al minimo o tetto visualizzato' };
+        if (x.alMin) result.status = 'categorical_available';
+      }
+    } else if (c.fmt === 'rap') {
+      const x = scenari(r, c.hz);
+      result.details = x ? { moderateNetPct: x.mod, adverseNetPct: x.sfav, ratioTimes100: result.value,
+        denominatorNearZero: x.mod > 0 && x.mod < 0.5,
+        warning: x.mod > 0 && x.mod < 0.5 ? 'Rapporto sensibile: netto moderato inferiore a 0,5 punti percentuali' : null,
+        meaning: 'Rapporto sfavorevole/moderato × 100, senza limite inferiore; non rendimento del capitale', capitalEUR: CAPITALE } : null;
+    }
+    return result;
+  }
+  async function exportCompleteScreener(button) {
+    if (completeExportBusy) return null;
+    completeExportBusy = true;
+    const text = (s) => { if (button) { button.textContent = s; button.disabled = true; } };
+    let response = null;
+    try {
+      text('Caricamento universo…');
+      const requestedAt = Date.now(), capital = PG_CAP, errors = [], sourceRows = [], stockLoad = { requestedFilters: [], completeEndpoint: false };
+      await Promise.all([loadSelList(), etfCPronto]);
+      const stockId = raScreener() || [...selList.map].find(([, x]) => x.type === 'SCREENER')?.[0];
+      if (stockId) {
+        stockLoad.screenerId = stockId;
+        stockLoad.url = API + '/' + stockId + '/items/query';
+        try {
+          const r = await fullStockResponse(stockId, stockLoad.url, [], ultimiHdr), j = await r.json();
+          if (!Array.isArray(j.items) || j.cursor) throw new Error('risposta azioni incompleta');
+          const cache = [...fullC].find(([key]) => key.startsWith(stockId + '|') && key.includes('|[]|'))?.[1];
+          const retrievedAt = cache && cache.t || null;
+          sourceRows.push({ name: 'stock_endpoint_unfiltered', type: 'stock', t: retrievedAt, rows: j.items });
+          Object.assign(stockLoad, { completeEndpoint: true, receivedUnique: j.items.length, cursor: j.cursor, retrievedAt, brokerCatalogTotal: null });
+        } catch (e) { errors.push('azioni: ' + String(e && e.message || e)); }
+      } else errors.push('azioni: identificativo screener non disponibile');
+      for (const a of astCache.filter((a) => !a.isUnmounted && (isSelEtf(a) || riaEtfIntera(a)))) {
+        try { await loadAll(a); } catch (e) { errors.push('ETF: ' + String(e && e.message || e)); }
+      }
+      const observedEtfSources = [], observedEtfCoverage = [];
+      for (const a of astCache.filter((a) => !a.isUnmounted && (isSelEtf(a) || riaEtfIntera(a)))) {
+        const id = sid(a) || screenerIdOf(a), received = etfReceived.get(a), rows = baseRows(a) || [];
+        const expected = total(a), currentIds = new Set(rows.filter((r) => r && (r.isin || r.id)).map((r) => String(r.isin || r.id)));
+        observedEtfSources.push({ name: 'ETF.baseRows:' + id, type: 'ETF', t: null, rows });
+        if (received) observedEtfSources.push({ name: 'ETF.receivedRaw:' + id, type: 'ETF', t: received.observedAt, rows: [...received.rows.values()] });
+        observedEtfCoverage.push({ screenerId: id, expectedFromApp: expected, observedUnique: viviDi(a).size,
+          capturedRawUnique: received ? received.rows.size : 0, mergedBaseUnique: currentIds.size,
+          largestRawBatchRows: received ? received.largestBatchRows : null,
+          largestRawBatchUnique: received ? received.largestBatchUnique : null,
+          largestRawBatchWithoutId: received ? received.largestBatchWithoutId : null,
+          observedAt: received ? received.observedAt : null,
+          countGapUnexplained: expected > 0 ? Math.max(0, expected - viviDi(a).size) : null,
+          reconciled: expected > 0 && !!received && received.rows.size === expected && viviDi(a).size === expected });
+      }
+      const etfLoad = { completeEndpoint: !!(etfC && etfC.complete === true && Array.isArray(etfC.allRows) && etfC.allRows.length === etfC.sourceReceived && etfC.sourceReceived >= etfC.sourceTotal),
+        sourceTotal: etfC && etfC.sourceTotal, sourceReceived: etfC && etfC.sourceReceived, cacheVersion: etfC && etfC.v,
+        retrievedAt: etfC && etfC.t, allRowsAvailable: !!(etfC && Array.isArray(etfC.allRows)), observed: observedEtfCoverage };
+      if (observedEtfCoverage.some((x) => x.expectedFromApp > 0 && (!x.reconciled || x.expectedFromApp !== etfC?.sourceTotal))) etfLoad.completeEndpoint = false;
+      if (!etfLoad.completeEndpoint) errors.push('ETF: copertura completa non verificata; inclusi tutti i record disponibili, senza escludere leva/short presenti in allRows');
+      // Fonti meno recenti prima: ogni variante originale viene conservata, senza cancellazioni da campi null.
+      const freshStock = sourceRows.splice(0);
+      for (const [id, e] of selUniM) if (e && Array.isArray(e.items)) sourceRows.push({ name: 'selUniM:' + id, type: 'stock', t: e.t, filters: e.key, rows: e.items });
+      for (const [key, e] of fullC) if (e && Array.isArray(e.items)) sourceRows.push({ name: 'fullC:' + key, type: 'stock', t: e.t, filters: key, rows: e.items });
+      if (etfC) sourceRows.push({ name: etfLoad.allRowsAvailable ? 'etfC.allRows' : 'etfC.rows', type: 'ETF', t: etfC.t, rows: etfC.allRows || etfC.rows || [] });
+      sourceRows.push(...observedEtfSources, ...freshStock);
+      const byIsin = new Map(), sourceCounts = [];
+      const add = (r, source) => {
+        if (!r || !r.isin) return;
+        const isin = String(r.isin), prior = byIsin.get(isin), entry = prior || { isin, type: source.type, raw: {}, variants: [], sources: [] };
+        const raw = exportSnapshot(r), encoded = JSON.stringify(raw);
+        if (!entry.variants.some((v) => v.encoded === encoded)) entry.variants.push({ source: source.name, retrievedAt: source.t || null, raw, encoded });
+        for (const k of Object.keys(raw)) if (raw[k] !== undefined && raw[k] !== null && raw[k] !== '' && (!source.enrichOnly || entry.raw[k] === undefined || entry.raw[k] === null || entry.raw[k] === '')) entry.raw[k] = raw[k];
+        if (!entry.sources.includes(source.name)) entry.sources.push(source.name);
+        if (source.type === 'ETF') entry.type = 'ETF';
+        byIsin.set(isin, entry);
+      };
+      for (const s of sourceRows) {
+        sourceCounts.push({ source: s.name, rows: s.rows.length, retrievedAt: s.t || null, requestOrCacheKey: s.filters || null });
+        for (const r of s.rows) add(r, s);
+      }
+      let rowMapIncluded = 0, rowMapUnclassified = 0;
+      for (const r of rowByIsin.values()) {
+        const known = r && byIsin.get(String(r.isin)), type = isEtfR(r) ? 'ETF' : known ? known.type : r && Object.keys(r).some((k) => k.startsWith('fundamental.')) ? 'stock' : null;
+        if (type) { add(r, { name: 'rowByIsin', type, t: null, enrichOnly: true }); rowMapIncluded++; } else rowMapUnclassified++;
+      }
+      sourceCounts.push({ source: 'rowByIsin', rows: rowByIsin.size, included: rowMapIncluded, unclassifiedExcluded: rowMapUnclassified, retrievedAt: null });
+      text('Verifica catalogo crypto…');
+      const cryptoExport = await cryptoExportCatalog(), cryptoExportTax = cryptoTax;
+      if (!cryptoExport.coverage.completeEndpoint) errors.push('Crypto: catalogo incompleto o scaduto; ' + (cryptoExport.coverage.error || 'conteggio non riconciliato'));
+      sourceCounts.push({ source: cryptoExport.coverage.source, rows:cryptoExport.rows.length, retrievedAt:cryptoExport.coverage.retrievedAt });
+      if (!byIsin.size && !cryptoExport.rows.length) throw new Error('Nessuno strumento disponibile per esportazione');
+      const metadata = { version: COMPLETE_EXPORT_VERSION, requestedAt, snapshotStartedAt: Date.now(), capitalEUR: capital,
+        scope: 'Azioni, ETF e crypto degli endpoint e delle cache osservabili. Copertura per fonte indicata nei conteggi.',
+        cryptoLoad: cryptoExport.coverage, completeAvailableEndpoints: stockLoad.completeEndpoint && etfLoad.completeEndpoint && cryptoExport.coverage.completeEndpoint, completeGlobalBrokerCatalog: false,
+        stockLoad, etfLoad, sourceCounts, errors, deduplication: 'ISIN; varianti originali conservate; cache prima, dati ETF ricevuti prima del merge e endpoint azioni dopo; rowByIsin completa solo campi mancanti. Timestamp osservazione non equivale a pubblicazione del singolo campo',
+        selectionFiltersAppliedToExport: false, selection2StockDefaultMinTurnoverEUR: 10000,
+        selectionState: astCache.filter((a) => isSelEtf(a) || isSelStockAst(a)).map((a) => ({ id: sid(a) || screenerIdOf(a), name: a.props.screener && a.props.screener.name, state: exportSnapshot(restore(a)), serverFilters: exportSnapshot(a.props.filters) })),
+        model: { version: window.__trsortNetUi.version, calibrated: false, predictiveValidation: 'not_validated', validationScope: 'Controlli di aritmetica, dati e integrazione; nessuna prova di accuratezza predittiva PG', type: 'multifactor-mean plus conditional lognormal net payoff',
+          assumptions: 'Stime non calibrate; fiscalita di scenario non verificata: ETF 26% senza quota white-list verificata; azioni dividendi 15% estero ipotizzato poi 26% sul netto frontiera (37.1%), paese/trattato ignoti, nessuna inferenza ISIN, nessun credito/rimborso. Dividendi e base fiscale deterministici. PG: bollo 0.2% annuo sui valori attesi alle scadenze annuali/finali, proporzionale per frazioni anno, costo post-imposte non deducibile pagato a parte senza disinvestimenti simulati. Commissioni acquisto/vendita 1 EUR ciascuna; costo roundtrip dello spread osservato s/(1+s/2), oppure 0.2% ipotizzato. Altri indicatori conservano modello/capitale originali quando previsto.',
+          RA: exportSnapshot(RA), PG_H, sourceCode: { pgNetDistribution: String(pgNetDistribution), pgNormalCdf: String(pgNormalCdf), probGuad: String(probGuad), m2NetRaw: String(m2NetRaw), m2InRaw: String(m2InRaw), raRaw: String(raRaw), pgErr: String(pgErr), sigScen: String(sigScen) } },
+        columns: PERF_COLS.map(({ id, label, key, h, fmt, unit, sortCalc }) => ({ id, label, key, h, fmt, unit, hasCompositeSortKey: !!sortCalc })),
+        indicatorSemantics: { version: 2, values: 'Valori numerici visualizzati; expConv contiene ora la percentuale 0..100, non la chiave di ordinamento delle esportazioni precedenti', sortKeys: 'Chiavi composite e sentinelle solo in indicatorSortKeys, senza unità finanziaria; ordine legacy preservato', details: 'Componenti della cella in indicatorDetails; expDelta è un rapporto, non la perdita del capitale; raTgtR al minimo è categorical_available con valore numerico null' },
+        units: { pgPercent: 'punti percentuali', pgProbability: '0..100 percento', pgEUR: 'euro sul capitale PG', raw: 'unità originali della fonte' },
+        missing: 'null/missing/loading/error conservati; non sostituiti con zero', csv: 'UTF-8 BOM; separatore punto e virgola; decimali virgola; testo formula protetto; JSON lunghi suddivisi in celle da 28000 caratteri' };
+      const righe = []; let yielded = performance.now();
+      for (const entry of [...byIsin.values()].sort((a, b) => a.isin.localeCompare(b.isin))) {
+        if (PG_CAP !== capital) throw new Error('Capitale cambiato durante esportazione: ripeti per ottenere un unico capitale coerente');
+        const r = entry.raw, isin = entry.isin, calculatedAt = Date.now(), indicators = {}, indicatorStatus = {}, indicatorSortKeys = {}, indicatorDetails = {};
+        for (const c of PERF_COLS) {
+          try {
+            const record = exportIndicatorRecord(c, r, calculatedAt);
+            indicators[c.id] = record.value; indicatorStatus[c.id] = record.status;
+            if (c.sortCalc) indicatorSortKeys[c.id] = record.sortKey;
+            if (record.details !== null) indicatorDetails[c.id] = record.details;
+          } catch (e) { indicators[c.id] = null; indicatorStatus[c.id] = 'error: ' + String(e && e.message || e); }
+        }
+        const x = exportTry(() => m2In(r)), ra = exportTry(() => { const e = raStima(r); return e ? { ...e, evaluatedTYears: [1, 2, 3, 4, 5].map((n) => typeof e.T === 'function' ? e.T(n) : null) } : e; });
+        const pg = {};
+        for (let k = 0; k < PG_H.length; k++) {
+          const [h, label] = PG_H[k], key = ['1w', '1m', '3m', '1y', '3y', '5y'][k];
+          try {
+            const z = probGuad(r, h), n = m2Net(r, h), ok = z && Number.isFinite(z.g) && Number.isFinite(z.v);
+            pg[key] = { horizonYears: h, label, status: ok ? 'conditional_uncalibrated' : z === undefined ? 'loading_or_unavailable' : 'missing', reason: ok ? null : z && z.why || n && n.why || 'input non disponibile',
+              meanNetEUR: ok ? z.g * capital / 100 : null, meanNetPct: ok ? z.g : null, probabilityProfitPct: ok ? z.v : null,
+              medianNetEUR: ok ? z.median * capital / 100 : null, medianNetPct: ok ? z.median : null,
+              p10NetEUR: ok ? z.p10 * capital / 100 : null, p10NetPct: ok ? z.p10 : null, p90NetEUR: ok ? z.p90 * capital / 100 : null, p90NetPct: ok ? z.p90 : null,
+              input: ok ? { grossMedian: n.pgGrossMean * Math.exp(-z.den * z.den / 2), grossMean: n.pgGrossMean, taxBasis: n.pgMeanTaxBasis, sigma: z.den, capital, taxRate: n.tGain, taxScenario: n.pgTaxScenario, spread: n.pgSpread, quotedSpread: n.pgQuotedSpread, spreadObserved: n.pgSpreadObserved, buyFee: 1, sellFee: 1, deductibleFees: !x.etf, postTaxCost: z.postTaxCost } : null,
+              details: ok ? exportSnapshot(z) : null };
+          } catch (e) { pg[key] = { horizonYears: h, label, status: 'error', reason: String(e && e.message || e) }; }
+        }
+        const tk = liveTk.get(isin), p = perf[isin];
+        righe.push({ isin, assetType: entry.type, name: r.name || r['core.shortName'] || r['instrument.name'] || null, capitalEUR: capital, modelVersion: window.__trsortNetUi.version,
+          predictiveValidation: 'not_validated', calculatedAt, sourceNames: entry.sources, quoteMarketTimestamp: tk && tk.tt || null, quoteRetrievedAt: tk && tk.t || null, performanceRetrievedAt: p && p.t || null,
+          liveExecutableQuote: exportSnapshot(pgExecutableQuotes.get(isin)), liveMargin: exportSnapshot(pgLiveScenario(r)), livePricePerformance: Object.fromEntries([1/12,.25,1,3].map(h => [h, exportSnapshot(pgLiveScenario(r,h))])), dataQuality: qualityFlags(r), historicalPerformanceStatus: Object.fromEntries(['y3', 'y5'].map((key) => [key, historyQuarantine(r, key, p, trC[isin]) || 'not_rejected_by_history_guard'])),
+          raw: r, rawVariants: entry.variants.map(({ source, retrievedAt, raw }) => ({ source, retrievedAt, raw })), indicators, indicatorStatus, indicatorSortKeys, indicatorDetails, pg,
+          inputs: { m2In: x, ra, perf: exportSnapshot(p), liveQuote: exportSnapshot(tk), trend: exportSnapshot(trC[isin]), etfHistory: exportSnapshot(etfH[isin]), etfLookthrough: exportSnapshot(etfLtC[isin]), external: exportSnapshot(estC[isin]), analysts: exportSnapshot(fwdC[isin]) } });
+        if (performance.now() - yielded > 20) { text('Calcolo CSV ' + righe.length + '/' + byIsin.size + '…'); await respiro(); yielded = performance.now(); }
+      }
+      const collisionIndices = new Map(righe.map((r,i) => [r.isin,i]));
+      for (const row of cryptoExport.rows) {
+        if (PG_CAP !== capital || cryptoTax !== cryptoExportTax) throw new Error('Capitale o fiscalità cambiati durante esportazione');
+        const result = cryptoExportRow(row, capital, cryptoExportTax, Date.now());
+        if (collisionIndices.has(row.isin)) {
+          const index = collisionIndices.get(row.isin), other = righe[index];
+          result.alternateReportedAsset = [other];
+          errors.push('Identità in più cataloghi per ' + row.isin + ': conservate entrambe le rappresentazioni');
+          righe[index] = result;
+        } else righe.push(result);
+        if (performance.now() - yielded > 20) { await respiro(); yielded = performance.now(); }
+      }
+      metadata.snapshotFinishedAt = Date.now(); metadata.uniqueISIN = righe.length;
+      metadata.countsByType = righe.reduce((a, r) => { a[r.assetType] = (a[r.assetType] || 0) + 1; return a; }, {});
+      try { metadata.model.sourceCodeSHA256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(metadata.model.sourceCode))))).map((b) => b.toString(16).padStart(2, '0')).join(''); } catch (e) { metadata.model.sourceCodeSHA256 = null; }
+      const id = 'exp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+      text('Salvataggio CSV…');
+      response = await new Promise((resolve, reject) => {
+        let timer = null;
+        const armTimeout = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => { removeEventListener('message', receive); reject(new Error('Host locale: nessuna conferma o avanzamento da 10 minuti; controlla la cartella esportazioni prima di ripetere')); }, 600000);
+        };
+        const receive = (ev) => {
+          const d = ev.data && ev.data.__trsortDatiR;
+          if (ev.source !== window || ev.origin !== location.origin || !d || d.id !== id) return;
+          if (d.progress) {
+            armTimeout();
+            if (d.progress.phase === 'finish') text('Creazione CSV/JSON…');
+            else if (Number.isInteger(d.progress.rows) && d.progress.rows >= 0) text('Salvataggio CSV ' + d.progress.rows + '/' + righe.length + '…');
+            return;
+          }
+          if (!d.r || typeof d.r.ok !== 'boolean') return;
+          clearTimeout(timer); removeEventListener('message', receive); resolve(d.r);
+        };
+        addEventListener('message', receive);
+        armTimeout();
+        window.postMessage({ __trsortDati: { kind: 'complete-screener-export', id, metadata, righe } }, location.origin);
+      });
+      if (!response || !response.ok) throw new Error(response && response.err || 'Salvataggio non confermato');
+      if (button) { button.textContent = 'CSV salvato · ' + response.righe; button.title = response.csvPath + '\n' + response.jsonPath + '\n' + (metadata.completeAvailableEndpoints ? 'Endpoint disponibili caricati per intero; catalogo globale non certificato.' : 'COPERTURA PARZIALE: consulta metadata/errori nel file.'); }
+      window.__trsortLastCompleteExport = response;
+      return response;
+    } catch (e) {
+      const err = String(e && e.message || e);
+      if (button) { button.textContent = 'CSV: riprova'; button.title = err; }
+      window.__trsortLastCompleteExport = { ok: false, err };
+      return { ok: false, err };
+    } finally { completeExportBusy = false; if (button) button.disabled = false; }
+  }
+  window.__trsortEsportaCompleto = () => exportCompleteScreener(document.querySelector('[data-complete-export]'));
+
   let expT = 0;
   async function esportaEtf() {
     if (Date.now() - expT < 25 * 60e3 || /iPhone|iPad|Android/i.test(navigator.userAgent) || !etfCUso()) return 0;
@@ -7331,7 +8711,9 @@
         if (k && (liveIds.has(k) || SORT_AS[k] || PERF_IDS.has(k))) applyView(ast, true);
       }
     }
-    if ((perfDirty || etfHDirty) && Date.now() - lastPerfApply > 8000) {
+    pgSyncStreams();
+    const pgLiveActive = [...state].some(([a, st]) => !a.isUnmounted && /^pg(?:LiveMargin|1w|1m|3m|1y|3y|5y)$/.test(st.key || ''));
+    if ((perfDirty || etfHDirty) && Date.now() - lastPerfApply > (pgLiveActive ? 1500 : 8000)) {
       perfDirty = false;
       etfHDirty = false;
       lastPerfApply = Date.now();
@@ -7367,5 +8749,422 @@
     m2Bump++;
     for (const [ast] of state) if (!ast.isUnmounted && (isSelEtf(ast) || isRiaEtf(ast))) applyView(ast, true);
   });
+  // Crypto: independent from equity fundamentals and the 252-session stock volatility.
+  // Conditional, uncalibrated model. Explicit priors/decay, no promise of stable profit.
+  const CRYPTO_MODEL_VERSION = 'crypto-shrinkage-walkforward-2026-12-09.2';
+  const CRYPTO_YEAR_MS = 365.25 * 86400000;
+  const cryptoModelMemo = new WeakMap();
+  function cryptoModelSeries(history, now) {
+    if (!Array.isArray(history)) return [];
+    const days = new Map();
+    for (const p of history) {
+      const x = Number(p && p.x), c = Number(p && p.c);
+      if (!Number.isFinite(x) || !Number.isFinite(c) || !(c > 0) || !(x > 0) || x > now + 60000) continue;
+      const day = Math.floor(x / 86400000), old = days.get(day);
+      if (!old || x > old.x) days.set(day, { x, c });
+    }
+    return [...days.values()].sort((a, b) => a.x - b.x);
+  }
+  function cryptoFit(points) {
+    if (!points || points.length < 60) return null;
+    const last = points[points.length - 1].x;
+    const a = points.filter((p) => p.x >= last - 2 * CRYPTO_YEAR_MS);
+    if (a.length < 60) return null;
+    const T = (a[a.length - 1].x - a[0].x) / CRYPTO_YEAR_MS;
+    if (T < 180 / 365.25) return null;
+    const increments = [];
+    for (let i = 1; i < a.length; i++) {
+      const dt = (a[i].x - a[i - 1].x) / CRYPTO_YEAR_MS;
+      if (!(dt > 0) || dt > 32 / 365.25) return null;
+      const lr = Math.log(a[i].c / a[i - 1].c);
+      // Do not remove crypto crashes or integer-ratio rallies as equity splits.
+      if (!Number.isFinite(lr) || Math.abs(lr) > Math.log(100)) return null;
+      increments.push({ lr, dt, x: a[i].x });
+    }
+    const logDrift = increments.reduce((s, p) => s + p.lr, 0) / T;
+    const variance = increments.reduce((s, p) => s + (p.lr - logDrift * p.dt) ** 2, 0) / T;
+    let ewNum = 0, ewDen = 0;
+    for (const p of increments) {
+      const weight = Math.exp(-Math.LN2 * (last - p.x) / (90 * 86400000));
+      ewNum += weight * (p.lr - logDrift * p.dt) ** 2;
+      ewDen += weight * p.dt;
+    }
+    const recentVariance = ewDen > 0 ? ewNum / ewDen : variance;
+    const vol = Math.sqrt(Math.max(variance, recentVariance));
+    const meanRate = logDrift + variance / 2;
+    const se2 = variance / T, priorVariance = 0.25 ** 2;
+    const weight = priorVariance / (priorVariance + se2);
+    const mean = meanRate * weight;
+    const posteriorVariance = se2 * weight;
+    let peak = 0, drawdown = 0;
+    for (const p of a) { peak = Math.max(peak, p.c); drawdown = Math.max(drawdown, 1 - p.c / peak); }
+    return { mean, meanRate, weight, posteriorVariance, vol, variance, recentVariance,
+      observations: a.length, spanYears: T, maxDrawdown: drawdown, start: a[0].x, end: last };
+  }
+  function cryptoWalkForward(points) {
+    // Non-overlapping 28-day holdouts; each prediction uses only its training prefix.
+    let lossModel = 0, lossBaseline = 0, folds = 0;
+    const decay = 0.5;
+    let nextAt = points[0].x + CRYPTO_YEAR_MS;
+    for (let i = 60; i < points.length - 1; i++) {
+      if (points[i].x < nextAt) continue;
+      let j = i + 1;
+      while (j < points.length && points[j].x < points[i].x + 28 * 86400000) j++;
+      if (j === points.length) break;
+      const fit = cryptoFit(points.slice(0, i + 1));
+      if (!fit) continue;
+      const h = (points[j].x - points[i].x) / CRYPTO_YEAR_MS;
+      const predicted = Math.expm1(fit.mean * decay * (1 - Math.exp(-h / decay)));
+      const actual = points[j].c / points[i].c - 1;
+      if (!Number.isFinite(predicted) || !Number.isFinite(actual)) continue;
+      lossModel += (actual - predicted) ** 2;
+      lossBaseline += actual ** 2;
+      folds++;
+      nextAt = points[j].x;
+      i = j - 1;
+    }
+    const improvement = lossBaseline > 0 ? 1 - lossModel / lossBaseline : null;
+    const enabled = folds >= 8 && improvement !== null && improvement >= 0.05;
+    return { folds, meanSquaredError: folds ? lossModel / folds : null,
+      baselineMeanSquaredError: folds ? lossBaseline / folds : null,
+      improvement, signalEnabled: enabled,
+      meaning: 'Walk-forward selection check, not independent probability calibration' };
+  }
+  function cryptoForecast(row, h, capital, options = {}) {
+    const now = Number.isFinite(options.now) ? options.now : Date.now();
+    const no = (reason) => ({ status: 'unavailable', reason, modelVersion: CRYPTO_MODEL_VERSION });
+    if (!row || !Number.isFinite(h) || h <= 0 || !Number.isFinite(capital) || capital <= 2) return no('Capitale o orizzonte non validi');
+    const taxRate = options.taxRate;
+    if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 1) return no('Aliquota fiscale crypto non confermata');
+    const price = Number(row.price), quoteAt = Number(row.quoteAt), bid = Number(row.bid), ask = Number(row.ask);
+    if (!(price > 0) || !Number.isFinite(price) || !(quoteAt > 0) || !Number.isFinite(quoteAt) || quoteAt > now + 60000 || now - quoteAt > 15 * 60000) return no('Quotazione crypto mancante, scaduta o futura');
+    if (!Number.isFinite(bid) || !Number.isFinite(ask) || !(bid > 0) || ask < bid) return no('Spread bid/ask osservato non disponibile');
+    const freshTime = (t) => Number.isFinite(t) && t > 0 && t <= now + 60000 && now - t <= 15 * 60000;
+    if (!freshTime(row.bidAt) || !freshTime(row.askAt) || Math.abs(row.bidAt - row.askAt) > 60000) return no('Orari bid/ask mancanti, scaduti o non allineati');
+    if (![row.quoteCurrency, row.bidCurrency, row.askCurrency, row.historyCurrency].every((c) => c === 'EUR')) return no('Valuta EUR di quotazioni e storico non verificata');
+    if (typeof row.quoteExchange !== 'string' || !row.quoteExchange || row.historyExchange !== row.quoteExchange) return no('Borsa di quotazioni e storico non congruente');
+    const markPrice = (ask + bid) / 2, markAt = Math.min(row.bidAt, row.askAt);
+    const quotedSpread = (ask - bid) / markPrice;
+    const spread = 1 - bid / ask; // actual buy-at-ask/sell-at-bid round-trip loss
+    if (!(spread >= 0 && spread < 1)) return no('Spread bid/ask non valido');
+    if (!Array.isArray(row.history)) return no('Storico non disponibile');
+    const historyKey = row.history, lastRaw = historyKey[historyKey.length - 1] || {};
+    const fingerprint = [markPrice, markAt, historyKey.length, lastRaw.x, lastRaw.c, Math.floor(now / 60000)].join('|');
+    let cached = cryptoModelMemo.get(historyKey);
+    if (!cached || cached.fingerprint !== fingerprint) {
+      const historical = cryptoModelSeries(historyKey, now), historyEnd = historical.length ? historical[historical.length - 1].x : null;
+      const points = cryptoModelSeries([...historical, { x: markAt, c: markPrice }], now);
+      const fit = historyEnd && now - historyEnd <= 14 * 86400000 ? cryptoFit(points) : null;
+      cached = { fingerprint, points, fit, historyEnd, validation: fit ? cryptoWalkForward(points) : null };
+      cryptoModelMemo.set(historyKey, cached);
+    }
+    const { points, fit, validation } = cached;
+    if (points.length < 60 || now - points[points.length - 1].x > 14 * 86400000) return no('Storico insufficiente o non recente');
+    if (!fit) return no('Servono almeno 180 giorni, 60 osservazioni e uno storico coerente');
+    // Historical drift only enters when it beats the same zero-return baseline in holdouts.
+    const meanRate = validation.signalEnabled ? fit.mean : 0;
+    const decayYears = 0.5, exposure = decayYears * (1 - Math.exp(-h / decayYears));
+    const uncertainty = fit.posteriorVariance * exposure * exposure;
+    const sigma = Math.sqrt(fit.vol * fit.vol * h + uncertainty);
+    const annualStamp = Number.isFinite(options.annualStamp) ? options.annualStamp : 0.002;
+    if (annualStamp < 0 || annualStamp > 0.1) return no('Ipotesi di bollo non valida');
+    const grossMean = Math.exp(meanRate * exposure);
+    // Simplified bollo/IVCA provision on initial capital, charged once after capital-gains tax.
+    // Actual wealth-tax base/average balances require the broker's tax statement.
+    const postTaxCost = annualStamp * h;
+    const grossMedian = grossMean * Math.exp(-sigma * sigma / 2);
+    const result = pgNetDistribution({ grossMedian, taxBasis: 1, sigma, capital, taxRate,
+      spread, buyFee: 1, sellFee: 1, deductibleFees: options.deductibleFees === true, postTaxCost });
+    if (!result) return no('Distribuzione non calcolabile per questi dati');
+    const expected = result.meanNet * 100, p10 = result.p10Net * 100;
+    const relativeRisk = fit.vol <= 0.4 ? 'Volatilità relativamente bassa' : fit.vol <= 0.8 ? 'Volatilità elevata' : 'Volatilità molto elevata';
+    let peak = 0, fullDrawdown = 0;
+    for (const p of points) { peak = Math.max(peak, p.c); fullDrawdown = Math.max(fullDrawdown, 1 - p.c / peak); }
+    return { status: 'conditional_uncalibrated', reason: null, modelVersion: CRYPTO_MODEL_VERSION,
+      pricePerformancePct: (grossMean * markPrice / ask - 1) * 100,
+      pricePerformanceBasis: 'Cumulativa condizionata: prezzo mid futuro atteso / ask attuale - 1; tasse e commissioni escluse; non calibrata',
+      meanNetPct: expected, meanNetEUR: result.meanNetEur, probabilityProfitPct: result.probabilityProfit * 100,
+      medianNetPct: result.medianNet * 100, medianNetEUR: result.medianNetEur,
+      p10NetPct: p10, p10NetEUR: result.p10Net * capital, p90NetPct: result.p90Net * 100,
+      volatilityPct: fit.vol * 100, maxDrawdownPct: fullDrawdown * 100,
+      drawdownWindow: { start: points[0].x, end: points[points.length - 1].x, scope: 'Tutto lo storico disponibile, incluso ultimo mid bid/ask' },
+      spreadPct: quotedSpread * 100, quotedSpreadPct: quotedSpread * 100, roundTripCostPct: spread * 100,
+      liquidity: 'Volume/profondità non disponibili: lo spread non certifica la liquidità',
+      stability: relativeRisk + '; nessun guadagno stabile garantito',
+      source: { provider: 'Trade Republic', quoteAt, bidAt: row.bidAt, askAt: row.askAt, markPrice, markAt,
+        currency: 'EUR', exchange: row.quoteExchange, historyRetrievedAt: row.historyRetrievedAt || null,
+        historyStart: points[0].x, historyEnd: cached.historyEnd, observations: points.length },
+      model: { method: 'Shrinkage toward zero + time-decaying drift selected by walk-forward + conditional lognormal payoff',
+        calibrated: false, fit, validation, meanRateUsed: meanRate, decayYears, sigma, grossMean, annualStamp,
+        postTaxCostFraction: postTaxCost, stampProvisionEUR: postTaxCost * capital, expectedCapitalGainsTaxEUR: result.expectedTax * capital,
+        stampBasis: 'Capitale iniziale costante × aliquota annua × anni; accantonamento semplificato, non rendiconto fiscale',
+        roundTripSpreadFraction: spread, quotedMidSpreadFraction: quotedSpread,
+        taxRate, capital, horizonYears: h, commissionBuy: 1, commissionSell: 1,
+        feesDeductible: options.deductibleFees === true, priorAnnualDriftSD: 0.25,
+        riskEWMAHalfLifeDays: 90, annualizationDays: 365.25, calculatedAt: now,
+        assumptions: 'Long-horizon drift reverts to zero; lognormal tails can understate crypto crashes. No staking income, no loss-credit carryforward, no liquidity guarantee.' } };
+  }
+
+  // Scheda crypto locale allo Screener: nessuna scrittura a watchlist o ordini del broker.
+  const CRYPTO_UI_VERSION = 'crypto-screener-2026-12-09.2';
+  const CRYPTO_TAX_SOURCE = 'https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:legge:2024-12-30;207!vig=2026-12-09~art1';
+  const CRYPTO_HOLDING_TAX_SOURCE = 'https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:decreto.legge:2011-12-06;201!vig=2026-12-09~art19';
+  const CRYPTO_UI_H = [[7 / 365.25, '7 giorni'], [1 / 12, '1 mese'], [0.25, '3 mesi'], [1, '1 anno'], [3, '3 anni'], [5, '5 anni']];
+  const CRYPTO_PRICE_H = [[1 / 12, '1M'], [0.25, '3M'], [1, '1A'], [3, '3A']];
+  const cryptoRows = new Map();
+  let cryptoCatalog = { complete: false, count: 0, t: 0 }, cryptoActiveWidget = null, cryptoPanel = null;
+  let cryptoBusy = false, cryptoLastRun = 0, cryptoPaintAt = 0, cryptoPaintVersion = 0, cryptoPaintedVersion = -1;
+  let cryptoPaintCapital = null;
+  let cryptoHorizon = 3, cryptoTax = 0.33, cryptoError = '', cryptoLoaded = false;
+  try { const v = localStorage.getItem('trsort.crypto.tax'); if (v !== null && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 1) cryptoTax = Number(v); } catch (e) { /* memoria disponibile */ }
+  function cryptoDb() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('trsort-crypto', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('coins');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+  async function cryptoCacheLoad() {
+    try {
+      const db = await cryptoDb();
+      const values = await new Promise((resolve, reject) => { const r = db.transaction('coins').objectStore('coins').getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      db.close();
+      for (const r of values || []) {
+        if (r && r.__catalog) cryptoCatalog = r.__catalog;
+        else if (r && /^XF000/.test(r.isin || '')) cryptoRows.set(r.isin, r);
+      }
+    } catch (e) { cryptoError = 'Cache crypto non disponibile: ' + String(e && e.message || e); }
+    cryptoLoaded = true; cryptoPaintVersion++;
+  }
+  async function cryptoCacheSave(row, key) {
+    try {
+      const db = await cryptoDb();
+      await new Promise((resolve, reject) => { const tx = db.transaction('coins', 'readwrite'); tx.objectStore('coins').put(row, key || row.isin); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+      db.close();
+    } catch (e) { cryptoError = 'Salvataggio cache crypto non riuscito: ' + String(e && e.message || e); }
+  }
+  async function cryptoFetchCatalog() {
+    const found = new Map(), pages = new Set();
+    for (let page = 1; ; page++) {
+      const response = await q({ type: 'neonSearch', data: { q: '', page, pageSize: 50, filter: [{ key: 'type', value: 'crypto' }, { key: 'jurisdiction', value: 'IT' }] } }, 10000);
+      if (!response || !Array.isArray(response.results)) throw new Error('Catalogo crypto incompleto: pagina ' + page + ' senza risposta');
+      const results = response.results;
+      if (!results.length) return [...found.values()];
+      const signature = results.map((r) => String(r && r.isin || '')).join('|');
+      if (pages.has(signature)) throw new Error('Catalogo crypto incompleto: pagina ripetuta');
+      pages.add(signature);
+      const before = found.size;
+      for (const r of results) if (r && /^XF000/.test(String(r.isin || ''))) found.set(String(r.isin), { isin: String(r.isin), name: String(r.name || r.shortName || r.isin), assetType: 'crypto' });
+      if (found.size === before) throw new Error('Catalogo crypto incompleto: nessun avanzamento tra le pagine');
+    }
+  }
+  function cryptoCurrencyEvidence(entries) {
+    const fields = [], currencies = new Set(); let invalid = false;
+    for (const [source, payload] of entries) for (const field of ['currencyId', 'currency']) {
+      const raw = payload && payload[field];
+      if (raw === undefined || raw === null) continue;
+      // Observed native homeInstrumentExchange schema (09/12/2026): currency:{id:'EUR',name:...}.
+      // This metadata is admitted only by the caller's exact ISIN + exchange match.
+      const nested = field === 'currency' && typeof raw === 'object' && !Array.isArray(raw);
+      const code = nested ? raw.id : raw;
+      if (typeof code !== 'string' || !/^[A-Z]{3}$/.test(code.trim().toUpperCase())) { invalid = true; continue; }
+      const value = code.trim().toUpperCase(); fields.push({ source, field: nested ? 'currency.id' : field, value }); currencies.add(value);
+    }
+    return { currency: !invalid && currencies.size === 1 ? [...currencies][0] : null, fields, conflict: invalid || currencies.size > 1 };
+  }
+  function cryptoResponseExchange(payload, requested) {
+    const observed = [payload && payload.exchangeId, payload && payload.exchange].filter((v) => v !== undefined && v !== null);
+    return observed.every((v) => typeof v === 'string' && v === requested) ? requested : null;
+  }
+  async function cryptoFetchRow(row, force = false) {
+    const now = Date.now();
+    let exchange = row.exchange || 'TIB';
+    let ticker = await q({ type: 'ticker', id: row.isin + '.' + exchange }, 6000);
+    let home = row.homeExchangeMetadata && now - row.homeExchangeMetadata.retrievedAt < 3600e3 ? row.homeExchangeMetadata.payload : null;
+    if (!home || !ticker || !ticker.last) {
+      home = await q({ type: 'homeInstrumentExchange', id: row.isin }, 5000);
+      if (home && typeof home.exchangeId === 'string') row.homeExchangeMetadata = { source: 'Trade Republic homeInstrumentExchange', requestId: row.isin, retrievedAt: Date.now(), payload: { exchangeId: home.exchangeId, currencyId: home.currencyId, currency: home.currency } };
+    }
+    if ((!ticker || !ticker.last) && home && home.exchangeId && home.exchangeId !== exchange) {
+      exchange = home.exchangeId; ticker = await q({ type: 'ticker', id: row.isin + '.' + exchange }, 6000);
+    }
+    const sameExchangeMetadata = home && home.exchangeId === exchange ? home : null;
+    if (ticker && ticker.last && cryptoResponseExchange(ticker, exchange)) {
+      const px = Number(ticker.last.price), time = Number(ticker.last.time);
+      if (Number.isFinite(px) && px > 0 && Number.isFinite(time) && time > 1e12 && time <= now + 60000 && (!row.quoteAt || time >= row.quoteAt)) {
+        row.price = px; row.quoteAt = time; row.quoteRetrievedAt = now;
+        const bid = Number(ticker.bid && ticker.bid.price), ask = Number(ticker.ask && ticker.ask.price);
+        const bidAt = Number(ticker.bid && ticker.bid.time), askAt = Number(ticker.ask && ticker.ask.time);
+        row.bid = Number.isFinite(bid) && bid > 0 ? bid : null;
+        row.ask = Number.isFinite(ask) && ask >= bid && ask > 0 ? ask : null;
+        row.bidAt = Number.isFinite(bidAt) && bidAt > 1e12 ? bidAt : null;
+        row.askAt = Number.isFinite(askAt) && askAt > 1e12 ? askAt : null;
+        const evidence = {};
+        for (const side of ['last', 'bid', 'ask']) evidence[side] = cryptoCurrencyEvidence([['ticker.' + side, ticker[side]], ['ticker', ticker], ['homeInstrumentExchange:' + exchange, sameExchangeMetadata]]);
+        row.quoteCurrency = evidence.last.currency; row.bidCurrency = evidence.bid.currency; row.askCurrency = evidence.ask.currency;
+        row.quoteExchange = exchange; row.exchange = exchange;
+        row.quoteProvenance = { source: 'Trade Republic ticker', requestId: row.isin + '.' + exchange, responseExchange: ticker.exchangeId || ticker.exchange || null, retrievedAt: now, currencyEvidence: evidence };
+      }
+    }
+    const historyCompatible = row.historyExchange === exchange && row.historyCurrency === 'EUR';
+    const historyDue = !historyCompatible || !Array.isArray(row.history) || !row.history.length || now - (row.historyRetrievedAt || 0) > 24 * 3600e3;
+    if (historyDue && (force || !row.historyCheckedAt || now - row.historyCheckedAt >= 5 * 60000)) {
+      // Richieste grezze sulla STESSA borsa: niente fallback di borsa nascosto in aggr o pulizia dei crolli crypto.
+      const ranges = ['5y', '1y'];
+      const responses = await Promise.all(ranges.map((range) => q({ type: 'aggregateHistoryLight', range, id: row.isin + '.' + exchange }, 10000)));
+      const points = new Map(), provenance = [];
+      responses.forEach((response, i) => {
+        if (!response || !Array.isArray(response.aggregates) || !cryptoResponseExchange(response, exchange)) return;
+        const evidence = cryptoCurrencyEvidence([['aggregateHistoryLight:' + ranges[i], response], ['homeInstrumentExchange:' + exchange, sameExchangeMetadata]]);
+        if (evidence.currency !== 'EUR') return;
+        provenance.push({ source: 'Trade Republic aggregateHistoryLight', requestId: row.isin + '.' + exchange, range: ranges[i], responseExchange: response.exchangeId || response.exchange || null, currencyEvidence: evidence, retrievedAt: Date.now() });
+        for (const point of response.aggregates) {
+          const x = Number(point && point.time), c = Number(point && point.close);
+          if (Number.isFinite(x) && x > 0 && x <= now + 60000 && Number.isFinite(c) && c > 0) points.set(x, { x, c });
+        }
+      });
+      if (points.size) {
+        row.history = [...points.values()].sort((a, b) => a.x - b.x); row.historyRetrievedAt = Date.now();
+        row.historyExchange = exchange; row.historyCurrency = 'EUR'; row.historyProvenance = provenance;
+      } else if (!historyCompatible) {
+        row.history = []; row.historyExchange = null; row.historyCurrency = null; row.historyProvenance = [];
+      }
+      row.historyCheckedAt = Date.now();
+    }
+    row.checkedAt = Date.now(); cryptoPaintVersion++;
+    await cryptoCacheSave(row);
+  }
+  async function cryptoRefresh(force = false) {
+    if (cryptoBusy || !cryptoLoaded || !cryptoActiveWidget || document.hidden) return;
+    if (!ensureWs()) { cryptoError = 'Connessione dati Trade Republic in attesa'; cryptoPaintVersion++; return; }
+    if (!force && Date.now() - cryptoLastRun < 20000) return;
+    cryptoBusy = true; cryptoLastRun = Date.now(); cryptoError = ''; cryptoPaintVersion++;
+    try {
+      if (force || !cryptoCatalog.complete || Date.now() - (cryptoCatalog.t || 0) > 6 * 3600e3) {
+        const catalog = await cryptoFetchCatalog(), ids = new Set(catalog.map((r) => r.isin));
+        for (const r of catalog) cryptoRows.set(r.isin, Object.assign({}, cryptoRows.get(r.isin) || {}, r));
+        cryptoCatalog = { complete: true, count: catalog.length, t: Date.now(), isins: [...ids], source: 'Trade Republic neonSearch crypto, jurisdiction IT', endpointOnly: true };
+        await cryptoCacheSave({ __catalog: cryptoCatalog }, '__catalog'); cryptoPaintVersion++;
+      }
+      const rows = [...cryptoRows.values()].filter((r) => !cryptoCatalog.isins || cryptoCatalog.isins.includes(r.isin));
+      let next = 0;
+      const worker = async () => { while (next < rows.length && cryptoActiveWidget) { const row = rows[next++]; try { await cryptoFetchRow(row, force); } catch (e) { row.error = String(e && e.message || e); cryptoPaintVersion++; } } };
+      await Promise.all([worker(), worker(), worker()]);
+    } catch (e) { cryptoCatalog.complete = false; cryptoError = String(e && e.message || e); }
+    finally { cryptoBusy = false; cryptoPaintVersion++; }
+  }
+  function cryptoRank(rows, h, capital, taxRate, now = Date.now()) {
+    return rows.map((row) => {
+      let result;
+      try { result = typeof cryptoForecast === 'function' ? cryptoForecast(row, h, capital, { taxRate, now }) : { status: 'unavailable', reason: 'Modello crypto non disponibile' }; }
+      catch (e) { result = { status: 'error', reason: String(e && e.message || e) }; }
+      return { row, result };
+    }).sort((a, b) => {
+      const av = a.result && a.result.meanNetEUR, bv = b.result && b.result.meanNetEUR;
+      if (Number.isFinite(av) && Number.isFinite(bv)) return bv - av || a.row.name.localeCompare(b.row.name, 'it');
+      return Number.isFinite(av) ? -1 : Number.isFinite(bv) ? 1 : a.row.name.localeCompare(b.row.name, 'it');
+    });
+  }
+  function cryptoClose() {
+    if (cryptoActiveWidget) cryptoActiveWidget.classList.remove('trsortCryptoOpen');
+    cryptoActiveWidget = null;
+    if (cryptoPanel) cryptoPanel.hidden = true;
+    document.body.classList.remove('trsortCryptoMode');
+    document.querySelectorAll('[data-trsort-crypto-tab]').forEach((b) => b.setAttribute('aria-selected', 'false'));
+  }
+  function cryptoOpen(widget) {
+    cryptoClose(); cryptoActiveWidget = widget; widget.classList.add('trsortCryptoOpen'); document.body.classList.add('trsortCryptoMode');
+    cryptoPanel.hidden = false;
+    const tab = widget.querySelector('[data-trsort-crypto-tab]'); if (tab) tab.setAttribute('aria-selected', 'true');
+    cryptoPaintVersion++; cryptoLayout(); cryptoPaint(); cryptoRefresh().catch(() => {});
+  }
+  function cryptoLayout() {
+    if (!cryptoPanel || !cryptoActiveWidget) return;
+    if (!cryptoActiveWidget.isConnected) { cryptoClose(); return; }
+    const widgetRect = cryptoActiveWidget.getBoundingClientRect(), group = cryptoActiveWidget.querySelector('[role="radiogroup"]');
+    const top = group ? group.getBoundingClientRect().bottom + 7 : widgetRect.top + 90;
+    Object.assign(cryptoPanel.style, { top: Math.max(50, top) + 'px', left: Math.max(8, widgetRect.left + 8) + 'px', width: Math.max(320, Math.min(innerWidth - 16, widgetRect.width - 16)) + 'px', height: Math.max(220, innerHeight - top - 25) + 'px' });
+  }
+  function cryptoPaint() {
+    if (!cryptoPanel || !cryptoActiveWidget || cryptoPaintedVersion === cryptoPaintVersion && cryptoPaintCapital === PG_CAP && Date.now() - cryptoPaintAt < 20000) return;
+    cryptoPaintAt = Date.now(); cryptoPaintedVersion = cryptoPaintVersion; cryptoPaintCapital = PG_CAP;
+    const rows = [...cryptoRows.values()].filter((r) => !cryptoCatalog.isins || cryptoCatalog.isins.includes(r.isin));
+    const ranked = cryptoRank(rows, CRYPTO_UI_H[cryptoHorizon][0], PG_CAP, cryptoTax), calculated = ranked.filter((z) => Number.isFinite(z.result && z.result.meanNetEUR)).length;
+    cryptoPanel.querySelector('[data-crypto-status]').textContent = (cryptoBusy ? 'Aggiornamento… ' : '') + rows.length + ' crypto · ' + calculated + ' stime disponibili · ' + (cryptoCatalog.complete ? 'catalogo endpoint completo' : 'catalogo non verificato') + (cryptoError ? ' · ' + cryptoError : '');
+    const cap = cryptoPanel.querySelector('[data-crypto-capital]'); if (document.activeElement !== cap) cap.value = String(PG_CAP);
+    const fmt = (v, suffix = '', digits = 2) => Number.isFinite(v) ? v.toLocaleString('it-IT', { minimumFractionDigits: digits, maximumFractionDigits: digits }) + suffix : 'n.d.';
+    const body = cryptoPanel.querySelector('tbody'), fragment = document.createDocumentFragment();
+    ranked.forEach(({ row, result: z }, index) => {
+      const tr = el('tr');
+      const stability = z && z.stability;
+      const stabilityText = typeof stability === 'string' ? stability : stability && (stability.label || stability.description) || 'non verificata';
+      const vals = [index + 1, row.name, row.isin, fmt(row.price, row.quoteCurrency === 'EUR' ? ' €' : row.quoteCurrency ? ' ' + row.quoteCurrency : ' (valuta n.d.)', 4), fmt(z && z.meanNetEUR, ' €'), fmt(z && z.meanNetPct, '%'), fmt(z && z.probabilityProfitPct, '%'), fmt(z && z.p10NetPct, '%'), fmt(z && z.volatilityPct, '%'), fmt(z && z.maxDrawdownPct, '%'), fmt(z && z.spreadPct, '%'), stabilityText, row.quoteAt ? new Date(row.quoteAt).toLocaleString('it-IT') : 'n.d.'];
+      for (const [h] of CRYPTO_PRICE_H) { let projection = null; try { projection = cryptoForecast(row, h, PG_CAP, { taxRate: cryptoTax }); } catch (e) { /* n.d. */ } vals.push(fmt(projection && projection.pricePerformancePct, '%')); }
+      vals.forEach((value, i) => { const td = el('td', { textContent: String(value) }); if (i === 4 || i === 5) td.style.color = Number.isFinite(z && z.meanNetEUR) ? z.meanNetEUR >= 0 ? '#087b36' : '#c32626' : ''; tr.appendChild(td); });
+      tr.title = row.isin + ' · ' + (z && z.reason || 'Stima condizionata al modello, non garanzia') + '\nFonte prezzi: Trade Republic ' + (row.quoteExchange || '') + ' · valuta ' + (row.quoteCurrency || 'non verificata') + '\nBid/ask: ' + (row.bidAt ? new Date(row.bidAt).toISOString() : 'ora n.d.') + ' / ' + (row.askAt ? new Date(row.askAt).toISOString() : 'ora n.d.') + '\nStorico: ' + (row.historyExchange || 'borsa non verificata') + ' · ' + (row.historyCurrency || 'valuta non verificata') + '\nStorico acquisito: ' + (row.historyRetrievedAt ? new Date(row.historyRetrievedAt).toLocaleString('it-IT') : 'n.d.') + '\nFinestra ribasso: ' + (z && z.drawdownWindow ? new Date(z.drawdownWindow.start).toLocaleDateString('it-IT') + '–' + new Date(z.drawdownWindow.end).toLocaleDateString('it-IT') : 'n.d.') + '\nLiquidità: ' + (z && z.liquidity || 'volume e profondità non verificati') + '\n' + JSON.stringify(z && z.model || {});
+      fragment.appendChild(tr);
+    });
+    body.replaceChildren(fragment);
+  }
+  function cryptoEnsurePanel() {
+    if (cryptoPanel) return;
+    const style = el('style', { id: 'trsort-crypto-style', textContent: `
+      [data-trsort-crypto-tab] {border:1px solid #c5d6e8;border-radius:6px;padding:5px 12px;white-space:nowrap;cursor:pointer;background:#eef5fc;color:#124a77;font:12px sans-serif;}
+      [data-trsort-crypto-tab][aria-selected="true"] {background:#1767a6;color:#fff;font-weight:bold;}
+      #trsort-crypto-panel {position:fixed;z-index:99997;background:white;color:#182533;border:1px solid #cbd6df;border-radius:8px;box-shadow:0 3px 14px #0002;overflow:auto;font:12px sans-serif;}
+      #trsort-crypto-panel[hidden] {display:none!important;}
+      #trsort-crypto-panel .crypto-controls {position:sticky;top:0;background:#f4f8fc;z-index:2;padding:10px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;border-bottom:1px solid #d5e0e9;}
+      #trsort-crypto-panel label {display:flex;gap:5px;align-items:center;}
+      #trsort-crypto-panel input {width:90px;padding:5px;border:1px solid #b6c5d2;border-radius:4px;}
+      #trsort-crypto-panel select,#trsort-crypto-panel button {padding:5px;border:1px solid #b6c5d2;border-radius:4px;background:white;color:#18324b;}
+      #trsort-crypto-panel p {margin:8px 12px;line-height:1.5;}
+      #trsort-crypto-panel table {width:100%;border-collapse:collapse;white-space:nowrap;}
+      #trsort-crypto-panel th,#trsort-crypto-panel td {padding:9px 10px;text-align:right;border-bottom:1px solid #e8edf2;}
+      #trsort-crypto-panel th {background:#edf3f8;color:#284b69;}
+      #trsort-crypto-panel th:nth-child(2),#trsort-crypto-panel td:nth-child(2),#trsort-crypto-panel td:nth-child(3){text-align:left;}
+      .trsortCryptoMode #trsort-sel,.trsortCryptoMode #trsort-ria,.trsortCryptoMode .trsort-hbar {visibility:hidden;}
+    ` });
+    document.head.appendChild(style);
+    cryptoPanel = el('section', { id: 'trsort-crypto-panel', hidden: true }); cryptoPanel.setAttribute('aria-label', 'Crypto — netto atteso');
+    const controls = el('div', { className: 'crypto-controls' }); controls.appendChild(el('strong', { textContent: 'Crypto — netto atteso · stime non validate' }));
+    const horizon = el('select', { title: 'Orizzonte della classifica' }); CRYPTO_UI_H.forEach(([, label], i) => horizon.appendChild(el('option', { value: String(i), textContent: label, selected: i === cryptoHorizon })));
+    horizon.onchange = () => { cryptoHorizon = Number(horizon.value); cryptoPaintVersion++; cryptoPaint(); }; controls.appendChild(horizon);
+    const cap = el('input', { type: 'number', min: '10', max: '1000000000', value: String(PG_CAP) }); cap.setAttribute('data-crypto-capital', '1'); cap.setAttribute('aria-label', 'Capitale crypto in euro');
+    cap.onchange = () => { if (!setPgCapital(cap.value)) { cap.setCustomValidity('Capitale tra 10 e 1.000.000.000 euro'); cap.reportValidity(); } else { cap.setCustomValidity(''); cryptoPaintVersion++; cryptoPaint(); } };
+    controls.appendChild(el('label', {}, ['Capitale €', cap]));
+    const tax = el('input', { type: 'number', min: '0', max: '100', step: '0.1', value: cryptoTax === null ? '' : String(cryptoTax * 100), placeholder: 'da confermare', title: 'Aliquota scenario applicata a tutte le crypto. Italia: 33% per crypto ordinarie dal 1 gennaio 2026. Il 26% è riservato ai token di moneta elettronica in euro con i requisiti normativi: modifica solo dopo verifica del singolo token.' }); tax.setAttribute('aria-label', 'Aliquota crypto sulle plusvalenze percento');
+    tax.onchange = () => { const value = tax.value.trim() === '' ? null : Number(tax.value) / 100; if (value !== null && (!Number.isFinite(value) || value < 0 || value > 1)) { tax.setCustomValidity('Aliquota tra 0 e 100%'); tax.reportValidity(); tax.value = cryptoTax === null ? '' : String(cryptoTax * 100); return; } tax.setCustomValidity(''); cryptoTax = value; try { if (value === null) localStorage.removeItem('trsort.crypto.tax'); else localStorage.setItem('trsort.crypto.tax', String(value)); } catch (e) { /* memoria */ } cryptoPaintVersion++; cryptoPaint(); };
+    controls.appendChild(el('label', {}, ['Aliquota scenario % (tutte)', tax]));
+    const refresh = el('button', { type: 'button', textContent: 'Aggiorna dati' }); refresh.onclick = () => cryptoRefresh(true); controls.appendChild(refresh);
+    const close = el('button', { type: 'button', textContent: 'Torna allo screener' }); close.onclick = cryptoClose; controls.appendChild(close);
+    cryptoPanel.appendChild(controls);
+    cryptoPanel.appendChild(el('p', {}, ['Fiscalità predefinita: 33% per crypto ordinarie dal 01/01/2026. Il 26% per specifici token di moneta elettronica in euro richiede verifica del token; nessuna eccezione applicata automaticamente. ', el('a', { href: CRYPTO_TAX_SOURCE, target: '_blank', rel: 'noopener noreferrer', textContent: 'Fonte: L. 207/2024, art. 1 comma 24 (vigente al 09/12/2026)' })]));
+    cryptoPanel.appendChild(el('p', {}, ['Bollo oppure IVCA: ipotesi 0,2% annuo sul capitale iniziale, proporzionata al periodo e senza doppio addebito. Nessun beneficio fiscale ipotizzato sulle commissioni. Le proiezioni future assumono regole fiscali invariate. ', el('a', { href: CRYPTO_HOLDING_TAX_SOURCE, target: '_blank', rel: 'noopener noreferrer', textContent: 'Fonte: D.L. 201/2011 art. 19, commi 18–20' })]));
+    cryptoPanel.appendChild(el('p', { textContent: 'Ordine: guadagno netto atteso decrescente. Rischio e stabilità sono relativi: nessun guadagno stabile o garantito. Stime non calibrate; 3 e 5 anni sono scenari condizionati. Imposta e costi sono ipotesi esplicite; senza dati sufficienti: n.d. Lo spread è osservato, volume e profondità non sono verificati.' }));
+    cryptoPanel.appendChild(el('p', { textContent: 'Performance prezzo 1M/3M/1A/3A: stima cumulativa condizionata dal prezzo ask di acquisto al prezzo mid futuro atteso, prima di tasse e commissioni. Modello crypto separato e non calibrato. Le colonne del netto includono invece costi e imposte.' }));
+    const status = el('p'); status.setAttribute('data-crypto-status', '1'); cryptoPanel.appendChild(status);
+    const table = el('table'), head = el('thead'), hr = el('tr');
+    ['#', 'Crypto', 'ISIN', 'Prezzo', 'Netto atteso € ↓', 'Netto %', 'Prob. guadagno', '10° percentile netto', 'Volatilità annua', 'Ribasso max storico disponibile', 'Spread', 'Stabilità relativa', 'Ora quotazione', ...CRYPTO_PRICE_H.map(([, label]) => 'Performance prezzo attesa ' + label + ' %')].forEach((name) => hr.appendChild(el('th', { textContent: name })));
+    head.appendChild(hr); table.appendChild(head); table.appendChild(el('tbody')); cryptoPanel.appendChild(table); document.body.appendChild(cryptoPanel);
+    ['click', 'mousedown', 'keydown', 'wheel'].forEach((event) => cryptoPanel.addEventListener(event, (ev) => ev.stopPropagation()));
+  }
+  function cryptoUiTick() {
+    if (!location.pathname.startsWith('/boards/')) { cryptoClose(); return; }
+    cryptoEnsurePanel();
+    for (const group of document.querySelectorAll('.widgetScreener [role="radiogroup"]')) {
+      if (group.querySelector('[data-trsort-crypto-tab]')) continue;
+      const widget = group.closest('.widgetScreener'), button = el('button', { type: 'button', textContent: 'Crypto — netto atteso' });
+      button.setAttribute('data-trsort-crypto-tab', '1'); button.setAttribute('role', 'tab'); button.setAttribute('aria-selected', 'false');
+      button.onclick = (event) => { event.stopPropagation(); cryptoOpen(widget); }; group.appendChild(button);
+      group.addEventListener('click', (event) => { if (!event.target.closest('[data-trsort-crypto-tab]') && cryptoActiveWidget === widget) cryptoClose(); });
+    }
+    if (cryptoActiveWidget) { cryptoLayout(); cryptoPaint(); cryptoRefresh().catch(() => {}); }
+  }
+  const cryptoCacheReady = cryptoCacheLoad().catch(() => { cryptoLoaded = true; });
+  setInterval(cryptoUiTick, 1500);
+  window.__trsortCryptoScreener = () => ({ version: CRYPTO_UI_VERSION, catalog: cryptoCatalog, count: cryptoRows.size, active: !!cryptoActiveWidget, busy: cryptoBusy, error: cryptoError, taxRate: cryptoTax, horizonYears: CRYPTO_UI_H[cryptoHorizon][0], capital: PG_CAP });
+
   setInterval(tick, 700);
 })();
+

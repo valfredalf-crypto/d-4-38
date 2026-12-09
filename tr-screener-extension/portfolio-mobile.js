@@ -147,6 +147,12 @@ function brokerageMenuItem(){
  const inner=[...candidates].filter(n=>![...candidates].some(other=>other!==n && n.contains(other)));
  return inner.length===1 ? inner[0] : null;
 }
+let lastCompanionPhase='';
+function companionPhase(phase){
+ if(lastCompanionPhase===phase || !syncMarker)return;
+ lastCompanionPhase=phase;
+ try{chrome.runtime.sendMessage({type:'desktopPortfolioPhase',phase}).catch(()=>{});}catch{}
+}
 function companionAction(){
  if(!managed || document.querySelector('.brokeragePortfolioView'))return;
  // Only on the separate board opened for sync. Restrict clicks to named
@@ -154,23 +160,24 @@ function companionAction(){
  const widgets=[...document.querySelectorAll('.wealthWidgetsFeature .card.widgetContainer .widgetContainer__content[aria-label="Conto titoli"]')].filter(activeElement);
  let target=widgets.length===1 ? widgets[0] : brokerageMenuItem();
  if(!target && widgets.length===0)target=headerControl('Investimenti');
- if(!target)return;
+ if(!target){companionPhase('waiting_header');return;}
  const name=target===headerControl('Investimenti')?'investimenti':widgets.includes(target)?'widget':'conto-titoli';
  if(lastAction===name || Date.now()-lastOpenedAt<1000)return;
- lastAction=name;lastOpenedAt=Date.now();target.click();
+ lastAction=name;lastOpenedAt=Date.now();companionPhase('opening_'+name.replace('-','_'));target.click();
 }
 async function companionTick(){
  if(!syncMarker){
-  if(typeof location!=='undefined' && !document.hidden && Date.now()-lastEnsure>=60000 && /^\/boards\//.test(location.pathname) && (document.querySelector('.pageHeader__menu') || document.querySelector('.brokeragePortfolioView'))){
+  if(typeof location!=='undefined' && !document.hidden && Date.now()-lastEnsure>=60000 && /^\/boards\//.test(location.pathname)){
    lastEnsure=Date.now();
    try{await chrome.runtime.sendMessage({type:'ensureDesktopPortfolio'});}catch{}
   }
   return;
  }
  if(!managed){
+  companionPhase('loaded');
   try{managed=(await chrome.runtime.sendMessage({type:'isDesktopPortfolio'}))?.managed===true;}catch{}
  }
- if(!managed)return;
+ if(!managed){companionPhase('unmanaged');return;}
  if(document.hidden && Date.now()-managedStartedAt>=5*60000 && navigator.onLine){
   // Fetch a new authenticated view even when prices do not move. Only its
   // reconciled response can create a new acquisition time.
@@ -208,8 +215,8 @@ async function capture(){
   const now=Date.now(),views=[...document.querySelectorAll('.brokeragePortfolioView')].filter(visible);
   if(views.length!==1)return;
   if(views.length===1){const next=extractPortfolioDOM(views[0],{collectedAt:now}),signature=JSON.stringify({p:next.positions,total:next.portfolioValueEUR,errors:next.errors});
-   if(!next.portfolioComplete)return;
-   if(signature!==lastSignature){lastPortfolio=next;lastSignature=signature;}}
+   if(!next.portfolioComplete){companionPhase('reconciliation_pending');return;}
+   if(signature!==lastSignature){companionPhase('captured');lastPortfolio=next;lastSignature=signature;}}
   const cash=balance() ?? (managed?headerCash():null);if(cash!==null && (!lastCash || cash!==lastCash.value || (managed && now-lastCash.at>=60000)))lastCash={value:cash,at:now};
   const panels=[...document.querySelectorAll('.portfolioPositionDetailPanel__headerBlock')].filter(visible);
   if(lastPortfolio && panels.length===1){const detail=extractPositionDetailDOM(panels[0],lastPortfolio.positions);if(detail.status==='matched'){

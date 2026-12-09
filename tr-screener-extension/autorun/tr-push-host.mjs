@@ -261,6 +261,19 @@ process.stdin.on('data', (d) => {
   process.stdin.pause();
   let m = null;
   try { m = JSON.parse(buf.subarray(4, 4 + n).toString('utf8')); } catch (e) { m = null; }
+  if(m?.mobileCompanion){
+    const {role,phase}=m.mobileCompanion;
+    const allowed={board:['requested'],worker:['created','reused','create_failed'],companion:['loaded','waiting_header','opening_investimenti','opening_widget','opening_conto_titoli','portfolio_visible','reconciliation_pending','captured','unmanaged']};
+    if(!Object.hasOwn(allowed,role) || !allowed[role].includes(phase))return reply({ok:false,err:'fase non riconosciuta'});
+    try{
+      const folder=path.join(dir,'mobile','private');
+      fs.mkdirSync(folder,{recursive:true});
+      const file=path.join(folder,'companion-health-'+role+'.json'),temp=file+'.'+process.pid+'.tmp';
+      fs.writeFileSync(temp,JSON.stringify({role,phase,at:Date.now()}),{mode:0o600});
+      fs.renameSync(temp,file);
+      return reply({ok:true});
+    }catch{return reply({ok:false,err:'diagnostica non disponibile'});}
+  }
   if(m?.mobilePortfolio?.kind==='tr-portfolio-dom-v1') {
     import('./mobile/segnali/mobile-host.mjs').then(({receivePortfolio})=>receivePortfolio(m.mobilePortfolio,dir)).then(reply).catch(e=>reply({ok:false,err:String(e.message || e).slice(0,200)}));
     return;

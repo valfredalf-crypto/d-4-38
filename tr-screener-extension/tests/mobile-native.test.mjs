@@ -19,9 +19,9 @@ async function setup(t,verified){
  await fs.writeFile(path.join(dir,'push/lib/webpush.js'),`import fs from 'node:fs/promises';export async function sendPush(sub,m){await fs.writeFile(${JSON.stringify(path.join(dir,'mock-delivery.json'))},JSON.stringify({endpoint:sub.endpoint,kind:m.kind}));return {ok:true,status:201};}`);
  return dir;
 }
-async function invoke(dir){
+async function invoke(dir,override){
  const now=Date.now(),mobilePortfolio={kind:'tr-portfolio-dom-v1',source:{kind:'trade-republic-session',method:'passive_visible_dom',collectedAt:now,portfolioWidgetComplete:true},positions:[{id:'US1234567890',name:'PRIVATE_FIXTURE',marketValueEUR:1000}],portfolioValueEUR:1000,cashEUR:null};
- const bytes=Buffer.from(JSON.stringify({mobilePortfolio})),header=Buffer.alloc(4);header.writeUInt32LE(bytes.length);
+ const bytes=Buffer.from(JSON.stringify(override || {mobilePortfolio})),header=Buffer.alloc(4);header.writeUInt32LE(bytes.length);
  return await new Promise((resolve,reject)=>{const child=spawn(process.execPath,[path.join(dir,'tr-push-host.mjs')],{stdio:['pipe','pipe','pipe']}),chunks=[];let err='';child.stdout.on('data',d=>chunks.push(d));child.stderr.on('data',d=>err+=d);child.on('error',reject);child.on('close',code=>{try{assert.equal(code,0,err);const out=Buffer.concat(chunks);assert.equal(out.readUInt32LE(0),out.length-4);resolve(JSON.parse(out.subarray(4)));}catch(e){reject(e);}});child.stdin.end(Buffer.concat([header,bytes]));});
 }
 test('real native framing forwards a reconciled capture only to the selected Segnali endpoint',async t=>{
@@ -43,4 +43,14 @@ test('parallel native processes cannot write/send the same snapshot transaction 
 test('a failed verified send still releases the native transaction lock',async t=>{
  const dir=await setup(t,true);await fs.writeFile(path.join(dir,'push/lib/webpush.js'),`export async function sendPush(){throw Error('fixture transport failure');}`);
  const r=await invoke(dir);assert.equal(r.pushStatus,'failed');await assert.rejects(fs.stat(path.join(dir,'mobile/private/sync.lock')),{code:'ENOENT'});
+});
+
+test('native companion heartbeat stores only enumerated phase and time, without an alert',async t=>{
+ const dir=await setup(t,true),privateDir=path.join(dir,'mobile/private'),from=Date.now();
+ assert.equal((await invoke(dir,{mobileCompanion:{role:'companion',phase:'captured',name:'PRIVATE_FIXTURE',amount:1234}})).ok,true);
+ const status=JSON.parse(await fs.readFile(path.join(privateDir,'companion-health-companion.json'),'utf8'));
+ assert.deepEqual(Object.keys(status).sort(),['at','phase','role']);
+ assert.equal(status.phase,'captured');assert.ok(status.at>=from);
+ assert.equal((await invoke(dir,{mobileCompanion:{role:'../invalid',phase:'captured'}})).ok,false);
+ await assert.rejects(fs.stat(path.join(dir,'mock-delivery.json')),{code:'ENOENT'});
 });

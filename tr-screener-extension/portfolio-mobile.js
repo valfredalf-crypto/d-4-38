@@ -212,14 +212,15 @@ async function capture(){
  try{
   if(typeof location!=='undefined')await companionTick();
   if ((syncMarker && !managed) || (document.hidden && !managed)) return;
-  const now=Date.now(),views=[...document.querySelectorAll('.brokeragePortfolioView')].filter(visible);
+  const now=Date.now();
+  // Saldo and Conto titoli occupy different views of the same drawer. Observe
+  // cash when it is rendered, then attach it only to a fresh reconciled account.
+  const cash=balance() ?? headerCash();if(cash!==null && (!lastCash || cash!==lastCash.value || now-lastCash.at>=60000))lastCash={value:cash,at:now};
+  const views=[...document.querySelectorAll('.brokeragePortfolioView')].filter(visible);
   if(views.length!==1)return;
   if(views.length===1){const next=extractPortfolioDOM(views[0],{collectedAt:now}),signature=JSON.stringify({p:next.positions,total:next.portfolioValueEUR,errors:next.errors});
    if(!next.portfolioComplete){companionPhase('reconciliation_pending');return;}
    if(signature!==lastSignature){companionPhase('captured');lastPortfolio=next;lastSignature=signature;}}
-  // Both views show the same account header. Only an unambiguous signed EUR
-  // amount next to Liquidità can accompany an already reconciled portfolio.
-  const cash=balance() ?? headerCash();if(cash!==null && (!lastCash || cash!==lastCash.value || now-lastCash.at>=60000))lastCash={value:cash,at:now};
   const panels=[...document.querySelectorAll('.portfolioPositionDetailPanel__headerBlock')].filter(visible);
   if(lastPortfolio && panels.length===1){const detail=extractPositionDetailDOM(panels[0],lastPortfolio.positions);if(detail.status==='matched'){
    const old=details.get(detail.id);if(!old || old.quantity!==detail.quantity || old.avgPurchaseUIEUR!==detail.avgPurchaseUIEUR)details.set(detail.id,{...detail,at:now});}}

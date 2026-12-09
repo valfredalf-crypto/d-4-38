@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {mirrorVerifiedReport} from './portfolio-drive-mirror.mjs';
 import {writePortfolioReport,formatProposalTerms} from './report-portafoglio.mjs';
 const nativeRoot = path.dirname(fileURLToPath(import.meta.url));
 const HALF_HOUR = 1800000;
@@ -201,9 +202,11 @@ export async function runReview({directory=nativeRoot,preview=false,now=Date.now
  const dir=path.join(directory,'mobile','private','revisioni-portafoglio');await fs.mkdir(dir,{recursive:true,mode:0o700});
  const file=path.join(dir,new Date(review.asOf).toISOString().replace(/:/g,'-')+'.json'),temp=file+'.'+process.pid+'.tmp';
  await fs.writeFile(temp,JSON.stringify(review),{mode:0o600});await fs.rename(temp,file);
- await writePortfolioReport(file.slice(0,-5)+'.txt',snapshot,review);
+ const reportFile=file.slice(0,-5)+'.txt';
+ await writePortfolioReport(reportFile,snapshot,review);
  const result=preview?{status:'preview',sent:0}:await (await import('./portfolio-review-push.mjs')).sendPortfolioReview({root,review,now:asOf});
- return {slotAt:review.slotAt,asOf,sourceAt:review.sourceAt,positions:review.positions.length,screens:review.screenCoverage,opportunities:review.opportunities.map(x=>({horizonDays:x.horizonDays,metric:x.metric,status:x.status,isin:x.isin})),news:review.news.length,status:result.status,sent:result.sent,delivery:result};
+ const archive=preview ? null : await mirrorVerifiedReport({nativeDirectory:directory,reportFile,slotAt:review.slotAt,asOf});
+ return {archive,slotAt:review.slotAt,asOf,sourceAt:review.sourceAt,positions:review.positions.length,screens:review.screenCoverage,opportunities:review.opportunities.map(x=>({horizonDays:x.horizonDays,metric:x.metric,status:x.status,isin:x.isin})),news:review.news.length,status:result.status,sent:result.sent,delivery:result};
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  try{

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612091212
+// @version      5.1.202612091318
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -5673,6 +5673,9 @@
       .assetScreenerTable__table > .data-table__fake-h-scroll { height: 18px !important; pointer-events: auto !important;
         overflow-x: auto !important; overflow-y: hidden !important; scrollbar-width: auto !important;
         scrollbar-color: #7c828c #e4e6ea !important; z-index: 6 !important; }
+      .trsort-hbar { position: fixed; z-index: 99990; height: 16px; overflow-x: scroll; overflow-y: hidden; background: #e4e6ea;
+        scrollbar-width: auto; scrollbar-color: #7c828c #e4e6ea; border-radius: 3px; display: none; }
+      .trsort-hbar > div { height: 1px; }
     `;
     (document.head || document.documentElement).appendChild(s);
   }
@@ -6655,6 +6658,8 @@
       if (regole.errore) add('Errori di calcolo', 'err', regole.errore.length + ': ' + es(regole.errore, 3));
       { let man9 = []; try { man9 = paintMancanti(); } catch (e) { man9 = ['controllo non riuscito: ' + String((e && e.message) || e).slice(0, 80)]; }
         add('Colonne disegnate a schermo', man9.length ? 'err' : 'ok', man9.length ? 'colonne mai disegnate (celle vuote): ' + man9.join(', ') : 'tutte le ' + Object.keys(PERF_BY_ID).length + ' colonne aggiunte hanno il disegno delle celle'); }
+      { let hb9 = []; try { hb9 = hbStato(); } catch (e) { hb9 = [['controllo', 'non riuscito: ' + String((e && e.message) || e).slice(0, 80)]]; }
+        add('Barra di scorrimento orizzontale', hb9.some((x) => /MANCA|non riuscito/.test(x[1])) ? 'err' : hb9.length ? 'ok' : 'warn', hb9.length ? hb9.map((x) => x.join(': ')).join(' · ') : 'nessuna tabella dello Screener visibile'); }
       add('Celle e riquadri', celle.length ? 'err' : 'ok', celle.length ? celle.length + ' strumenti con problemi: ' + es([...voci].sort((a, b) => b[1] - a[1]).map(([v, q2]) => v + ' x' + q2), 5) + ' (es. ' + es(celle, 3) + ')' : colsFor(0).length + '+ colonne disegnate senza errori per ' + n + ' strumenti');
       add('Netto atteso: convenienza live e massimo ribasso', nc > (n - nb) * 0.7 && nm >= ne * 0.8 ? 'ok' : 'warn', 'convenienza su ' + nc + '/' + (n - nb) + ' non obbligazionari, massimo ribasso dallo storico su ' + nm + '/' + ne + ' ETF');
       const open = marketOpen(Date.now()), ids = [...tutti.keys()], now = Date.now();
@@ -7175,6 +7180,90 @@
     if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 20000 }); else setTimeout(run, 0);
   }, 60000);
   let trUltimo = 0;
+  /* BARRA DI SCORRIMENTO ORIZZONTALE (utente 9/12/2026: «Aggiungi barra scorrimento orizzontale sezione azioni
+     selezioni 2»). Per ogni Screener visibile si cerca il contenitore che fa scorrere di lato le righe (primo antenato di
+     una cella con contenuto piu largo della vista); se Trade Republic non mostra una barra utilizzabile per quella
+     tabella, se ne mette una fissata al suo bordo basso (o al fondo dello schermo se la tabella e piu alta). Scorrere la
+     barra sposta righe e intestazioni; scorrere le righe (rotella, touchpad) sposta la barra. */
+  const HB = new Map(); // contenitore delle righe -> { bar, inner, head }
+  const hbVis = (e) => { if (!e || !e.isConnected) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth; };
+  function hbScroller(da, stop) {
+    for (let e = da && da.parentElement; e && e !== stop && e !== document.body; e = e.parentElement) {
+      if (e.scrollWidth > e.clientWidth + 4 && getComputedStyle(e).overflowX !== 'visible') return e;
+    }
+    return null;
+  }
+  // la barra di Trade Republic per questa tabella si vede ed e utilizzabile (tabella ETF, grazie allo stile sopra)
+  function hbNativa(w, sc) {
+    for (const f of w.querySelectorAll('.data-table__fake-h-scroll')) {
+      if (!hbVis(f) || f.offsetHeight < 10 || f.scrollWidth <= f.clientWidth + 4) continue;
+      const t = f.closest('.data-table');
+      if (!t || t.contains(sc)) return true;
+    }
+    return false;
+  }
+  // per ogni Screener visibile: [widget, contenitore delle righe o null]
+  function hbTabelle() {
+    const out = [];
+    for (const w of document.querySelectorAll('.widgetScreener')) {
+      let sc = null, vista = false, n = 0;
+      for (const c of w.querySelectorAll('[role="gridcell"][data-column-id]')) {
+        if (!hbVis(c)) continue;
+        vista = true;
+        sc = hbScroller(c, w); // la prima colonna puo essere bloccata a sinistra: si prova con le celle successive
+        if (sc || ++n >= 40) break;
+      }
+      if (vista) out.push([w, sc]);
+    }
+    return out;
+  }
+  function hBarTick() {
+    const vivi = new Set();
+    if (!document.hidden) for (const [w, sc] of hbTabelle()) {
+      if (!sc || hbNativa(w, sc)) continue;
+      vivi.add(sc);
+      let o = HB.get(sc);
+      if (!o) {
+        const bar = document.createElement('div'), inner = document.createElement('div');
+        bar.className = 'trsort-hbar'; bar.title = 'Scorri le colonne a destra e a sinistra';
+        bar.appendChild(inner); document.body.appendChild(bar);
+        o = { bar, inner, head: null };
+        bar.addEventListener('scroll', () => {
+          if (Math.abs(sc.scrollLeft - bar.scrollLeft) > 1) sc.scrollLeft = bar.scrollLeft;
+          if (o.head && Math.abs(o.head.scrollLeft - bar.scrollLeft) > 1) o.head.scrollLeft = bar.scrollLeft;
+        }, { passive: true });
+        sc.addEventListener('scroll', () => { if (Math.abs(bar.scrollLeft - sc.scrollLeft) > 1) bar.scrollLeft = sc.scrollLeft; }, { passive: true });
+        HB.set(sc, o);
+      }
+      // intestazioni in un contenitore a parte (tabella a sezioni): scorrono insieme alle righe
+      const hc = [...w.querySelectorAll('[role="columnheader"][data-column-id]')].find((h) => !sc.contains(h) && hbVis(h) && hbScroller(h, w));
+      const head = hc ? hbScroller(hc, w) : null;
+      o.head = head && head !== sc && !head.contains(sc) ? head : null;
+      const r = sc.getBoundingClientRect(), wr = w.getBoundingClientRect();
+      const left = Math.max(r.left, 0), right = Math.min(r.right, innerWidth), basso = Math.min(r.bottom, wr.bottom, innerHeight);
+      const b = o.bar;
+      b.style.left = left + 'px'; b.style.width = Math.max(40, right - left) + 'px'; b.style.top = Math.max(0, basso - 16) + 'px';
+      b.style.display = 'block';
+      // corsa della barra = corsa delle righe, qualunque sia la larghezza della barra
+      o.inner.style.width = Math.max(1, sc.scrollWidth - sc.clientWidth + b.clientWidth) + 'px';
+      if (Math.abs(b.scrollLeft - sc.scrollLeft) > 1) b.scrollLeft = sc.scrollLeft;
+    }
+    for (const [sc, o] of HB) {
+      if (vivi.has(sc)) continue;
+      if (!sc.isConnected) { o.bar.remove(); HB.delete(sc); } else o.bar.style.display = 'none';
+    }
+  }
+  // stato per la verifica: [scheda, barra]
+  function hbStato() {
+    return hbTabelle().map(([w, sc]) => {
+      const i = w.querySelector('[role="radiogroup"] input[type="radio"]:checked'), lab = i && (i.closest('label') || i.parentElement);
+      const nome = ((lab && lab.textContent) || 'scheda').replace(/\s+/g, ' ').trim().slice(0, 40);
+      if (!sc) return [nome, 'non serve (tutte le colonne in vista)'];
+      if (hbNativa(w, sc)) return [nome, 'barra di Trade Republic'];
+      const o = HB.get(sc);
+      return [nome, o && o.bar.style.display === 'block' && o.bar.offsetHeight >= 10 && hbVis(o.bar) ? 'barra dell\'estensione' : 'MANCA'];
+    });
+  }
   const tick = prof('tick', () => {
     addStyle();
     if (Date.now() - lastScan > 2000) {
@@ -7241,6 +7330,7 @@
       mark(ast, st);
     }
     refreshCount();
+    try { hBarTick(); } catch (e) { /* riprova al giro dopo */ }
   });
   window.__trsortProf = (reset) => { const o = {}; for (const k in PROF) o[k] = Math.round(PROF[k].ms) + 'ms/' + PROF[k].n + ' max ' + Math.round(PROF[k].max); if (reset) for (const k in PROF) delete PROF[k]; return o; };
   if (etfC && Array.isArray(etfC.rows)) m2EtfSec(etfC.rows);

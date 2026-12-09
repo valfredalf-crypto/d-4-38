@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.4.4
+// @version      5.4.6
 // @description  Screener Trade Republic per azioni ed ETF con netti attesi, rialzi osservati e schede Algsto su dati storici.
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -223,6 +223,17 @@
       return selList.map;
     })();
     return selList.p;
+  }
+  function documentedSelection(ast, displayName) {
+    if (!/^(ETF|Azioni) selezione 2$/i.test(displayName)) return {};
+    const screener = ast.props.screener || {};
+    const id = isServer(ast) ? screenerIdOf(ast) : sid(ast);
+    const directory = id && selList.map.get(String(id));
+    const nativeName = directory ? directory.name : String(screener.id) === String(id) ? screener.name : null;
+    if (!id || String(nativeName || '').trim().toLowerCase() !== displayName.trim().toLowerCase()) return {};
+    const members = [...new Set(ast.props.rows.map((row) => String(row.isin || row.id || ''))
+      .filter((isin) => /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(isin)))];
+    return { screenerId: String(id), nativeName, members };
   }
   function isSelStockId(id) { const x = selList.map.get(String(id)); return !!(x && x.type === 'SCREENER' && SEL_RE.test(x.name)); }
   function selMaybe(id) { return !selList.t || isSelStockId(id); }
@@ -623,7 +634,7 @@
     const old = dailyTickerRecords.get(isin) || (typeof perf !== 'undefined' && perf[isin] && perf[isin].dailyTicker);
     if (old && (old.tradeAt > tradeAt || old.tradeAt === tradeAt && old.receivedAt > receivedAt)) return;
     const record = {valuePct, tradeAt, receivedAt, referenceReportedAt, lastPrice, previousClose, exchange, currency:unit.currency,
-      isin, source:'Trade Republic ticker.last / ticker.pre', unit:'percent_price_return', currencyEvidence:unit.fields, referenceBasis:'previous-close field from the same ticker; field time is not its historical fixing time'};
+      lastPriceDecimal:String(last.price), previousCloseDecimal:String(pre.price), isin, source:'Trade Republic ticker.last / ticker.pre', unit:'percent_price_return', currencyEvidence:unit.fields, referenceBasis:'previous-close field from the same ticker; field time is not its historical fixing time'};
     dailyTickerRecords.set(isin, record);
     if (!old || old.tradeAt !== tradeAt || old.valuePct !== valuePct || old.exchange !== exchange) { perfDirty = true; requestPerfPaint(); }
   }
@@ -3135,7 +3146,7 @@
     selBar();
     return true;
   }
-  window.__trsortNetUi = { version: 'netmean-live-quality-5.4.4', capital: () => PG_CAP };
+  window.__trsortNetUi = { version: 'netmean-live-quality-5.4.5', capital: () => PG_CAP };
   const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
   // Cella: media netta in % ed euro, probabilita sullo stesso payoff e mediana distinta.
   const pgNetText = (z) => fmtN(z.g) + '% · ' + pgEur(z.g);
@@ -3471,17 +3482,18 @@
     }
     // The snapshots may overlap or the first live tick may beat the async restore.
     let i = 0, j = 0;
-    const times = [], prices = [];
+    const times = [], prices = [], receivedTimes = [];
     while (i < live.times.length || j < saved.times.length) {
       const a = i < live.times.length ? observedBucket(live.times[i]) : Infinity;
       const b = j < saved.times.length ? observedBucket(saved.times[j]) : Infinity;
       const current = a < b || (a === b && live.times[i] >= saved.times[j]);
       times.push(current ? live.times[i] : saved.times[j]);
       prices.push(current ? live.prices[i] : saved.prices[j]);
+      receivedTimes.push(current ? live.receivedTimes?.[i] ?? null : saved.receivedTimes?.[j] ?? null);
       if (a <= b) i++;
       if (b <= a) j++;
     }
-    live.times = times; live.prices = prices;
+    live.times = times; live.prices = prices; live.receivedTimes = receivedTimes;
   }
   function restoreObservedTrades(db) {
     const now = Date.now(), tx = db.transaction('lastTrades', 'readonly'), store = tx.objectStore('lastTrades');
@@ -3495,10 +3507,10 @@
           const key = r.isin + '|' + r.ex + '|' + r.currency;
           let series = bySeries.get(key);
           if (!series) {
-            series = {isin:r.isin, ex:r.ex, currency:r.currency, kind:'ultimo scambio TR', times:[], prices:[]};
+            series = {isin:r.isin, ex:r.ex, currency:r.currency, kind:'ultimo scambio TR', times:[], prices:[], receivedTimes:[]};
             bySeries.set(key, series);
           }
-          series.times.push(r.time); series.prices.push(r.price);
+          series.times.push(r.time); series.prices.push(r.price); series.receivedTimes.push(r.receivedAt);
         }
         if (rows.length === 512) {
           const r = rows[rows.length - 1];
@@ -3571,20 +3583,21 @@
     let s = observedTicks.get(isin);
     if (s && time < s.times[s.times.length - 1]) return;
     if (!s || s.ex !== exchange || s.currency !== unit.currency) {
-      s = { times: [], prices: [], ex: exchange, currency: unit.currency, kind: 'ultimo scambio TR' };
+      s = { times: [], prices: [], receivedTimes: [], ex: exchange, currency: unit.currency, kind: 'ultimo scambio TR' };
       observedTicks.set(isin, s);
     }
     const last = s.times.length - 1;
+    if (!Array.isArray(s.receivedTimes)) s.receivedTimes = s.times.map(() => null);
     if (last >= 0 && s.times[last] === time && s.prices[last] === price) return;
     // At most one actual timestamp per 30 s, with time kept for all twelve elapsed hours.
     if (last >= 0 && Math.floor(s.times[last] / 30000) === Math.floor(time / 30000)) {
       s.times[last] = time;
-      s.prices[last] = price;
+      s.prices[last] = price; s.receivedTimes[last] = now;
     } else {
       s.times.push(time);
-      s.prices.push(price);
+      s.prices.push(price); s.receivedTimes.push(now);
       const old = regCerca(s.times, time - OBS_RETENTION);
-      if (old >= 0) { s.times.splice(0, old + 1); s.prices.splice(0, old + 1); }
+      if (old >= 0) { s.times.splice(0, old + 1); s.prices.splice(0, old + 1); s.receivedTimes.splice(0, old + 1); }
     }
     rememberObservedTrade(isin, exchange, unit.currency, time, price, now);
     observedColumnsChanged();
@@ -6512,6 +6525,15 @@
      alti; una volta al giorno per strumento. Solo app desktop, borsa aperta. */
   const BEST = { r3m: 2.75, r1y: 11, oggi: 2, vicino: 3, max: 60, giro: 30 }; // oggi: dall'8/12 sera e il rialzo MASSIMO del giorno
   let bestBusy = false, bestU = { t: 0, l: [] }, bestDiag = null;
+  // Shared stock selection for the existing best-price alert only. The observed
+  // favorites importer below uses the unfiltered stock endpoint instead.
+  async function prefAzioni() {
+    await loadSelList();
+    const id = raScreener(); if (!id) return [];
+    const ent = selUniM.get(id);
+    const l = ent && ent.items && String(ent.key).endsWith('|[]') && Date.now() - ent.t < 3600e3 ? ent.items : (await selUniverse(id, [...new Set(SEL_COLS)].sort(), [], ultimiHdr, selVarId(id))) || [];
+    return l.filter(r => { const v = SN(r, 'technical.trAvgDailyValueTraded5d'); return v === null || v >= 1e4; });
+  }
   async function bestUniverso(ora) {
     if (ora - bestU.t < 5 * 60e3 && bestU.l.length) return bestU.l;
     const righe = [];
@@ -8800,7 +8822,12 @@
       try { x = controlloTabella(ast); } catch (e) { add('Filtri e ordine ' + nome, 'err', 'errore: ' + String((e && e.message) || e).slice(0, 200)); continue; }
       if (!x) continue;
       if (C.length < 34) add('Filtri e ordine ' + nome, x.errori.length ? 'err' : 'ok', x.errori.length ? x.errori.join('; ') : x.n + ' righe' + (x.st.key ? ', ordine per ' + x.st.key + ' verificato su tutte' : ', nessun ordinamento scelto'));
-      if (!sel || !ast.props.rows.length) continue;
+      if (!sel) continue;
+      if (!ast.props.rows.length) {
+        const evidence = documentedSelection(ast, nome);
+        if (evidence.screenerId) classifica.push({ scheda: nome, ...evidence, righe: 0, prime: [] });
+        continue;
+      }
       const h = SEL_Y[selH];
       // richiesta utente 8/12: in cima non devono esserci solo gli strumenti meno volatili (1, 3 e 5 anni)
       try {
@@ -8820,7 +8847,7 @@
           add('Classifica e volatilita ' + nome, allarme ? 'warn' : 'ok', 'primi per netto nel terzo meno volatile - ' + voci5.join('; '));
         }
       } catch (e) { add('Classifica e volatilita ' + nome, 'err', String((e && e.message) || e).slice(0, 150)); }
-      classifica.push({ scheda: nome, orizzonte: SEL_H[selH].label, colonna: x.st.key, righe: ast.props.rows.length,
+      classifica.push({ scheda: nome, ...documentedSelection(ast, nome), orizzonte: SEL_H[selH].label, colonna: x.st.key, righe: ast.props.rows.length,
         prime: ast.props.rows.slice(0, 30).map((r) => { const e = perf[String(r.isin || r.id)] || {}, cs = convScore(r);
           const es = raStima(r) || {};
           return [String(r.isin || r.id), String(r.name || r['core.shortName'] || '').slice(0, 40), raVal(r, 1), m2Val(r, h), e.w, e.m, e.m3, e.y, cs ? convTxt(cs) : '-', es.A === undefined ? null : r2(es.A), Math.round(m2In(r).sig * 100), tsVal(r, 'rec'), tsVal(r, 'int'), tsVal(r, 'lun')]; }) });
@@ -9176,361 +9203,300 @@
   window.__trsortEsporta = () => { expT = 0; return esportaEtf(); };
   // anche senza accesso: l'elenco e i valori sono salvati nel browser
   setTimeout(() => { etfCPronto.then(() => esportaEtf()).catch(() => { /* al prossimo giro di verifica */ }); }, 45e3);
-  /* ---------- PREFERITI AUTOMATICI (utente 8/12/2026) ----------
-     Forte = rialzo atteso a 12 mesi (da cui 1 settimana, 1 mese e 3 mesi) e netto atteso a 3 anni sopra soglia, con il
-     prezzo in salita a 1 e 3 mesi. Cripto: solo la spinta della crescita del prezzo. Si usa l'elenco Preferiti di TR.
-     Non si tocca cio che non si sa valutare (leva, derivati, titoli fuori elenco, dati mancanti o vecchi).
-     Prima di qualsiasi modifica l'elenco di partenza viene salvato. Chi viene tolto a mano non viene rimesso. */
+  /* ---------- PREFERITI OSSERVATI (richiesta 9/12/2026) ----------
+     Regola unica: variazione giornaliera nativa strettamente >1%. Nessuna stima
+     prospettica decide la membership. Le voci preesistenti restano manuali.
+     Il registro di ownership richiede POST riuscita E successiva GET ufficiale.
+     Se l'esito è incerto, la voce non potrà mai essere rimossa automaticamente. */
   const WL_API = 'https://api.traderepublic.com/api-gateway/watchlists/api/v2/watchlists';
-  const PREF = { scrive: true, toglie: false, ogni: 30 * 60e3, ra: 12, n3: 20, raTiene: 10, n3Tiene: 15, cr: 10, crTiene: 6, calo: -3, vecchia: 6 * 3600e3, max: 1000, stime: 300, giorno: 2, giornoEta: 45 * 60e3 };
+  const PREF = { scrive: true, toglie: true, ogni: 60 * 60e3, snapshotEvery: 60e3 };
+  let prefAttested = null, prefBusy = false, prefSnapshotBusy = false, prefQuoteBusy = false, prefUlt = 0, prefRap = null;
+  let prefCatalog = { rows: new Map(), coverage: {}, at: 0 }, prefLastSnapshot = null, prefSnapshotSequence = 0;
+  const prefEmitterId = Math.random().toString(36).slice(2);
+  function prefLeggi(k, vuoto) { try { const v = JSON.parse(localStorage.getItem(k)); return v === null ? vuoto : v; } catch (_) { return vuoto; } }
+  function prefScrivi(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (_) { return false; } }
+  function prefSessionOK() { return !/^\/login(?:\/|$)/.test(location.pathname) && !!ws && ws.readyState === 1; }
+  function prefClearSession() { prefAttested = null; prefLastSnapshot = null; }
   async function wlReq(path, method, body) {
+    if (!prefSessionOK()) { prefClearSession(); throw new Error('Preferiti: accesso richiesto'); }
     const hd = new Headers(wlHdr || ultimiHdr || {});
     if (body) hd.set('content-type', 'application/json'); else hd.delete('content-type');
     const r = await nativeFetch.call(window, WL_API + path, { method: method || 'GET', credentials: 'include', headers: hd, body: body ? JSON.stringify(body) : undefined });
     if (!r.ok) {
-      const e = new Error('preferiti ' + (method || 'GET') + ' ' + r.status); e.stato = r.status;
-      try { e.corpo = String(await r.text()).slice(0, 160); } catch (_) { /* senza testo */ }
+      if ([401,403].includes(r.status)) prefClearSession();
+      const e = new Error('Preferiti ' + (method || 'GET') + ' HTTP ' + r.status); e.stato = r.status;
+      try { e.corpo = String(await r.text()).slice(0, 160); } catch (_) { /* empty response */ }
       throw e;
     }
-    return method && method !== 'GET' ? null : r.json();
+    if (!prefSessionOK()) throw new Error('Sessione cambiata durante la lettura dei Preferiti');
+    if (method && method !== 'GET') return null;
+    const data = await r.json();
+    // Only server-supplied continuation URLs are followed. Opaque cursor-only
+    // schemas are deliberately rejected until their native protocol is observed.
+    const link = r.headers?.get?.('link');
+    if (link && data && !Array.isArray(data)) {
+      const next = /<([^>]+)>\s*;\s*rel="?next"?/i.exec(link);
+      if (next) Object.defineProperty(data, '__nativeNextURL', {value:next[1], enumerable:false});
+    }
+    return data;
   }
-  function prefLeggi(k, vuoto) { try { const v = JSON.parse(localStorage.getItem(k)); return v === null ? vuoto : v; } catch (e) { return vuoto; } }
+  function prefNextPath(page, path) {
+    const native = page && (page.__nativeNextURL || page.links?.next || page._links?.next || page.next);
+    const value = typeof native === 'string' ? native : native?.href;
+    if (!value) return null;
+    const current = new URL(WL_API + path), next = new URL(value, current);
+    if (next.origin !== current.origin || next.pathname !== current.pathname || next.username || next.password || next.hash)
+      throw new Error('Paginazione Preferiti: destinazione non corrispondente all’endpoint ufficiale');
+    return next.pathname.slice(new URL(WL_API).pathname.length) + next.search;
+  }
+  async function prefPages(path, listRoot = false) {
+    const rows = new Map(), visited = new Set(); let declared = null, complete = false, pages = 0;
+    while (path !== null) {
+      if (visited.has(path)) throw new Error('Paginazione Preferiti ripetuta');
+      visited.add(path);
+      const page = await wlReq(path); pages++;
+      const items = Array.isArray(page) && listRoot ? page : page?.items || (listRoot ? page?.data : null);
+      if (!Array.isArray(items)) throw new Error('Formato elenco Preferiti non verificato');
+      const total = page?.total;
+      if (total !== undefined && total !== null) {
+        if (!Number.isSafeInteger(Number(total)) || Number(total) < 0 || declared !== null && declared !== Number(total))
+          throw new Error('Conteggio Preferiti incoerente durante paginazione');
+        declared = Number(total);
+      }
+      for (const item of items) {
+        const id = item && String(listRoot ? item.id || '' : item.isin || '');
+        if (!id || !listRoot && !/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(id)) throw new Error('Identità non leggibile nei Preferiti');
+        if (rows.has(id)) throw new Error('Elemento duplicato durante paginazione Preferiti');
+        rows.set(id, item);
+      }
+      const next = prefNextPath(page, path);
+      if (next) { path = next; continue; }
+      const opaque = page && (page.cursor || page.nextCursor || page.nextPageToken || page.hasNext === true || page.hasMore === true);
+      if (opaque || declared !== null && rows.size !== declared) throw new Error('Preferiti incompleti: continuazione nativa non verificata');
+      complete = declared !== null && rows.size === declared || listRoot && Array.isArray(page) ||
+        page?.hasNext === false || page?.hasMore === false || Object.prototype.hasOwnProperty.call(page || {}, 'cursor') && page.cursor === null;
+      if (!complete) throw new Error('Preferiti: fine paginazione non attestata');
+      path = null;
+    }
+    return { rows: [...rows.values()], total:declared, complete, pages, checkedAt:Date.now() };
+  }
   async function prefLista() {
-    const j = await wlReq('');
-    const tutte = Array.isArray(j) ? j : (j && (j.data || j.items)) || [];
-    // come l'app TR: un elenco con rank negativo e chiuso; quelli senza rank vanno in fondo
-    const ordine = (x) => (typeof x.rank === 'number' ? x.rank : 1e15);
-    const mie = tutte.filter((x) => x && x.id && x.type === 'MANUAL' && !(x.rank < 0)).sort((a, b) => ordine(a) - ordine(b));
-    // una volta scelto, l'elenco resta quello anche se l'utente ne mette altri davanti
-    const prima = prefLeggi('trsort.pref.lista', null);
-    const l = mie.find((x) => String(x.id) === prima) || mie.find((x) => /^\s*(preferiti|favou?rites?)\s*$/i.test(String(x.name))) || mie[0];
-    if (!l) throw new Error('nessun elenco Preferiti');
-    const it = await wlReq('/' + l.id + '/items?pageSize=1000');
-    if (!it || !Array.isArray(it.items)) throw new Error('elenco Preferiti non leggibile');
-    return { id: String(l.id), nome: String(l.name || ''), elenchi: mie.map((x) => String(x.name || '')),
-      items: it.items.filter((x) => x && x.isin).map((x) => [String(x.isin), String(x['core.shortName'] || x.name || x.isin).slice(0, 40)]),
-      completa: !(Number(it.total) > it.items.length) };
+    const lists = await prefPages('', true);
+    const manual = lists.rows.filter(x => x.type === 'MANUAL' && !(x.rank < 0));
+    const exact = manual.filter(x => /^\s*(preferiti|favou?rites?)\s*$/i.test(String(x.name || '')));
+    const previous = prefAttested && manual.find(x => String(x.id) === prefAttested.id);
+    if (prefAttested && !previous) prefClearSession();
+    const list = previous || (exact.length === 1 ? exact[0] : null);
+    if (!list) throw new Error(exact.length > 1 ? 'Più elenchi Preferiti: identità ambigua' : 'Elenco nativo Preferiti non identificato');
+    const id = String(list.id);
+    if (!/^[A-Za-z0-9-]+$/.test(id)) throw new Error('Identificativo Preferiti non valido');
+    const page = await prefPages('/' + id + '/items?pageSize=1000');
+    prefAttested = {id, name:String(list.name || ''), at:page.checkedAt};
+    return {id, nome:prefAttested.name, items:page.rows, completa:page.complete, checkedAt:page.checkedAt, total:page.total, pages:page.pages};
   }
-  const GIORNO_NOME = 'Rialzo giorno > 2%', GIORNO_RE = /^\s*rialzo giorno/i;
-  async function prefLista2(principale) {
-    const trova = (j) => {
-      const tutte = Array.isArray(j) ? j : (j && (j.data || j.items)) || [];
-      return tutte.find((x) => x && x.id && x.type === 'MANUAL' && !(x.rank < 0) && String(x.id) !== principale && GIORNO_RE.test(String(x.name || '')));
+  function prefAboveOne(d, now = Date.now()) {
+    if (!d || d.status !== 'fresh' || d.source !== 'Trade Republic ticker.last / ticker.pre' ||
+        !d.exchange || !/^[A-Z]{3}$/.test(d.currency || '') || !Number.isSafeInteger(d.tradeAt) || !Number.isSafeInteger(d.receivedAt) || d.tradeAt > d.receivedAt || d.receivedAt > now ||
+        now - d.tradeAt > 120000 || berGiorno(d.tradeAt) !== berGiorno(now)) return null;
+    const dec = x => {
+      const s=String(x).trim(); if(s.length>80)return null;
+      const m=/^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(s); if(!m)return null;
+      const scale=(m[2]||'').length-Number(m[3]||0); if(!Number.isSafeInteger(scale)||Math.abs(scale)>40)return null;
+      let n=BigInt(m[1]+(m[2]||'')), den=1n;
+      if(scale>=0)den=10n**BigInt(scale);else n*=10n**BigInt(-scale);
+      return n>0n && Number.isFinite(Number(s)) ? [n,den] : null;
     };
-    let l = trova(await wlReq(''));
-    if (!l) {
-      const ko = +localStorage.getItem('trsort.pref.giorno.ko') || 0;
-      if (Date.now() - ko < 6 * 3600e3) throw new Error('elenco «' + GIORNO_NOME + '» assente: crealo in Trade Republic con questo nome');
-      try { await wlReq('', 'POST', { name: GIORNO_NOME }); } catch (e) { /* sotto */ }
-      l = trova(await wlReq(''));
-      if (!l) { try { localStorage.setItem('trsort.pref.giorno.ko', String(Date.now())); } catch (e) { /* spazio pieno */ } throw new Error('elenco «' + GIORNO_NOME + '» non creato da Trade Republic: crealo a mano con questo nome'); }
-    }
-    const it = await wlReq('/' + l.id + '/items?pageSize=1000');
-    if (!it || !Array.isArray(it.items)) throw new Error('elenco «' + GIORNO_NOME + '» non leggibile');
-    return { id: String(l.id), nome: String(l.name || ''), items: it.items.filter((x) => x && x.isin).map((x) => String(x.isin)), completa: !(Number(it.total) > it.items.length) };
+    if (d.lastPriceDecimal != null && Number(d.lastPriceDecimal)!==Number(d.lastPrice) ||
+        d.previousCloseDecimal != null && Number(d.previousCloseDecimal)!==Number(d.previousClose)) return null;
+    const a=dec(d.lastPriceDecimal ?? d.lastPrice), b=dec(d.previousCloseDecimal ?? d.previousClose);
+    if (!a || !b) return null;
+    return a[0] * 100n * b[1] > b[0] * 101n * a[1];
   }
-  let prefCr = { t: 0, l: [] };
-  async function prefCripto() {
-    if (prefCr.l.length && Date.now() - prefCr.t < 6 * 3600e3) return prefCr.l;
-    const l = new Map();
-    for (let page = 1; page <= 30; page++) {
-      const j = await q({ type: 'neonSearch', data: { q: '', page, pageSize: 50, filter: [{ key: 'type', value: 'crypto' }, { key: 'jurisdiction', value: 'IT' }] } }, 10000);
-      const res = (j && j.results) || [], prima = l.size;
-      for (const x of res) if (x && /^XF000/.test(String(x.isin))) l.set(String(x.isin), String(x.name || x.isin).slice(0, 40));
-      if (l.size === prima) break;
+  function prefLedger(list) {
+    const key = 'trsort.pref.observed.v1.' + list.id;
+    let ledger = prefLeggi(key, null);
+    if (!ledger || ledger.schema !== 1 || ledger.listId !== list.id || typeof ledger.entries !== 'object')
+      ledger = {schema:1,listId:list.id,createdAt:Date.now(),entries:{}};
+    const present = new Set(list.items.map(x => String(x.isin)));
+    for (const [isin, item] of Object.entries(ledger.entries)) {
+      const owned = item && item.state === 'automated' && item.beforeAbsent === true &&
+        Number.isSafeInteger(item.acknowledgedAt) && Number.isSafeInteger(item.confirmedAt) &&
+        item.acknowledgedAt <= item.confirmedAt && item.confirmedAt <= list.checkedAt;
+      if (!item || item.state === 'automated' && !owned) { ledger.entries[isin] = {state:present.has(isin)?'protected':'uncertain',at:list.checkedAt}; continue; }
+      if (item.state === 'automated' && !present.has(isin)) ledger.entries[isin] = {state:'user_removed',at:list.checkedAt};
+      else if (item.state === 'user_removed' && present.has(isin)) ledger.entries[isin] = {state:'protected',at:list.checkedAt};
+      else if (item.state === 'pending') ledger.entries[isin] = {...item,state:'uncertain'};
     }
-    if (l.size) prefCr = { t: Date.now(), l: [...l] };
-    return prefCr.l;
+    for (const isin of present) if (!ledger.entries[isin] || ledger.entries[isin].state === 'auto_removed')
+      ledger.entries[isin] = {state:'protected',at:list.checkedAt};
+    if (!prefScrivi(key,ledger)) throw new Error('Memoria Preferiti non disponibile: modifiche sospese');
+    return {key,ledger};
   }
-  async function prefAzioni() {
-    await loadSelList();
+  function prefAssetClass(row, catalogClass) {
+    const explicit = [row?.assetType,row?.instrumentType,row?.productType,row?.etfType].filter(x => typeof x === 'string').map(x => x.toUpperCase());
+    for (const c of ['ETC','ETN','CERTIFICATE','DERIVATIVE']) if (explicit.includes(c)) return c;
+    const known = typeof algRecords !== 'undefined' && algRecords.get(String(row?.isin || row?.id || ''));
+    if (['ETC','ETN'].includes(known?.excludedAssetClass)) return known.excludedAssetClass;
+    return catalogClass || 'unknown';
+  }
+  async function prefInventory() {
+    const rows = new Map(), coverage = {completeGlobalBrokerCatalog:false, sources:[], errors:[]};
+    const add = (r, cls, source) => { const isin=String(r?.isin || r?.id || ''); if (/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin))
+      rows.set(isin,{isin,name:String(r.name || r['core.shortName'] || isin).slice(0,180),assetClass:prefAssetClass(r,cls),classSource:source,row:r}); };
+    await Promise.all([loadSelList(),etfCPronto]);
     const id = raScreener();
-    if (!id) return [];
-    // solo la lista senza filtri dell'utente: quella filtrata della scheda non e tutto il dataset
-    const ent = selUniM.get(id);
-    const l = ent && ent.items && String(ent.key).endsWith('|[]') && Date.now() - ent.t < 3600e3 ? ent.items : (await selUniverse(id, [...new Set(SEL_COLS)].sort(), [], ultimiHdr, selVarId(id))) || [];
-    // mai titoli quasi senza scambi, anche se il filtro di TR non e arrivato
-    return l.filter((r) => { const v = SN(r, 'technical.trAvgDailyValueTraded5d'); return v === null || v >= 1e4; });
+    if (id) {
+      try {
+        const result=await fullStockResponse(id,API+'/'+id+'/items/query',[],ultimiHdr), page=await result.json();
+        if (!Array.isArray(page.items) || page.cursor) throw new Error('Endpoint azioni incompleto');
+        for (const r of page.items) add(r,'stock','Trade Republic stock screener, unfiltered');
+        coverage.sources.push({assetClass:'stock',source:'Trade Republic stock screener, unfiltered',received:page.items.length,completeEndpoint:true,brokerCatalogTotal:null,checkedAt:Date.now()});
+      } catch(e) { coverage.errors.push('Azioni: '+String(e.message || e)); }
+    } else coverage.errors.push('Azioni: screener non identificato');
+    const etfs=etfC && (etfC.allRows || etfC.rows) || [];
+    for (const r of etfs) add(r,'ETF','Trade Republic ETF screener');
+    coverage.sources.push({assetClass:'ETF',source:'Trade Republic ETF screener',received:etfs.length,declaredTotal:etfC?.sourceTotal ?? null,
+      completeEndpoint:!!(etfC?.complete && etfC?.allRows && etfC.allRows.length===etfC.sourceReceived && etfC.sourceReceived===etfC.sourceTotal),checkedAt:etfC?.t ?? null});
+    try { const c=await cryptoExportCatalog(); for(const r of c.rows) add(r,'crypto',c.coverage.source); coverage.sources.push({...c.coverage,assetClass:'crypto',dailyEvidence:'missing: native daily/24h reference not validated'}); }
+    catch(e) { coverage.errors.push('Crypto: '+String(e.message || e)); }
+    prefCatalog={rows,coverage,at:Date.now()}; return prefCatalog;
   }
-  async function prefPerf(isins, eta) {
-    const now = Date.now(), max = eta || PREF.vecchia;
-    const want = isins.filter((i) => { const e = perf[i]; return !e || e.f || now - e.t > max; });
-    let k = 0, done = 0;
-    const lavora = async () => {
-      while (k < want.length && ws && ws.readyState === 1) {
-        try { await fetchPerf(want[k++]); } catch (e) { /* salta */ }
-        if (++done % 100 === 0) savePerf();
-      }
-    };
-    await Promise.all(Array.from({ length: 8 }, lavora));
-    if (want.length) savePerf();
-  }
-  // un andamento di piu di 6 ore non decide nulla
-  const prefFresco = (p, t0) => !!p && !p.f && t0 - p.t <= PREF.vecchia;
-  // giudizi degli analisti (numero e dispersione): senza, un'azione risulterebbe piu forte di com'e
-  async function prefStime(righe) {
-    const manca = ([i, r]) => !fwdC[i] && !(raVuoti[i] > Date.now()) && m2Up(r) !== null;
-    const want = righe.filter(manca);
-    let k = 0;
-    const fine = Math.min(want.length, PREF.stime);
-    const lavora = async () => {
-      while (k < fine && ws && ws.readyState === 1) {
-        const [i, r] = want[k++];
-        try { await raFetch('az', i, r); } catch (e) { /* al giro dopo */ }
-        await sleep(120);
-      }
-    };
-    await Promise.all([lavora(), lavora(), lavora()]);
-    if (fine) raSalva();
-    return new Set(want.filter(manca).map((z) => z[0]));
-  }
-  function prefValuta(r, isin, cripto, t0) {
-    const p = perf[isin];
-    if (!prefFresco(p, t0 || Date.now()) || typeof p.m !== 'number' || typeof p.m3 !== 'number') return { s: 'ignoto' };
-    const cr = raCrescita(isin);
-    let ra, n = null, forte, tiene;
-    if (cripto) {
-      if (!cr) return { s: 'ignoto' };
-      ra = r2(cr.G1);
-      forte = ra >= PREF.cr; tiene = ra >= PREF.crTiene;
-    } else {
-      if (!cr && !(isEtfR(r) && m2In(r).bond)) return { s: 'ignoto' }; // salto anomalo o storico insufficiente
-      ra = raVal(r, 1); n = m2Val(r, 3);
-      if (typeof ra !== 'number' || typeof n !== 'number') return { s: 'ignoto' };
-      forte = ra >= PREF.ra && n >= PREF.n3; tiene = ra >= PREF.raTiene && n >= PREF.n3Tiene;
+  async function prefRefreshTicker(item) {
+    if (!prefSessionOK() || item.assetClass === 'crypto') return;
+    const isin=item.isin, known=pgQuoteMetadata.get(isin), old=dailyTickerRecords.get(isin);
+    let home=known?.payload || null, exchange=old?.exchange || home?.exchangeId;
+    if (!exchange || !home || Date.now()-(known?.t || 0)>3600e3) {
+      const h=await q({type:'homeInstrumentExchange',id:isin},5000);
+      if (h?.exchangeId) { home={exchangeId:h.exchangeId,currencyId:h.currencyId,currency:h.currency}; exchange=h.exchangeId; pgQuoteMetadata.set(isin,{t:Date.now(),payload:home}); }
     }
-    // margine per non far entrare e uscire lo stesso strumento per pochi decimali
-    return { s: forte && p.m > 0 && p.m3 > 0 ? 'forte' : tiene && p.m3 > PREF.calo ? 'tiene' : 'debole', ra, n };
+    if (!exchange) return;
+    const ticker=await q({type:'ticker',id:isin+'.'+exchange},5000), receivedAt=Date.now();
+    if (!ticker || !prefSessionOK()) return;
+    captureDailyTicker(isin,ticker,exchange,receivedAt,home?.exchangeId===exchange?home:null);
+    recordObservedTick(isin,ticker,exchange,receivedAt);
   }
-  // per la verifica dei netti chiesta l'8/12: i primi 30 per netto atteso a 5 anni di ETF e azioni, con le voci del calcolo
-  function prefPrimi(classi) {
-    const out = {};
-    try {
-      for (const [classe, l] of classi) {
-        const ord = l.map(([i, r]) => [m2Val(r, 5), i, r]).filter((z) => typeof z[0] === 'number').sort((a, b) => b[0] - a[0]);
-        const nome = (z) => String(z[2].name || z[2]['core.shortName'] || z[1]).slice(0, 40);
-        const voce = (z, pos) => { const [, i, r] = z, e = perf[i] || {}, cs = convScore(r);
-          return [i, nome(z), pos + 1, raVal(r, 1), [0.5, 1, 3, 5].map((h) => m2Val(r, h)), e.w, e.m, e.m3, e.y, cs ? convTxt(cs) : '-', Math.round(m2In(r).sig * 100)]; };
-        out[classe] = { n: ord.length, prime: ord.slice(0, 30).map(voce),
-          cercati: ord.map((z, k) => [z, k]).filter(([z]) => /cyber|digital security|gold|mining|miners/i.test(nome(z))).slice(0, 20).map(([z, k]) => voce(z, k)),
-          calcolo: ord.slice(0, 6).map(([, i, r]) => { const es = raStima(r) || {}; return [i, es.P, es.G1, es.G2, es.A, es.dpaid, es.T ? [1, 2, 3, 4, 5].map((k) => r2(es.T(k))) : null, m2In(r).ter, (es.voci || []).map(([a, b]) => [String(a).slice(0, 70), r2(b)])]; }) };
-        if (classe === 'Azioni') {
-          const c = { tot: l.length, obiettivo: 0, range40: 0, entrambi: 0, entrambi70: 0 };
-          for (const [, r] of l) {
-            const g = azPorta(r), ob = g.up !== null && g.up >= 0, entro = (q) => g.pos !== null && g.pos < q;
-            if (ob) c.obiettivo++;
-            if (entro(40)) c.range40++;
-            if (ob && entro(40)) c.entrambi++;
-            if (ob && entro(70.01)) c.entrambi70++;
-          }
-          out[classe].porta = c;
-        }
-      }
-    } catch (e) { out.errore = String((e && e.message) || e).slice(0, 100); }
+  function prefObservations(isin, now) {
+    const s=observedTicks.get(isin); if(!s) return [];
+    const d=dailyTickerEvidence({isin},now), end=Number.isSafeInteger(d.tradeAt)?d.tradeAt:now, target=end-30*60e3;
+    const selected=new Set(), before=regCerca(s.times,target), latest=regCerca(s.times,now);
+    if(before>=0 && target-s.times[before]<=90000)selected.add(before);
+    if(latest>=0 && now-s.times[latest]<=120000)selected.add(latest);
+    const out=[];
+    for(const i of [...selected].sort((a,b)=>a-b)) if(s.times[i]<=now && Number.isSafeInteger(s.receivedTimes?.[i]) && s.receivedTimes[i]<=now)
+      out.push({time:s.times[i],price:s.prices[i],receivedAt:s.receivedTimes[i],exchange:s.ex,currency:s.currency,source:'Trade Republic ticker.last',basis:'last_trade'});
     return out;
   }
-  async function prefPiano() {
-    const t0 = Date.now();
-    const etf = etfCUso() && etfC.v === ETFC_V && etfC.rows.length >= 1000 ? etfC.rows : [];
-    if (etf.length && etf.length >= etfSecN) m2EtfSec(etf);
-    const az = await prefAzioni(), cr = await prefCripto();
-    const classi = [
-      ['ETF', etf.filter((r) => !isLev(r)).map((r) => [String(r.isin || r.id), r]), false, 1000],
-      ['Azioni', az.map((r) => [String(r.isin || r.id), r]), false, 300],
-      ['Cripto', cr.map(([i, nome]) => [i, { isin: i, name: nome }]), true, 10]
-    ];
-    await prefPerf(classi.flatMap((c) => c[1].map((z) => z[0])));
-    // RIALZO DEL GIORNO: la variazione giornaliera cambia di continuo, quindi chi e sopra l'1% si rilegge se ha piu di 30 minuti
-    const borsa = marketOpen(t0);
-    if (borsa) await prefPerf(classi.slice(0, 2).flatMap((c) => c[1].map((z) => z[0])).filter((i) => { const p = perf[i]; return p && !p.f && typeof p.d === 'number' && p.d > PREF.giorno - 1; }), 30 * 60e3);
-    if (!ws || ws.readyState !== 1) throw new Error('collegamento prezzi caduto: nessuna modifica');
-    const lista = await prefLista(), presenti = new Set(lista.items.map((x) => x[0]));
-    // prima le azioni gia in elenco, poi quelle vicine alle soglie, dalla piu alta
-    const raDi = (r) => { const v = raVal(r, 1); return typeof v === 'number' ? v : -1e9; };
-    const vicine = classi[1][1].filter(([i, r]) => presenti.has(i) || (raDi(r) >= PREF.ra - 8 && prefFresco(perf[i], t0) && perf[i].m3 > 0))
-      .sort((a, b) => (presenti.has(b[0]) - presenti.has(a[0])) || (raDi(b[1]) - raDi(a[1])));
-    const senzaStime = await prefStime(vicine);
-    const voti = new Map(), conti = [];
-    for (const [nome, l, cripto, minimo] of classi) {
-      const lette = l.filter(([i]) => prefFresco(perf[i], t0)).length;
-      // ETF: servono anche gli obiettivi dei titoli contenuti
-      const completa = l.length >= minimo && lette >= 0.85 * l.length && (nome !== 'ETF' || (raUmE !== null && Object.keys(etfLtC).length >= 50));
-      let forti = 0;
-      const soglie = {};
-      for (const [i, r] of l) {
-        const v = senzaStime.has(i) ? { s: 'ignoto' } : prefValuta(r, i, cripto, t0);
-        voti.set(i, { v, nome: String(r.name || r['core.shortName'] || i).slice(0, 40), classe: nome, completa });
-        if (v.s === 'forte') forti++;
-        const p = perf[i];
-        if (v.s === 'ignoto' || !(p.m > 0 && p.m3 > 0)) continue;
-        for (const x of cripto ? [6, 10, 14, 18] : [8, 10, 12, 15]) for (const y of cripto ? [0] : [10, 15, 20, 25]) {
-          if (v.ra >= x && (cripto || v.n >= y)) soglie[x + '/' + y] = (soglie[x + '/' + y] || 0) + 1;
-        }
-      }
-      conti.push([nome, l.length, lette, completa, forti, soglie]);
+  function prefPublish(list, error) {
+    const now=Date.now(), instruments=[];
+    if(prefLastSnapshot?.capturedAt===now)return prefLastSnapshot; // never manufacture a later timestamp
+    if(list) for(const member of list.items) {
+      const isin=String(member.isin), known=prefCatalog.rows.get(isin), row=known?.row || {isin};
+      instruments.push({isin,name:known?.name || String(member['core.shortName'] || member.name || isin),assetClass:known?.assetClass || 'unknown',classSource:known?.classSource || null,
+        daily:dailyTickerEvidence(row,now),observations:prefObservations(isin,now)});
     }
-    const primi = prefPrimi(classi.slice(0, 2));
-    const salvata = prefLeggi('trsort.pref.lista', null), cambiata = !!salvata && salvata !== lista.id;
-    const recenti = new Set(prefLeggi('trsort.pref.tolti', []).filter((x) => t0 - x[0] < 86400e3).map((x) => x[1]));
-    // quello che si e visto in elenco e non c'e piu l'ha tolto l'utente: non si rimette
-    const chiaveVisti = 'trsort.pref.visti.' + lista.id, visti = new Set(prefLeggi(chiaveVisti, []));
-    const esclusi = new Set(prefLeggi('trsort.pref.esclusi', []));
-    const vuota = !lista.items.length && visti.size > 0;
-    let memoria = true;
-    if (lista.completa && !cambiata && !vuota) {
-      for (const i of visti) if (!presenti.has(i) && !recenti.has(i)) { esclusi.add(i); visti.delete(i); }
-      for (const i of presenti) { visti.add(i); esclusi.delete(i); }
-      // prima gli esclusi: se non si salvano, la memoria resta com'era
-      memoria = prefScrivi('trsort.pref.esclusi', [...esclusi]) && prefScrivi(chiaveVisti, [...visti]);
-    }
-    const rifiutati = prefLeggi('trsort.pref.rifiutati2', {});
-    const fortiPrima = new Set(prefLeggi('trsort.pref.forti', []));
-    const attuali = lista.items.map(([i, nome]) => { const z = voti.get(i); return [i, z && nome === i ? z.nome : nome, z ? z.classe : '-', z && z.completa ? z.v.s : 'ignoto', z ? z.v.ra : null, z ? z.v.n : null]; });
-    const togli = attuali.filter((a) => a[3] === 'debole' || (a[3] === 'tiene' && !fortiPrima.has(a[0])));
-    const candidati = [...voti].filter(([i, z]) => z.completa && z.v.s === 'forte' && !presenti.has(i) && !esclusi.has(i) && !recenti.has(i) && !(t0 - rifiutati[i] < 86400e3))
-      .sort((a, b) => b[1].v.ra - a[1].v.ra).map(([i, z]) => [i, z.nome, z.classe, z.v.ra, z.v.n]);
-    // RIALZO DEL GIORNO (utente 8/12/2026): ETF e azioni con variazione giornaliera Trade Republic oltre il 2,0%.
-    // Solo a borsa aperta e con un prezzo di meno di 45 minuti; variazioni oltre il 60% sono dati rotti.
-    const giaC = new Set(candidati.map((c) => c[0])), giorno = [];
-    if (borsa) for (const [nome, l] of classi.slice(0, 2)) for (const [i, r] of l) {
-      const p = perf[i];
-      if (giaC.has(i) || presenti.has(i) || esclusi.has(i) || recenti.has(i) || t0 - rifiutati[i] < 86400e3) continue;
-      if (!p || p.f || typeof p.d !== 'number' || !(p.d > PREF.giorno) || p.d > 60 || !(p.px > 0) || Date.now() - p.t > PREF.giornoEta) continue;
-      giaC.add(i);
-      giorno.push([i, String(r.name || r['core.shortName'] || i).slice(0, 40), nome, typeof raVal(r, 1) === 'number' ? raVal(r, 1) : null, typeof m2Val(r, 3) === 'number' ? m2Val(r, 3) : null, p.d]);
-    }
-    giorno.sort((x, y) => y[5] - x[5]);
-    let l2 = null, giornoAgg = [];
-    if (giorno.length) {
-      try {
-        l2 = await prefLista2(lista.id);
-        const in2 = new Set(l2.items), ch2 = 'trsort.pref.visti2.' + l2.id, visti2 = new Set(prefLeggi(ch2, [])), escl2 = new Set(prefLeggi('trsort.pref.esclusi2', []));
-        if (l2.completa) {
-          // tolto a mano dall'elenco del giorno: non rientra
-          for (const i of visti2) if (!in2.has(i)) { escl2.add(i); visti2.delete(i); }
-          for (const i of in2) { visti2.add(i); escl2.delete(i); }
-          if (!prefScrivi('trsort.pref.esclusi2', [...escl2]) || !prefScrivi(ch2, [...visti2])) throw new Error('spazio pieno');
-          giornoAgg = giorno.filter((g) => !in2.has(g[0]) && !escl2.has(g[0])).slice(0, Math.max(0, 500 - l2.items.length));
-        }
-      } catch (e) { l2 = { errore: String((e && e.message) || e).slice(0, 140) }; }
-    }
-    // l'elenco ha un limite: entrano i migliori che ci stanno
-    const pieno = prefLeggi('trsort.pref.pieno', null), maxL = pieno && pieno.id === lista.id && pieno.n > 0 ? Math.min(PREF.max, pieno.n) : PREF.max;
-    const aggiungi = candidati.slice(0, Math.max(0, maxL - lista.items.length));
-    const dopo = lista.items.length + aggiungi.length - (PREF.toglie ? togli.length : 0);
-    const motivo = !lista.completa ? 'elenco letto solo in parte' : cambiata ? 'l\'elenco Preferiti non e piu quello di prima'
-      : vuota ? 'elenco risultato vuoto' : !memoria ? 'spazio pieno' : !conti.some((c) => c[3]) && !giornoAgg.length ? 'dati incompleti' : null;
-    return { ok: !motivo, motivo, primi, lista, attuali, togli, aggiungi, giorno: giorno.length, l2, giornoAgg, senzaPosto: candidati.length - aggiungi.length, limite: maxL, conti, dopo, voti, esclusi, senzaStime: senzaStime.size };
+    const snapshot={schema:1,id:'fav-'+now+'-'+(++prefSnapshotSequence)+'-'+prefEmitterId,kind:'favorites-observed-snapshot',capturedAt:now,source:'Trade Republic authenticated watchlist API v2',sourcePath:location.pathname,
+      status:list?'verified':'blocked',reason:error || null,
+      favoritesSource:list?{listId:list.id,listName:list.nome,items:list.items.map(x=>String(x.isin)),checkedAt:list.checkedAt,statusVerified:true,authenticated:true,identityVerified:true,identityBasis:'exact native name or ID attested in current session',complete:list.completa,total:list.total,pages:list.pages}:null,
+      coverage:{...prefCatalog.coverage,catalogCheckedAt:prefCatalog.at || null,members:instruments.length,freshDaily:instruments.filter(x=>x.daily.status==='fresh').length,
+        staleDaily:instruments.filter(x=>x.daily.status==='stale').length,missingDaily:instruments.filter(x=>x.daily.status==='missing').length,priceBasis:'Observed native last trades; no inferred legacy register currency or receipt timestamps'},
+      importStatus:prefRap,instruments};
+    prefLastSnapshot=snapshot;
+    try { window.postMessage({__trsortFavorites:snapshot},location.origin); } catch(_) { /* navigation */ }
+    return snapshot;
   }
-  function prefScrivi(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
-  async function prefApplica(pl) {
-    const chiave = 'trsort.pref.backup.' + pl.lista.id;
-    if (!localStorage.getItem(chiave)) localStorage.setItem(chiave, JSON.stringify({ t: Date.now(), id: pl.lista.id, nome: pl.lista.nome, items: pl.lista.items }));
-    const copia = prefLeggi(chiave, null);
-    if (!copia || copia.id !== pl.lista.id) throw new Error('copia dei Preferiti non salvata: nessuna modifica');
-    prefScrivi('trsort.pref.lista', pl.lista.id);
-    // la memoria dei forti si salva prima di aggiungere: senza, uno appena entrato uscirebbe al giro dopo
-    const forti = new Set(prefLeggi('trsort.pref.forti', []));
-    for (const [i, z] of pl.voti) if (z.completa && z.v.s === 'forte') forti.add(i); else if (z.completa && z.v.s === 'debole') forti.delete(i);
-    const memoria = prefScrivi('trsort.pref.forti', [...forti]);
-    const chiaveVisti = 'trsort.pref.visti.' + pl.lista.id, visti = new Set(prefLeggi(chiaveVisti, []));
-    const rifiutati = prefLeggi('trsort.pref.rifiutati2', {});
-    for (const i of Object.keys(rifiutati)) if (!(Date.now() - rifiutati[i] < 86400e3)) delete rifiutati[i];
-    const fatti = { aggiunti: [], tolti: [], rifiutati: 0, errore: memoria ? null : 'spazio pieno: nessuna aggiunta' };
-    let guasti = 0;
-    const passo = async (voce, path, method, body, dove) => {
-      if (guasti >= 3) return;
-      try {
-        await wlReq(path, method, body); dove.push(voce); guasti = 0;
-        // si ricorda subito: se la finestra si chiude a meta, la memoria e gia giusta
-        if (method === 'POST') visti.add(voce[0]); else visti.delete(voce[0]);
-        if (!prefScrivi(chiaveVisti, [...visti])) { guasti = 3; fatti.errore = 'spazio pieno'; }
-      } catch (e) {
-        fatti.errore = String((e && e.message) || e).slice(0, 100);
-        // rifiuto del singolo strumento: si salta e si riprova domani
-        // elenco pieno: TR non accetta altri strumenti; ci si ferma e si ricorda il limite (lo strumento non e rifiutato)
-        if (method === 'POST' && e.stato === 422 && /too-many-watchlist-items/i.test(e.corpo || '')) {
-          guasti = 3; fatti.pieno = true;
-          prefScrivi('trsort.pref.pieno', { id: pl.lista.id, n: pl.lista.items.length + fatti.aggiunti.length, t: Date.now() });
-        } else if (method === 'POST' && [400, 404, 409, 422].includes(e.stato) && fatti.rifiutati < 20) { fatti.rifiutati++; rifiutati[voce[0]] = Date.now(); fatti.perche = e.corpo || null; }
-        // 401 e 405 = accesso o controllo di TR da rinnovare: ci si ferma, si riprova al giro dopo
-        else guasti = e.stato === 401 || e.stato === 405 ? 3 : guasti + 1;
-      }
-      await sleep(300);
-    };
-    // prima le aggiunte: se si interrompe, l'elenco non resta ridotto
-    if (memoria) for (const a of pl.aggiungi) await passo(a, '/' + pl.lista.id + '/items', 'POST', { instrument_id: a[0], item_rank: -1 }, fatti.aggiunti);
-    if (PREF.toglie) for (const a of pl.togli) await passo(a, '/' + pl.lista.id + '/items/' + a[0], 'DELETE', null, fatti.tolti);
-    fatti.giorno = [];
-    if (memoria && pl.l2 && pl.l2.id && pl.giornoAgg.length) {
-      const ch2 = 'trsort.pref.visti2.' + pl.l2.id, visti2 = new Set(prefLeggi(ch2, []));
-      let g2 = 0;
-      for (const v of pl.giornoAgg) {
-        if (g2 >= 3) break;
-        try {
-          await wlReq('/' + pl.l2.id + '/items', 'POST', { instrument_id: v[0], item_rank: -1 });
-          fatti.giorno.push(v); visti2.add(v[0]); g2 = 0;
-          if (!prefScrivi(ch2, [...visti2])) break;
-        } catch (e) {
-          fatti.erroreGiorno = String((e && e.message) || e).slice(0, 100) + (e && e.corpo ? ' ' + String(e.corpo).slice(0, 80) : '');
-          if (e.stato === 401 || e.stato === 405 || (e.stato === 422 && /too-many/i.test(e.corpo || ''))) break;
-          if (![400, 404, 409, 422].includes(e.stato)) g2++;
-        }
-        await sleep(300);
-      }
-    }
-    prefScrivi('trsort.pref.rifiutati2', rifiutati);
-    if (fatti.tolti.length) prefScrivi('trsort.pref.tolti', prefLeggi('trsort.pref.tolti', []).concat(fatti.tolti.map((a) => [Date.now(), a[0], a[1]])).slice(-600));
-    if (fatti.giorno.length) {
-      const nomi2 = (l) => l.slice(0, 8).map((a) => a[1] + ' +' + String(r2(a[5])).replace('.', ',') + '%').join(', ') + (l.length > 8 ? ' e altri ' + (l.length - 8) : '');
-      pfPush('📈 ' + GIORNO_NOME + ': ' + fatti.giorno.length + ' aggiunti', nomi2(fatti.giorno) + '\nVariazione del giorno Trade Republic. Dato del passato, non un consiglio.', 'tr-giorno');
-    }
-    if (fatti.aggiunti.length || fatti.tolti.length || fatti.giorno.length) {
-      try { const qc = qClient(); if (qc) qc.invalidateQueries({ predicate: (x) => /watchlist/i.test(JSON.stringify(x.queryKey || '')) }); } catch (e) { /* si aggiorna alla prossima apertura */ }
-      const nomi = (l) => l.slice(0, 8).map((a) => a[1]).join(', ') + (l.length > 8 ? ' e altri ' + (l.length - 8) : '');
-      if (fatti.aggiunti.length || fatti.tolti.length) pfPush('⭐ Preferiti aggiornati: ' + fatti.aggiunti.length + ' aggiunti, ' + fatti.tolti.length + ' tolti',
-        (fatti.aggiunti.length ? 'Aggiunti: ' + nomi(fatti.aggiunti) + '\n' : '') + (fatti.tolti.length ? 'Tolti: ' + nomi(fatti.tolti) + '\n' : '') + 'Stime del modello, non consigli.', 'tr-preferiti');
-    }
-    return fatti;
-  }
-  let prefBusy = false, prefUlt = Date.now() - PREF.ogni + 90e3, prefRap = null;
-  async function prefUnGiro() {
-    // un solo giro alla volta anche con piu finestre aperte
-    const chiaveUlt = 'trsort.pref.ult3.' + PREF.ra + '-' + PREF.n3 + '-g' + PREF.giorno + '-l2', ult = +localStorage.getItem(chiaveUlt) || 0;
-    if (Date.now() - ult < PREF.ogni - 60e3) return false;
-    try { localStorage.setItem(chiaveUlt, String(Date.now())); } catch (e) { /* spazio pieno */ }
+  async function prefRefreshMembers(list) {
+    if(prefQuoteBusy)return;
+    prefQuoteBusy=true;
     try {
-      const pl = await prefPiano();
-      const fatti = PREF.scrive && pl.ok ? await prefApplica(pl) : null;
-      prefRap = { t: Date.now(), primi: pl.primi, scrive: PREF.scrive, toglie: PREF.toglie, ok: pl.ok, motivo: pl.motivo, lista: pl.lista.nome, elenchi: pl.lista.elenchi, completaLista: pl.lista.completa, conti: pl.conti, dopo: pl.dopo,
-        senzaStime: pl.senzaStime, senzaPosto: pl.senzaPosto, esclusi: pl.esclusi.size, attuali: pl.attuali, togli: pl.togli.map((a) => a[0]), nAggiungi: pl.aggiungi.length, nGiorno: pl.giorno, elencoGiorno: pl.l2 ? (pl.l2.errore || pl.l2.nome + ' (' + pl.l2.items.length + ')') : null, nGiornoAgg: pl.giornoAgg.length, aggiungi: pl.aggiungi.slice(0, 300),
-        limite: pl.limite, fatti: fatti && { giorno: fatti.giorno.length, erroreGiorno: fatti.erroreGiorno || null, pieno: !!fatti.pieno, aggiunti: fatti.aggiunti.length, tolti: fatti.tolti.length, rifiutati: fatti.rifiutati, errore: fatti.errore, perche: fatti.perche || null },
-        inAttesa: Object.keys(prefLeggi('trsort.pref.rifiutati2', {})).length };
-    } catch (e) {
-      prefRap = { t: Date.now(), errore: String((e && e.message) || e).slice(0, 150) };
-      try { localStorage.setItem(chiaveUlt, String(Date.now() - PREF.ogni + 3 * 60e3)); } catch (_) { /* spazio pieno */ }
-      return 'errore';
-    }
-    return true;
+      let cursor=0;
+      const work=async()=>{while(cursor<list.items.length && prefSessionOK()){
+        const member=list.items[cursor++], item=prefCatalog.rows.get(String(member.isin)) || {isin:String(member.isin),assetClass:'unknown'};
+        try{await prefRefreshTicker(item);}catch(_){/* missing remains missing */} await sleep(50);
+      }};
+      await Promise.all([work(),work(),work()]);
+      // A slow ticker batch must not delay the separate minute-by-minute GET.
+      // The final receipt also has its own actual membership observation time.
+      if(prefSessionOK())prefPublish(await prefLista());
+    } catch(e) { prefPublish(null,String(e.message || e)); }
+    finally {prefQuoteBusy=false;}
+  }
+  async function prefSnapshot() {
+    if(prefSnapshotBusy || !isLeader || /iPhone|iPad|Android/i.test(navigator.userAgent)) return;
+    prefSnapshotBusy=true;
+    try {
+      if(!prefSessionOK()) { prefClearSession(); prefPublish(null,'Accesso richiesto o connessione nativa non disponibile'); return; }
+      const list=await prefLista(); prefPublish(list);
+      // Quote acquisition continues independently; all missing/stale records keep
+      // their real timestamps in the next membership receipt.
+      prefRefreshMembers(list).catch(()=>{prefQuoteBusy=false;});
+    } catch(e) { prefPublish(null,String(e.message || e)); }
+    finally {prefSnapshotBusy=false;}
+  }
+  async function prefUnGiro() {
+    const startedAt=Date.now(), list=await prefLista();
+    const last=prefLeggi('trsort.pref.observed.last.'+list.id,0);
+    if(startedAt-last<PREF.ogni) return false;
+    const {key,ledger}=prefLedger(list), present=new Set(list.items.map(x=>String(x.isin)));
+    const inventory=await prefInventory(), report={startedAt,finishedAt:null,listId:list.id,rule:'daily_native_strictly_above_1_percent',scanned:0,planned:inventory.rows.size,added:0,removed:0,missing:0,uncertain:0,errors:[],complete:false};
+    prefRap=report;
+    if(!prefScrivi('trsort.pref.observed.last.'+list.id,startedAt)) throw new Error('Impossibile salvare ciclo Preferiti');
+    let cursor=0, stopped=false, writing=Promise.resolve(); const catalog=[...inventory.rows.values()];
+    const save=()=>{if(!prefScrivi(key,ledger)){stopped=true;throw new Error('Memoria ownership non disponibile');}};
+    const mutate=async(item)=>{
+      if(stopped || !prefSessionOK() || prefAttested?.id!==list.id) return;
+      const above=prefAboveOne(dailyTickerEvidence(item.row),Date.now());
+      if(above===null){report.missing++;return;}
+      const entry=ledger.entries[item.isin], state=entry?.state;
+      const add=above && !present.has(item.isin) && !['protected','pending','uncertain','user_removed'].includes(state);
+      const remove=!above && present.has(item.isin) && state==='automated';
+      if(!add && !remove)return;
+      // Re-read official membership immediately before any write. Manual changes
+      // found here override our plan; a changed list can never inherit a DELETE.
+      const before=await prefLista(); if(before.id!==list.id)throw new Error('Elenco Preferiti cambiato');
+      const isPresent=before.items.some(x=>x.isin===item.isin);
+      if(add && isPresent){present.add(item.isin);ledger.entries[item.isin]={state:'protected',at:before.checkedAt};save();return;}
+      if(remove && !isPresent){present.delete(item.isin);ledger.entries[item.isin]={state:'user_removed',at:before.checkedAt};save();return;}
+      if(prefAboveOne(dailyTickerEvidence(item.row),Date.now())!==above)return;
+      ledger.entries[item.isin]={state:'pending',operation:add?'add':'remove',beforeAbsent:!isPresent,at:Date.now()};save();
+      try{
+        await wlReq('/'+list.id+'/items'+(add?'':'/'+item.isin),add?'POST':'DELETE',add?{instrument_id:item.isin,item_rank:-1}:null);
+        const acknowledgedAt=Date.now(), after=await prefLista();
+        if(after.id!==list.id)throw new Error('Elenco cambiato dopo modifica');
+        const confirmed=after.items.some(x=>x.isin===item.isin);
+        if(confirmed!==add)throw new Error('Modifica non confermata da GET ufficiale');
+        ledger.entries[item.isin]={state:add?'automated':'auto_removed',beforeAbsent:!isPresent,acknowledgedAt,confirmedAt:after.checkedAt};
+        if(add){present.add(item.isin);report.added++;}else{present.delete(item.isin);report.removed++;} save();
+      }catch(e){ledger.entries[item.isin]={...ledger.entries[item.isin],state:'uncertain'};report.uncertain++;save();throw e;}
+    };
+    const work=async()=>{while(cursor<catalog.length && !stopped && prefSessionOK()){
+      const item=catalog[cursor++];
+      try{
+        await prefRefreshTicker(item); report.scanned++;
+        const job=writing.then(()=>mutate(item));writing=job.catch(()=>{});await job;
+      }catch(e){report.errors.push({isin:item.isin,error:String(e.message || e).slice(0,160)});
+        if([401,403,405,429].includes(e.stato) || e.stato===422 && /too-many/i.test(e.corpo || ''))stopped=true;
+      }
+      await sleep(75);
+    }};
+    await Promise.all([work(),work(),work()]);await writing;
+    report.finishedAt=Date.now();report.scanComplete=!stopped && report.scanned===report.planned;report.complete=report.scanComplete && !report.errors.length && !report.uncertain;report.coverage=inventory.coverage;
+    if(report.added || report.removed)try{qClient()?.invalidateQueries({predicate:x=>/watchlist/i.test(JSON.stringify(x.queryKey || ''))});}catch(_){}
+    prefPublish(await prefLista()); return true;
   }
   async function prefGiro() {
-    const h = new Date().getHours();
-    // solo dal PC: il telefono non ha tutti i dati e le due liste di decisioni si disferebbero a vicenda
-    if (/iPhone|iPad|Android/i.test(navigator.userAgent)) return;
-    // sessione scaduta: nessuna richiesta; dopo l'accesso parte al controllo successivo (30 s)
-    if (/^\/login/.test(location.pathname)) return;
-    if (prefBusy || !isLeader || h < 8 || h >= 23 || Date.now() - prefUlt < PREF.ogni || !ws || ws.readyState !== 1 || !etfCUso()) return;
-    prefBusy = true; prefUlt = Date.now();
-    let fatto = false;
-    try {
-      fatto = navigator.locks ? await navigator.locks.request('trsort-pref', { ifAvailable: true }, (blocco) => (blocco ? prefUnGiro() : false)) : await prefUnGiro();
-    } finally { prefBusy = false; }
-    if (!fatto) prefUlt = Date.now() - PREF.ogni + 60e3;
-    else if (fatto === 'errore') prefUlt = Date.now() - PREF.ogni + 3 * 60e3;
-    if (fatto) selfTest().catch(() => { /* la verifica periodica lo riporta dopo */ });
+    if(/iPhone|iPad|Android/i.test(navigator.userAgent) || prefBusy || !isLeader || !prefSessionOK() || Date.now()-prefUlt<PREF.ogni) return;
+    if(!navigator.locks){prefRap={at:Date.now(),error:'Lock interscheda non disponibile: modifiche sospese'};return;}
+    prefBusy=true;prefUlt=Date.now();
+    try{
+      const ran=await navigator.locks.request('trsort-pref',{ifAvailable:true},lock=>lock?prefUnGiro():false);
+      if(!ran)prefUlt=Date.now()-PREF.ogni+60000;
+    }catch(e){prefRap={at:Date.now(),error:String(e.message || e)};prefUlt=Date.now()-PREF.ogni+180000;prefPublish(null,prefRap.error);}
+    finally{prefBusy=false;}
   }
-  setInterval(() => { prefGiro().catch(() => { prefBusy = false; }); }, 30e3);
-  window.__trsortPref = () => prefRap;
+  setInterval(()=>{prefGiro().catch(()=>{prefBusy=false;});},30000);
+  setInterval(()=>{prefSnapshot().catch(()=>{prefSnapshotBusy=false;});},PREF.snapshotEvery);
+  window.__trsortPref=()=>prefRap;
+  window.__trsortFavorites=()=>prefLastSnapshot;
   let stLast = Date.now() - ST_EVERY + 3 * 60e3; // prima verifica 3 minuti dopo l'apertura
   setInterval(() => {
     if (isLeader) { m2Calibrate(); esportaEtf().catch(() => { /* al prossimo giro */ }); } // calibrazione una volta al giorno, dati ETF ogni 25 minuti

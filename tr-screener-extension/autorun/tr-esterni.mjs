@@ -267,19 +267,52 @@ function fatti(news, sec, ch) {
   return conf.concat(uff.filter((u) => !conf.some((c) => c.tipo === u.tipo && c.cat === u.cat))).sort((a, b) => b.t - a.t);
 }
 
+// ---------- un ETF (9/12): Yahoo, cercando fra le quotazioni dello stesso ISIN quella con i dati del paniere ----------
+async function unoEtf(isin, nomeTR, vecchio, mappa) {
+  const out = { isin, etf: 1, nome: nomeTR || '', t: Date.now(), fonti: [] };
+  let cand = [];
+  const mk = 'E:' + isin, m = mappa[mk];
+  if (m && Date.now() - m.t < ETA.mappa && m.s) cand = [m.s];
+  else {
+    const j = await cercaYahoo(isin);
+    cand = (j.quotes || []).filter((x) => x.quoteType === 'ETF' && x.symbol).map((x) => x.symbol).slice(0, 5);
+    mappa[mk] = { s: cand[0] || null, t: Date.now(), fonte: cand.length ? 'Yahoo' : 'non trovato' };
+  }
+  if (!cand.length) return Object.assign(out, { err: 'ETF non trovato su Yahoo' });
+  for (const sym of cand) {
+    const qs = ((await yget(`https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(sym)}?modules=topHoldings,summaryDetail,fundProfile,price`)).quoteSummary || {}).result;
+    const q = (qs && qs[0]) || {}, th = q.topHoldings || {}, eh = th.equityHoldings || {}, sd = q.summaryDetail || {}, fp = q.fundProfile || {}, pr = q.price || {};
+    const ep = v(eh.priceToEarnings), bp = v(eh.priceToBook);
+    // Yahoo da rendimento degli utili e del patrimonio (1/P/E, 1/P/B) del paniere
+    const o = { s: sym, cur: pr.currency || null, px: v(pr.regularMarketPrice), pe: ep > 0.005 ? 1 / ep : null, pb: bp > 0.01 ? 1 / bp : null,
+      dy: v(sd.yield), ter: v((fp.feesExpensesInvestment || {}).annualReportExpenseRatio),
+      hold: (th.holdings || []).slice(0, 10).map((h) => [h.symbol || '', String(h.holdingName || '').slice(0, 40), v(h.holdingPercent)]).filter((h) => h[2] > 0),
+      azioni: v(th.stockPosition), sett: (th.sectorWeightings || []).map((z) => Object.entries(z)[0]).map(([k, x]) => [k, v(x)]).filter((z) => z[1] > 0) };
+    if (o.pe !== null || o.hold.length) { mappa[mk] = { s: sym, t: Date.now(), fonte: 'Yahoo' }; Object.assign(out, o); break; }
+    if (!out.s) Object.assign(out, o);
+    await sleep(300);
+  }
+  out.td = Date.now(); out.fonti.push('Yahoo Finance');
+  return out;
+}
+
 // ---------- un ISIN ----------
-const MODS = 'price,financialData,defaultKeyStatistics,recommendationTrend,earningsTrend,calendarEvents,upgradeDowngradeHistory';
+const MODS = 'price,summaryDetail,financialData,defaultKeyStatistics,recommendationTrend,earningsTrend,calendarEvents,upgradeDowngradeHistory';
 async function uno(isin, nomeTR, vecchio, mappa) {
   const m = await simbolo(isin, mappa);
   if (!m.s) return { isin, err: 'simbolo non trovato', t: Date.now() };
   const s = m.s, out = { isin, s, nome: m.nome || nomeTR || '', mappa: m.fonte, t: Date.now(), fonti: [] };
-  const datiVecchi = vecchio && vecchio.s === s && vecchio.td && Date.now() - vecchio.td < ETA.dati;
-  if (datiVecchi) Object.assign(out, { cur: vecchio.cur, px: vecchio.px, tg: vecchio.tg, rec: vecchio.rec, eps: vecchio.eps, ern: vecchio.ern, gr: vecchio.gr, td: vecchio.td, fonti: (vecchio.fonti || []).filter((f) => !/notizie|SEC/.test(f)) });
+  const datiVecchi = vecchio && vecchio.s === s && vecchio.td && Date.now() - vecchio.td < ETA.dati && vecchio.fd !== undefined;
+  if (datiVecchi) Object.assign(out, { fd: vecchio.fd, cur: vecchio.cur, px: vecchio.px, tg: vecchio.tg, rec: vecchio.rec, eps: vecchio.eps, ern: vecchio.ern, gr: vecchio.gr, td: vecchio.td, fonti: (vecchio.fonti || []).filter((f) => !/notizie|SEC/.test(f)) });
   else {
     const qs = ((await yget(`https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(s)}?modules=${MODS}`)).quoteSummary || {}).result;
     const q = (qs && qs[0]) || {};
     const f = q.financialData || {}, k = q.defaultKeyStatistics || {}, pr = q.price || {};
     out.cur = pr.currency || f.financialCurrency || null;
+    // fondamentali (seconda fonte rispetto a Trade Republic): stesse unita di TR (rapporti e frazioni)
+    const sd = q.summaryDetail || {}, deb = v(f.totalDebt), cas = v(f.totalCash), ebd = v(f.ebitda);
+    out.fd = { pe: v(sd.trailingPE), pef: v(sd.forwardPE), pb: v(k.priceToBook), dy: v(sd.dividendYield) !== null ? v(sd.dividendYield) : (v(sd.trailingAnnualDividendYield) !== null ? v(sd.trailingAnnualDividendYield) : (sd.dividendRate === undefined ? null : 0)),
+      roe: v(f.returnOnEquity), fcf: v(f.freeCashflow), nde: deb !== null && ebd > 0 ? (deb - (cas || 0)) / ebd : null, beta: v(sd.beta), mc: v(pr.marketCap), fcur: f.financialCurrency || null };
     out.px = v(f.currentPrice) || v(pr.regularMarketPrice);
     out.tg = { y: { mean: v(f.targetMeanPrice), med: v(f.targetMedianPrice), hi: v(f.targetHighPrice), lo: v(f.targetLowPrice), n: v(f.numberOfAnalystOpinions) } };
     out.rec = { mean: v(f.recommendationMean), key: f.recommendationKey || null,
@@ -331,21 +364,21 @@ async function uno(isin, nomeTR, vecchio, mappa) {
 }
 
 // ---------- giro ----------
-const arg = (process.argv[2] || '').split(',').filter((x) => /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(x));
+const arg = (process.argv[2] || '').split(',').filter((x) => /^(E:)?[A-Z]{2}[A-Z0-9]{9}\d$/.test(x)); // E:ISIN = ETF
 const ric = readJ('esterni-richieste.json', { isin: {} });
-const lista = arg.length ? arg.map((i) => [i, '', 0]) : Object.entries(ric.isin || {}).map(([i, z]) => [i, z.nome || '', z.pr || 0]);
+const lista = arg.length ? arg.map((i) => [i.replace(/^E:/, ''), '', 0, i.startsWith('E:') ? 'E' : '']) : Object.entries(ric.isin || {}).map(([i, z]) => [i, z.nome || '', z.pr || 0, z.tipo || '']);
 lista.sort((a, b) => b[2] - a[2]); // prima portafoglio e preferiti, poi i primi della classifica, poi il resto
 const db = readJ('esterni.json', { t: 0, dati: {} }), mappa = readJ('esterni-mappa.json', {});
 ALTRI = new Set(Object.values(db.dati).map((d) => chiavi(d && d.nome, null).d2).filter((d) => d && d.includes(' ')));
-const daFare = lista.filter(([i]) => { const o = db.dati[i]; return !o || !o.td || Date.now() - o.td > ETA.dati || !o.tn || Date.now() - o.tn > ETA.notizie || o.regole !== 4 || o.err; });
+const daFare = lista.filter(([i, , , tipo]) => { const o = db.dati[i]; if (tipo === 'E') return !o || !o.etf || !o.td || Date.now() - o.td > ETA.dati || o.err; return !o || !o.td || Date.now() - o.td > ETA.dati || o.fd === undefined || !o.tn || Date.now() - o.tn > ETA.notizie || o.regole !== 4 || o.err; });
 log('giro: ' + daFare.length + ' da aggiornare su ' + lista.length);
 let fatti0 = 0, errori = 0, ultimoSalvo = Date.now();
 const salva = () => { db.t = Date.now(); writeJ('esterni.json', db); writeJ('esterni-mappa.json', mappa); try { fs.utimesSync(LOCK, new Date(), new Date()); } catch (e) { /* lock */ } };
 let idx = 0;
 async function lavoratore() {
   while (idx < daFare.length) {
-    const [i, nome] = daFare[idx++];
-    try { db.dati[i] = await uno(i, nome, db.dati[i], mappa); fatti0++; }
+    const [i, nome, , tipo] = daFare[idx++];
+    try { db.dati[i] = tipo === 'E' ? await unoEtf(i, nome, db.dati[i], mappa) : await uno(i, nome, db.dati[i], mappa); fatti0++; }
     catch (e) { errori++; db.dati[i] = Object.assign({}, db.dati[i] || { isin: i }, { err: String(e.message || e).slice(0, 120), te: Date.now() }); }
     await sleep(350);
     if (Date.now() - ultimoSalvo > 60000) { ultimoSalvo = Date.now(); salva(); }

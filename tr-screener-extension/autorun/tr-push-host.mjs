@@ -65,7 +65,7 @@ function onEsterni(q) {
     for (const z of q.chiedi.slice(0, 5000)) {
       if (!Array.isArray(z) || !ISIN_RE.test(String(z[0]))) continue;
       const o = ric.isin[z[0]] || {};
-      ric.isin[z[0]] = { nome: String(z[1] || o.nome || '').slice(0, 60), pr: Math.max(Number(z[2]) || 0, o.pr && ora - (o.t || 0) < 86400e3 ? o.pr : 0), t: ora };
+      ric.isin[z[0]] = { nome: String(z[1] || o.nome || '').slice(0, 60), pr: Math.max(Number(z[2]) || 0, o.pr && ora - (o.t || 0) < 86400e3 ? o.pr : 0), t: ora, tipo: z[3] === 'E' ? 'E' : '' };
     }
     for (const [k, o] of Object.entries(ric.isin)) if (ora - (o.t || 0) > 7 * 86400e3) delete ric.isin[k];
     ric.t = ora;
@@ -73,7 +73,7 @@ function onEsterni(q) {
   }
   let db = { t: 0, dati: {} }; try { db = JSON.parse(fs.readFileSync(df, 'utf8')); } catch (e) { db = { t: 0, dati: {} }; }
   let inCorso = false; try { inCorso = ora - fs.statSync(lk).mtimeMs < 3 * 3600e3; } catch (e) { inCorso = false; }
-  const mancano = Object.keys(ric.isin).filter((i) => { const o = db.dati[i]; return !o || !o.td || ora - o.td > 20 * 3600e3 || !o.tn || ora - o.tn > 3 * 3600e3; }).length;
+  const mancano = Object.entries(ric.isin).filter(([i, z]) => { const o = db.dati[i]; if (z.tipo === 'E') return !o || !o.etf || !o.td || ora - o.td > 20 * 3600e3; return !o || !o.td || o.fd === undefined || ora - o.td > 20 * 3600e3 || !o.tn || ora - o.tn > 3 * 3600e3; }).length;
   if (!inCorso && mancano) {
     try { spawn(process.execPath, [path.join(dir, 'tr-esterni.mjs')], { cwd: dir, detached: true, stdio: 'ignore', windowsHide: true }).unref(); inCorso = true; } catch (e) { log('esterni: avvio fallito ' + e.message); }
   }
@@ -82,7 +82,7 @@ function onEsterni(q) {
   for (const i of Array.isArray(q.leggi) ? q.leggi.slice(0, 600) : []) {
     const o = db.dati[i]; if (!o || !ISIN_RE.test(i)) continue;
     // risposta compatta (Chrome accetta al massimo 1 MB dall'host): senza indirizzi, 6 notizie, 10 giudizi
-    const c = { s: o.s, nome: o.nome, cur: o.cur, px: o.px, tg: o.tg, rec: o.rec, eps: o.eps, ern: o.ern, td: o.td, tn: o.tn, fonti: o.fonti, err: o.err,
+    const c = o.etf ? { etf: 1, s: o.s, nome: o.nome, cur: o.cur, px: o.px, pe: o.pe, pb: o.pb, dy: o.dy, ter: o.ter, hold: o.hold, azioni: o.azioni, td: o.td, fonti: o.fonti, err: o.err } : { s: o.s, nome: o.nome, fd: o.fd, cur: o.cur, px: o.px, tg: o.tg, rec: o.rec, eps: o.eps, ern: o.ern, td: o.td, tn: o.tn, fonti: o.fonti, err: o.err,
       gr: (o.gr || []).slice(0, 10), fatti: (o.fatti || []).slice(0, 6).map((f) => ({ tipo: f.tipo, cat: f.cat, fonti: f.fonti, n: f.n, t: f.t, titoli: (f.titoli || []).slice(0, 2) })),
       news: (o.news || []).slice(0, 6).map((n) => [n[0], n[1], n[2], n[3]]) };
     const sz = JSON.stringify(c).length;

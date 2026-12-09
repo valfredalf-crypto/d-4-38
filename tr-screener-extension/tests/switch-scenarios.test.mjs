@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {calculateSwitchScenarios,collectSwitchHistory,includeLastComparisons} from '../autorun/mobile/segnali/switch-scenarios.mjs';
-const now=Date.now(),sourceIds=['LU1681037518','LU1829219390','IE00BP3QZB59','US29084Q1004'],targets=['IE00B4L5Y983','IE00B4WXJJ64','IE00B6R52259','IE00BDBRDM35'];
+const now=Date.now(),sourceIds=['ZZ0000000001','ZZ0000000002','ZZ0000000003','ZZ0000000004'],targets=['ZZ1000000001','ZZ1000000002','ZZ1000000003','ZZ1000000004'];
 const days=[7,91,365];
 function setup(){
  const name='ETF selezione 2';

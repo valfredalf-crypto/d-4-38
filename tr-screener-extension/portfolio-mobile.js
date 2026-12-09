@@ -217,7 +217,9 @@ async function capture(){
   if(views.length===1){const next=extractPortfolioDOM(views[0],{collectedAt:now}),signature=JSON.stringify({p:next.positions,total:next.portfolioValueEUR,errors:next.errors});
    if(!next.portfolioComplete){companionPhase('reconciliation_pending');return;}
    if(signature!==lastSignature){companionPhase('captured');lastPortfolio=next;lastSignature=signature;}}
-  const cash=balance() ?? (managed?headerCash():null);if(cash!==null && (!lastCash || cash!==lastCash.value || (managed && now-lastCash.at>=60000)))lastCash={value:cash,at:now};
+  // Both views show the same account header. Only an unambiguous signed EUR
+  // amount next to Liquidità can accompany an already reconciled portfolio.
+  const cash=balance() ?? headerCash();if(cash!==null && (!lastCash || cash!==lastCash.value || now-lastCash.at>=60000))lastCash={value:cash,at:now};
   const panels=[...document.querySelectorAll('.portfolioPositionDetailPanel__headerBlock')].filter(visible);
   if(lastPortfolio && panels.length===1){const detail=extractPositionDetailDOM(panels[0],lastPortfolio.positions);if(detail.status==='matched'){
    const old=details.get(detail.id);if(!old || old.quantity!==detail.quantity || old.avgPurchaseUIEUR!==detail.avgPurchaseUIEUR)details.set(detail.id,{...detail,at:now});}}

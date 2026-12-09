@@ -142,3 +142,16 @@ test('slow quote collection never blocks subsequent official membership checks',
 test('same-millisecond emissions are coalesced without fabricating a later capturedAt',()=>{
  const f=fixture();const first=f.ctx.prefPublish(list());const second=f.ctx.prefPublish(list());assert.equal(first,second);assert.equal(f.posts.length,1);assert.equal(second.capturedAt,at);
 });
+test('health distinguishes observed login from connection unavailable without inferring auth from text',()=>{
+ const login=fixture();login.ctx.location.pathname='/login';assert.equal(login.ctx.prefPublish(null,'network').sourceStatus,'blocked_auth');
+ const down=fixture();down.ctx.ws.readyState=3;assert.equal(down.ctx.prefPublish(null,'Accesso richiesto').sourceStatus,'source_unavailable');
+ assert.equal(fixture().ctx.prefPublish(list()).sourceStatus,'available');
+});
+test('HTTP401/403 attests blocked authentication until a successful native response',async()=>{
+ for(const status of [401,403]){
+  let fail=true;const f=fixture({nativeFetch:async()=>new Response(JSON.stringify({items:[],total:0}),{status:fail?status:200})});
+  await assert.rejects(f.ctx.wlReq(''));assert.equal(f.ctx.prefPublish(null,'server').sourceStatus,'blocked_auth');
+  fail=false;await f.ctx.wlReq('');f.ctx.prefClearSession();assert.equal(f.ctx.prefPublish(null,'other failure').sourceStatus,'source_unavailable');
+ }
+ const f=fixture({nativeFetch:async()=>new Response('error',{status:500})});await assert.rejects(f.ctx.wlReq(''));assert.equal(f.ctx.prefPublish(null,'auth word in error').sourceStatus,'source_unavailable');
+});

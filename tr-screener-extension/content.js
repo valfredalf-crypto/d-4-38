@@ -3133,7 +3133,7 @@
     selBar();
     return true;
   }
-  window.__trsortNetUi = { version: 'netmean-live-quality-5.4.5', capital: () => PG_CAP };
+  window.__trsortNetUi = { version: 'netmean-live-quality-5.4.6', capital: () => PG_CAP };
   const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
   // Cella: media netta in % ed euro, probabilita sullo stesso payoff e mediana distinta.
   const pgNetText = (z) => fmtN(z.g) + '% · ' + pgEur(z.g);
@@ -9198,7 +9198,7 @@
   const WL_API = 'https://api.traderepublic.com/api-gateway/watchlists/api/v2/watchlists';
   const PREF = { scrive: true, toglie: true, ogni: 60 * 60e3, snapshotEvery: 60e3 };
   let prefAttested = null, prefBusy = false, prefSnapshotBusy = false, prefQuoteBusy = false, prefUlt = 0, prefRap = null;
-  let prefCatalog = { rows: new Map(), coverage: {}, at: 0 }, prefLastSnapshot = null, prefSnapshotSequence = 0;
+  let prefCatalog = { rows: new Map(), coverage: {}, at: 0 }, prefLastSnapshot = null, prefSnapshotSequence = 0, prefAuthBlocked = false;
   const prefEmitterId = Math.random().toString(36).slice(2);
   function prefLeggi(k, vuoto) { try { const v = JSON.parse(localStorage.getItem(k)); return v === null ? vuoto : v; } catch (_) { return vuoto; } }
   function prefScrivi(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (_) { return false; } }
@@ -9210,12 +9210,13 @@
     if (body) hd.set('content-type', 'application/json'); else hd.delete('content-type');
     const r = await nativeFetch.call(window, WL_API + path, { method: method || 'GET', credentials: 'include', headers: hd, body: body ? JSON.stringify(body) : undefined });
     if (!r.ok) {
-      if ([401,403].includes(r.status)) prefClearSession();
+      if ([401,403].includes(r.status)) { prefAuthBlocked = true; prefClearSession(); }
       const e = new Error('Preferiti ' + (method || 'GET') + ' HTTP ' + r.status); e.stato = r.status;
       try { e.corpo = String(await r.text()).slice(0, 160); } catch (_) { /* empty response */ }
       throw e;
     }
     if (!prefSessionOK()) throw new Error('Sessione cambiata durante la lettura dei Preferiti');
+    prefAuthBlocked = false; // authenticated native response; a socket outage alone is not an auth failure
     if (method && method !== 'GET') return null;
     const data = await r.json();
     // Only server-supplied continuation URLs are followed. Opaque cursor-only
@@ -9382,7 +9383,7 @@
         daily:dailyTickerEvidence(row,now),observations:prefObservations(isin,now)});
     }
     const snapshot={schema:1,id:'fav-'+now+'-'+(++prefSnapshotSequence)+'-'+prefEmitterId,kind:'favorites-observed-snapshot',capturedAt:now,source:'Trade Republic authenticated watchlist API v2',sourcePath:location.pathname,
-      status:list?'verified':'blocked',reason:error || null,
+      status:list?'verified':'blocked',sourceStatus:list?'available':(/^\/login(?:\/|$)/.test(location.pathname)||prefAuthBlocked?'blocked_auth':'source_unavailable'),reason:error || null,
       favoritesSource:list?{listId:list.id,listName:list.nome,items:list.items.map(x=>String(x.isin)),checkedAt:list.checkedAt,statusVerified:true,authenticated:true,identityVerified:true,identityBasis:'exact native name or ID attested in current session',complete:list.completa,total:list.total,pages:list.pages}:null,
       coverage:{...prefCatalog.coverage,catalogCheckedAt:prefCatalog.at || null,members:instruments.length,freshDaily:instruments.filter(x=>x.daily.status==='fresh').length,
         staleDaily:instruments.filter(x=>x.daily.status==='stale').length,missingDaily:instruments.filter(x=>x.daily.status==='missing').length,priceBasis:'Observed native last trades; no inferred legacy register currency or receipt timestamps'},

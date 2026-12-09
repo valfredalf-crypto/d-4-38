@@ -76,20 +76,33 @@ function GetWindow {
  }
  throw 'Gmail origin or sender account unconfirmed'
 }
+function BlankCompose($dialog) {
+ $sub=Named $dialog 'Oggetto';$body=Named $dialog 'Corpo del messaggio';$to=Named $dialog 'Destinatari diretti'
+ if(!$sub -or !$body -or !$to){return $false}
+ try{
+  if(![string]::IsNullOrWhiteSpace((Val $sub)) -or ![string]::IsNullOrWhiteSpace((Val $body)) -or ![string]::IsNullOrWhiteSpace((Val $to))){return $false}
+  foreach($node in $dialog.FindAll($tree::Descendants,[Windows.Automation.Condition]::TrueCondition)){
+   $label=$node.Current.Name
+   if($label -match '[^\s@]+@[^\s@]+\.[^\s@]+' -or $label -match '^(Rimuovi allegato|Remove attachment|Rimuovi destinatario|Remove recipient)'){return $false}
+   if($node.Current.ClassName -match '(^| )(vR|dL)( |$)'){return $false}
+  }
+  return $true
+ }catch{return $false}
+}
 function Compose($w){
  $dialogs=@(OfType $w $kind::Window)
  $prepared=@($dialogs|Where-Object {$s=Named $_ 'Oggetto';$s -and (Val $s) -ceq $script:subject})
+ if($prepared.Count -gt 1){throw 'Multiple drafts for the same review'}
  if($prepared.Count -eq 1){return $prepared[0]}
- if($AdoptPreparedDraft){
-  $empty=@($dialogs|Where-Object {$s=Named $_ 'Oggetto';$b=Named $_ 'Corpo del messaggio';$s -and $b -and [string]::IsNullOrWhiteSpace((Val $s)) -and [string]::IsNullOrWhiteSpace((Val $b))})
-  if($empty.Count -eq 1){return $empty[0]}
- }
+ # Gmail can reuse its existing empty dialog when the Compose control is invoked.
+ $empty=@($dialogs|Where-Object {BlankCompose $_})
+ if($empty.Count -eq 1){return $empty[0]}
  $prev=@($dialogs|ForEach-Object {($_.GetRuntimeId() -join '-')})
  $new=Named $w 'Scrivi';if(!$new){$new=Named $w 'Compose'}
  if(!$new){throw 'Compose control unavailable'}
  $new.GetCurrentPattern($invoke).Invoke()
  for($i=0;$i -lt 12;$i++){
-  $fresh=@((OfType $w $kind::Window)|Where-Object {($_.GetRuntimeId() -join '-') -notin $prev -and (Named $_ 'Oggetto')})
+  $fresh=@((OfType $w $kind::Window)|Where-Object {($_.GetRuntimeId() -join '-') -notin $prev -and (BlankCompose $_)})
   if($fresh.Count -eq 1){return $fresh[0]}
   Start-Sleep -Milliseconds 250
  }

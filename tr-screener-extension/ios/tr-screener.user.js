@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612090939
+// @version      5.1.202612090943
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -435,11 +435,11 @@
     }
     return o.length ? 'Indicatori: ' + o.join('; ') : 'Indicatori: nessun dato esterno (solo Trade Republic)';
   }
-  const SN = (r, k) => {
+  const SN = (r, k, senzaVal) => {
     let n = SN0(r, k);
     const t = LIVE_K[k];
     if ((k === 'peRatio' || k === 'pbRatio') && n !== null) { const fx = peFix(r); if (fx) { n = k === 'peRatio' ? fx.pe : fx.pb; if (n === null) return null; } }
-    if (VAL_K[k]) { n = valida(r, k, n); if (n === null) return null; }
+    if (VAL_K[k] && !senzaVal) { n = valida(r, k, n); if (n === null) return null; }
     if (!t || n === null) return n;
     try {
       const p = perf[String(r.isin || r.id || '')];
@@ -5802,7 +5802,7 @@
         if (cs && (cs.sc !== null || cs.wpct !== null)) nConv++;
         if (cs && !etf) { nCsAz++; const ep = cs.L.find((x) => x.n === 'Crescita EPS annuale attuale'); if (ep && ep.v !== null) nEps++; }
         if (p && !p.f && p.px > 0 && p.t > LIVE_T0) {
-          const k = etf ? 'peRatio' : 'fundamental.peRatio', raw = SN0(r, k), adj = SN(r, k);
+          const k = etf ? 'peRatio' : 'fundamental.peRatio', raw = SN0(r, k), adj = SN(r, k, true);
           if (raw !== null && adj !== null && raw !== adj) {
             live++;
             let b0 = SN0(r, etf ? 'price' : 'technical.quoteLastPriceToday');

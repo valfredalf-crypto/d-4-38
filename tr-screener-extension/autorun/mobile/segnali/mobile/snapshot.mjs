@@ -47,3 +47,55 @@ export async function decodeSnapshotMessage(m,now=Date.now()) {
   if (digest!==m.sha256) throw new Error('Integrità snapshot non verificata');
   return validateSnapshot(JSON.parse(new TextDecoder().decode(bytes)),now);
 }
+
+export const TRANSFER_KIND = 'tr-private-snapshot-part-v1';
+const maxTransferParts = 400;
+export function packSnapshot(snapshot) {
+  const schemas=[],index=new Map();
+  function pack(value) {
+    if (Array.isArray(value)) return [-1,...value.map(pack)];
+    if (value === null || typeof value !== 'object') return value;
+    const keys=Object.keys(value).filter(key=>value[key]!==undefined);
+    const signature=JSON.stringify(keys);
+    if (!index.has(signature)) { index.set(signature,schemas.length); schemas.push(keys); }
+    return [index.get(signature),...keys.map(key=>pack(value[key]))];
+  }
+  const data=pack(snapshot);
+  return [schemas,data];
+}
+function unpackSnapshot(packet) {
+  if (!Array.isArray(packet) || !Array.isArray(packet[0]) || packet[0].length>10000) throw Error('Schema del trasferimento non valido');
+  const [schemas,data]=packet;
+  for(const keys of schemas) if (!Array.isArray(keys)||keys.some(k=>typeof k!=='string')||new Set(keys).size!==keys.length) throw Error('Campi del trasferimento non validi');
+  function unpack(x) {
+    if (!Array.isArray(x)) { if (x!==null && typeof x==='object') throw Error('Valore non valido'); return x; }
+    const [type,...values]=x;
+    if (type===-1) return values.map(unpack);
+    const keys=schemas[type];
+    if(!Number.isInteger(type)||type<0||!keys||keys.length!==values.length) throw Error('Schema incoerente');
+    return Object.fromEntries(keys.map((key,i)=>[key,unpack(values[i])]));
+  }
+  return unpack(data);
+}
+export function checkTransferPart(m,now=Date.now()) {
+  if (m?.kind!==TRANSFER_KIND || !/^[a-f0-9]{64}$/.test(m.sha256 || '') || !/^[A-Za-z0-9._:-]{1,100}$/.test(m.id || '') ||
+    !Number.isSafeInteger(m.at) || !Number.isSafeInteger(m.sourceAt) || m.sourceAt<1e12 || m.sourceAt>m.at+120000 || m.at>now+120000 ||
+    now-m.at>900000 || !Number.isInteger(m.count) || m.count<1 || m.count>maxTransferParts || !Number.isInteger(m.index) || m.index<0 || m.index>=m.count ||
+    typeof m.data!=='string' || m.data.length===0 || m.data.length>3600 || m.data.length%4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(m.data))
+    throw Error('Parte del portafoglio non valida o scaduta');
+}
+export async function restoreTransfer(m,parts) {
+  if (!Array.isArray(parts)||parts.length!==m.count||parts.some(v=>!v)) throw Error('Trasferimento incompleto');
+  const chunks=parts.map(fromBase64);
+  if (chunks.reduce((n,c)=>n+c.length,0)>MAX_SNAPSHOT_BYTES+10000)throw Error('Archivio trasferito troppo grande');
+  const reader=new Blob(chunks).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+  let size=0;const plain=[];
+  try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>MAX_SNAPSHOT_BYTES*2)throw Error('Dati espansi oltre il limite');plain.push(value);}}
+  finally{await reader.cancel().catch(()=>{});}
+  const snap=unpackSnapshot(JSON.parse(await new Blob(plain).text()));
+  validateSnapshot(snap);
+  const bytes=new TextEncoder().encode(JSON.stringify(snap));
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+  if(hash!==m.sha256 || snap.id!==m.id || snap.generatedAt!==m.at || snap.source.collectedAt!==m.sourceAt)throw Error('Integrità o identità dello snapshot non verificata');
+  return snap;
+}

@@ -12,7 +12,7 @@ import {calculateSwitchScenarios,readSwitchInputs} from './switch-scenarios.mjs'
 import {includeScreenRankings,readScreenReport} from './screen-rankings.mjs';
 import {gzipSync} from 'node:zlib';
 import {planBalancedReallocation,rankNewInvestments,BALANCED_DEFAULTS} from '../reallocation.mjs';
-import {validateSnapshot,MAX_PUSH_BYTES,SNAPSHOT_KIND} from './mobile/snapshot.mjs';
+import {validateSnapshot,MAX_PUSH_BYTES,SNAPSHOT_KIND,TRANSFER_KIND,packSnapshot} from './mobile/snapshot.mjs';
 const horizonList=[7,30,365,1096,1826],types=['stock','etf','crypto'];
 const cleanText=(s,max=80)=>String(s || '').slice(0,max);
 const num=v=>typeof v==='number' && Number.isFinite(v)?v:null;
@@ -73,6 +73,40 @@ export function fitSinglePush(input,{maxBytes=MAX_PUSH_BYTES}={}) {
   if(payloadBytes>maxBytes)throw new Error('Portafoglio e proposte oltre il limite di una notifica: nessun dato posseduto è stato troncato. Usa l’import locale JSON.');
   return {snapshot:s,message,payloadBytes};
 }
+const wireBytes = message => Buffer.byteLength(JSON.stringify(message));
+export function prepareSnapshotDelivery(input,{maxBytes=MAX_PUSH_BYTES}={}) {
+  const normal=envelope(input);
+  if(wireBytes(normal)<=maxBytes)return {snapshot:input,messages:[normal],payloadBytes:wireBytes(normal)};
+  // Keep the original portfolio immutable. Finance fields stay inside encrypted Web Push.
+  const sha256=sha(JSON.stringify(input));
+  const compressed=gzipSync(JSON.stringify(packSnapshot(input)),{level:9});
+  const header={kind:TRANSFER_KIND,id:input.id,at:input.generatedAt,sourceAt:input.source.collectedAt,sha256,
+    title:'TR Segnali · Sincronizzazione portafoglio',body:'Apri TR Segnali per consultare i dati ricevuti dal PC.',tag:'tr-mobile-sync'};
+  const room=maxBytes-wireBytes({...header,count:400,index:399,data:''});
+  const chunkSize=3*Math.floor(room/4);
+  const count=Math.ceil(compressed.length/chunkSize);
+  if(chunkSize<48||count>400)throw Error('Trasferimento oltre il limite consentito');
+  const messages=[];
+  // Previously installed workers understand v1. Give them a usable complete portfolio
+  // when it fits. Their copy labels omitted rankings and never drops held positions,
+  // a proposal or one of the position-specific comparisons to make space.
+  const compatible=structuredClone(input);
+  compatible.coverage={...compatible.coverage,transferPending:sha256,transferExpected:count};
+  try {
+    const legacy=fitSinglePush(compatible,{maxBytes});
+    messages.push(legacy.message);
+  }catch(error){
+    if(!String(error.message).startsWith('Portafoglio e proposte oltre'))throw error;
+  }
+  for(let index=0;index<count;index++){
+    const data=compressed.subarray(index*chunkSize,(index+1)*chunkSize).toString('base64');
+    messages.push({...header,count,index,data});
+  }
+  const payloadBytes=Math.max(...messages.map(wireBytes));
+  if(payloadBytes>maxBytes)throw Error('Parte del trasferimento oltre il limite');
+  return {snapshot:input,messages,payloadBytes};
+}
+
 export function selectSegnaliTarget(subscriptions,config){
   if(!Array.isArray(subscriptions))throw new Error('Registro TR Segnali non valido');
   if(config?.channel!=='segnali'||config?.verifiedBy!=='user_device_id'||!/^[a-f0-9]{64}$/.test(config.endpointHash||''))throw new Error('Telefono TR Segnali da verificare: nessun dato finanziario inviato');
@@ -111,7 +145,7 @@ export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now
   const sourceAt=source.source?.collectedAt;
   if(!Number.isFinite(sourceAt) || sourceAt>now+120000 || now-sourceAt>15*60000)
     return {status:'source_expired',sent:0,needsFreshCapture:true,channel:'segnali',deviceReceiptVerified:false};
-  const summary=summarize(source,now,screenReport===undefined?await readScreenReport(root):screenReport,switchInputs??await readSwitchInputs(root)),prepared=fitSinglePush(summary),stateFile=path.join(cache,'segnali-mobile-sync-state.json');
+  const summary=summarize(source,now,screenReport===undefined?await readScreenReport(root):screenReport,switchInputs??await readSwitchInputs(root)),prepared=prepareSnapshotDelivery(summary),stateFile=path.join(cache,'segnali-mobile-sync-state.json');
   let state={};try{state=JSON.parse(await fs.readFile(stateFile,'utf8'));}catch(e){if(e.code!=='ENOENT')throw new Error('Stato sincronizzazione TR Segnali non leggibile: nessun invio');}
   const sameTarget=state.endpointHash===endpointHash;
   if(sameTarget && sourceAt<state.sourceAt)return {status:'older_source',sent:0,channel:'segnali',deviceReceiptVerified:false};
@@ -132,20 +166,45 @@ export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now
   }
   const keys=JSON.parse(await fs.readFile(path.join(cache,'push-vapid.json'),'utf8'));
   const {sendPush}=await import(pathToFileURL(path.join(root,'lib','webpush.js')).href);
-  // Recheck target selection and subscription immediately before sending.
-  const currentConfig=JSON.parse(await fs.readFile(path.join(cache,'push-segnali-target.json'),'utf8'));
-  const currentSub=selectSegnaliTarget(JSON.parse(await fs.readFile(path.join(cache,'push-iscritti.json'),'utf8')),currentConfig);
-  if(sha(currentSub.endpoint)!==endpointHash||currentSub.keys.p256dh!==sub.keys.p256dh||currentSub.keys.auth!==sub.keys.auth)throw new Error('Destinatario cambiato durante la preparazione: nessun dato finanziario inviato');
+  const queueFile=path.join(cache,'segnali-mobile-transfer.json');
+  let queue;
+  try{queue=JSON.parse(await fs.readFile(queueFile,'utf8'));}catch(e){if(e.code!=='ENOENT')throw Error('Coda privata di sincronizzazione non leggibile');}
+  const matches=queue?.endpointHash===endpointHash && queue?.sourceAt===sourceAt && queue?.contentHash===contentHash &&
+    Array.isArray(queue.messages) && Number.isSafeInteger(queue.next) && queue.next>=0 && queue.next<queue.messages.length &&
+    now-queue.startedAt<120000;
+  if(!matches)queue={endpointHash,sourceAt,contentHash,startedAt:now,messages:prepared.messages,next:0};
+  const saveQueue=async()=>{
+    const tmp=queueFile+'.'+randomUUID()+'.tmp';
+    try{await fs.writeFile(tmp,JSON.stringify(queue),{mode:0o600,flag:'wx'});await fs.rename(tmp,queueFile);}
+    finally{await fs.unlink(tmp).catch(()=>{});}
+  };
   let sent=0,failed=0,lastHttp=null;
-  try{const r=await sendPush(sub,prepared.message,keys,{subject:'https://valfredalf-crypto.github.io/d-4-38/',ttl:900,topic:createHash('sha256').update('tr-segnali-mobile-sync').digest('base64url').slice(0,24)});lastHttp=Number.isInteger(r.status)?r.status:null;if(r.ok===true&&lastHttp>=200&&lastHttp<300)sent=1;else failed=1;}catch{failed=1;}
-  if(sent){
+  for(;queue.next<queue.messages.length;){
+    const currentConfig=JSON.parse(await fs.readFile(path.join(cache,'push-segnali-target.json'),'utf8'));
+    const currentSub=selectSegnaliTarget(JSON.parse(await fs.readFile(path.join(cache,'push-iscritti.json'),'utf8')),currentConfig);
+    if(sha(currentSub.endpoint)!==endpointHash||currentSub.keys.p256dh!==sub.keys.p256dh||currentSub.keys.auth!==sub.keys.auth)throw Error('Destinatario cambiato durante la sincronizzazione');
+    const message=queue.messages[queue.next];
+    const key=message.kind===TRANSFER_KIND?'tr-sync-'+message.sha256+'-'+message.index:'tr-segnali-mobile-sync';
+    const topic=createHash('sha256').update(key).digest('base64url').slice(0,24);
+    try{
+      const r=await sendPush(sub,message,keys,{subject:'https://valfredalf-crypto.github.io/d-4-38/',ttl:900,topic});
+      lastHttp=Number.isInteger(r.status)?r.status:null;
+      if(!(r.ok===true&&lastHttp>=200&&lastHttp<300)){failed++;break;}
+    }catch{failed++;break;}
+    sent++;queue.next++;
+    if(queue.messages.length>1 && queue.next<queue.messages.length)await saveQueue();
+  }
+  if(failed && queue.messages.length>1)await saveQueue();
+  const complete=queue.next===queue.messages.length;
+  if(complete){
     for(const id of Object.keys(members))if(!members[id] && previousMembers[id])members[id]=previousMembers[id];
-    const next={schema:2,sentAt:now,sourceAt,contentHash,snapshotId:summary.id,endpointHash,membershipHash,members,screenRanksDelivered:(sameTarget && state.screenRanksDelivered===true)||prepared.snapshot.rankings.length>0,rankingsIncluded:prepared.snapshot.rankings.length,cashHash:cashHash || (sameTarget?state.cashHash:null) || null};
+    const next={schema:2,sentAt:now,sourceAt,contentHash,snapshotId:queue.messages.find(m=>m.kind===TRANSFER_KIND)?.id??summary.id,endpointHash,membershipHash,members,screenRanksDelivered:(sameTarget && state.screenRanksDelivered===true)||prepared.snapshot.rankings.length>0,rankingsIncluded:prepared.snapshot.rankings.length,cashHash:cashHash || (sameTarget?state.cashHash:null) || null};
     const tmp=stateFile+'.'+process.pid+'.'+randomUUID()+'.tmp';
     try{await fs.writeFile(tmp,JSON.stringify(next),{mode:0o600,flag:'wx'});await fs.rename(tmp,stateFile);}
     finally{await fs.unlink(tmp).catch(()=>{});}
   }
-  return {status:sent?'accepted_by_push_service':'failed',sent,failed,lastHttp,payloadBytes:prepared.payloadBytes,positions:summary.positions.length,rankingsIncluded:prepared.snapshot.rankings.length,channel:'segnali',deviceReceiptVerified:false};
+  if(complete)await fs.unlink(queueFile).catch(e=>{if(e.code!=='ENOENT')throw e;});
+  return {status:complete?'accepted_by_push_service':queue.next?'partial':'failed',sent,failed,lastHttp,partsAccepted:queue.next,partsExpected:queue.messages.length,payloadBytes:prepared.payloadBytes,positions:summary.positions.length,rankingsIncluded:complete?prepared.snapshot.rankings.length:0,channel:'segnali',deviceReceiptVerified:false};
   } finally {await release();}
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){

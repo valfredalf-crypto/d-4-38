@@ -1,0 +1,151 @@
+[CmdletBinding()]
+param([string]$NativeDirectory=$PSScriptRoot,[string]$ReportName,[switch]$AdoptPreparedDraft)
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$element=[Windows.Automation.AutomationElement]
+$tree=[Windows.Automation.TreeScope]
+$kind=[Windows.Automation.ControlType]
+$vp=[Windows.Automation.ValuePattern]::Pattern
+$invoke=[Windows.Automation.InvokePattern]::Pattern
+$utf8=New-Object Text.UTF8Encoding($false)
+$private=Join-Path $NativeDirectory 'mobile\private'
+$out=Join-Path $private 'email-reports'
+$reports=Join-Path $private 'revisioni-portafoglio'
+$cfg=Get-Content (Join-Path $private 'email-settings.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+if($cfg.enabled -ne $true -or $cfg.provider -ne 'gmail-web' -or $cfg.sender -notmatch '^[A-Z0-9._%+-]+@gmail\.com$' -or $cfg.recipient -ne $cfg.sender){throw 'Private Gmail configuration unavailable'}
+[IO.Directory]::CreateDirectory($out)|Out-Null
+$tick=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+if($ReportName -and $ReportName -match '^report-pc-(\d{13})\.txt$'){
+ $reportTick=[int64]$Matches[1]
+ if($reportTick -gt $tick -or $tick-$reportTick -gt 1800000){throw 'Immediate report timestamp outside allowed interval'}
+ $tick=$reportTick
+}
+$slot=$tick-($tick%1800000)
+$slotTime=[DateTimeOffset]::FromUnixTimeMilliseconds($slot)
+$slotId=$slotTime.UtcDateTime.ToString('yyyyMMddTHHmmZ')
+$state=Join-Path $out ($slotId+'.json')
+$lockFile=Join-Path $out ($slotId+'.lock')
+$lock=$null
+$phase='before_send'
+function SaveState($status,$detail){
+ $record=[ordered]@{slotAt=$slot;status=$status;detail=$detail;report=$script:chosen;sha256=$script:digest;subject=$script:subject;updatedAt=[DateTimeOffset]::UtcNow.ToString('o')}
+ $temp=$state+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+ [IO.File]::WriteAllText($temp,($record|ConvertTo-Json -Compress),$utf8)
+ if([IO.File]::Exists($state)){[IO.File]::Replace($temp,$state,$state+'.previous',$true)}else{[IO.File]::Move($temp,$state)}
+}
+function Cond($prop,$v){New-Object Windows.Automation.PropertyCondition($prop,$v)}
+function Named($base,$name){$base.FindFirst($tree::Descendants,(Cond $element::NameProperty $name))}
+function OfType($base,$type){$base.FindAll($tree::Descendants,(Cond $element::ControlTypeProperty $type))}
+function Val($node){$node.GetCurrentPattern($vp).Current.Value}
+function Norm([string]$s){($s -replace "\r\n?","`n").TrimEnd([char]10)}
+function MailWindow {
+ $all=$element::RootElement.FindAll($tree::Children,[Windows.Automation.Condition]::TrueCondition)
+ $matches=@($all|Where-Object {$_.Current.ClassName -match 'Chrome_WidgetWin' -and $_.Current.Name -like ('*'+$cfg.sender+'*Gmail')})
+ if($matches.Count -gt 1){throw 'Multiple Gmail app windows'}
+ if($matches.Count -eq 1){return $matches[0]}
+}
+function GetWindow {
+ $w=MailWindow
+ if(!$w){
+  $chrome=@("$env:ProgramFiles\Google\Chrome\Application\chrome.exe","${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe")|Where-Object {Test-Path -LiteralPath $_}|Select-Object -First 1
+  if(!$chrome){throw 'Chrome unavailable'}
+  $url='https://mail.google.com/mail/?authuser='+[uri]::EscapeDataString($cfg.sender)
+  Start-Process -FilePath $chrome -ArgumentList @('--profile-directory=Default',"--app=$url")|Out-Null
+ }
+ for($i=0;$i -lt 15;$i++){
+  if(!$w){$w=MailWindow}
+  if($w){
+   $origin=$false
+   foreach($name in @('Barra degli indirizzi e di ricerca','Address and search bar')){
+    $box=Named $w $name
+    if($box -and (Val $box) -match '^(https://)?mail\.google\.com(/|$)'){$origin=$true;break}
+   }
+   if(!$origin){foreach($doc in (OfType $w $kind::Document)){try{if((Val $doc) -match '^https://mail\.google\.com/'){$origin=$true;break}}catch{}}}
+   $verified=@((OfType $w $kind::Button)|Where-Object {$_.Current.Name -match '^(Account Google|Google Account)' -and $_.Current.Name -like ('*'+$cfg.sender+'*')})
+   if($origin -and $verified.Count -eq 1){return $w}
+  }
+  Start-Sleep -Milliseconds 900
+ }
+ throw 'Gmail origin or sender account unconfirmed'
+}
+function Compose($w){
+ $dialogs=@(OfType $w $kind::Window)
+ if($AdoptPreparedDraft){
+  $empty=@($dialogs|Where-Object {$s=Named $_ 'Oggetto';$b=Named $_ 'Corpo del messaggio';$s -and $b -and !(Val $s) -and !(Val $b)})
+  if($empty.Count -eq 1){return $empty[0]}
+ }
+ $prev=@($dialogs|ForEach-Object {($_.GetRuntimeId() -join '-')})
+ $new=Named $w 'Scrivi';if(!$new){$new=Named $w 'Compose'}
+ if(!$new){throw 'Compose control unavailable'}
+ $new.GetCurrentPattern($invoke).Invoke()
+ for($i=0;$i -lt 12;$i++){
+  $fresh=@((OfType $w $kind::Window)|Where-Object {($_.GetRuntimeId() -join '-') -notin $prev -and (Named $_ 'Oggetto')})
+  if($fresh.Count -eq 1){return $fresh[0]}
+  Start-Sleep -Milliseconds 250
+ }
+ throw 'New compose dialog unavailable'
+}
+function PickReport {
+ if($ReportName){
+  if($ReportName -notmatch '^report-pc-(\d{13})\.txt$'){throw 'Unexpected explicit report name'}
+  $t=[int64]$Matches[1]
+  if($t -lt $slot -or $t -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()){throw 'Explicit report outside this period'}
+  $snapPath=Join-Path $reports ('snapshot-pc-'+$t+'.json')
+  $snap=Get-Content -LiteralPath $snapPath -Encoding UTF8 -Raw|ConvertFrom-Json
+  if($snap.id -ne ('pc-'+$t)){throw 'Snapshot identity mismatch'}
+  return (Join-Path $reports $ReportName)
+ }
+ for($i=0;$i -lt 43;$i++){
+  foreach($f in @(Get-ChildItem -LiteralPath $reports -Filter '*.txt' -File|Sort-Object Name -Descending)){
+   if($f.Name -notmatch '^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z\.txt$'){continue}
+   $j=[IO.Path]::ChangeExtension($f.FullName,'json')
+   if(!(Test-Path -LiteralPath $j)){continue}
+   $rev=Get-Content -LiteralPath $j -Encoding UTF8 -Raw|ConvertFrom-Json
+   if([int64]$rev.slotAt -eq $slot -and $rev.asOf -ge $slot -and $rev.asOf -lt $slot+1800000){return $f.FullName}
+  }
+  Start-Sleep -Seconds 5
+ }
+ throw 'Final report for this period unavailable'
+}
+try{
+ $lock=[IO.File]::Open($lockFile,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+ if(Test-Path -LiteralPath $state){
+  $old=Get-Content -LiteralPath $state -Encoding UTF8 -Raw|ConvertFrom-Json
+  if($old.status -in @('send_requested','gmail_accepted','receipt_uncertain','confirmed_in_sent')){return}
+ }
+ $path=PickReport
+ $script:chosen=[IO.Path]::GetFileName($path)
+ $script:digest=(Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
+ $body=[IO.File]::ReadAllText($path,$utf8)
+ if($body -notmatch '^TR Segnali' -or $body.Length -lt 120 -or $body.Length -gt 300000){throw 'Invalid review text'}
+ $rome=[TimeZoneInfo]::ConvertTime($slotTime,[TimeZoneInfo]::FindSystemTimeZoneById('W. Europe Standard Time'))
+ $script:subject='TR Segnali | Revisione portafoglio '+$rome.ToString('dd/MM/yyyy HH:mm')+' Roma | '+$slotId
+ $window=GetWindow
+ $draft=Compose $window
+ $to=Named $draft 'Destinatari diretti';$sub=Named $draft 'Oggetto';$editor=Named $draft 'Corpo del messaggio'
+ if(!$to -or !$sub -or !$editor -or (Val $sub) -or (Val $editor)){throw 'Draft controls not empty or unavailable'}
+ $existing=@((OfType $draft $kind::Text)|Where-Object {$_.Current.Name -match '^[^\s@]+@[^\s@]+\.[^\s@]+$'})
+ if($existing.Count -eq 0){$to.GetCurrentPattern($vp).SetValue($cfg.recipient);$sub.SetFocus();Start-Sleep -Milliseconds 550}
+ $recipients=@((OfType $draft $kind::Text)|Where-Object {$_.Current.Name -match '^[^\s@]+@[^\s@]+\.[^\s@]+$'})
+ if($recipients.Count -ne 1 -or $recipients[0].Current.Name -ne $cfg.recipient -or (Val $to)){throw 'Single recipient unconfirmed'}
+ $sub.GetCurrentPattern($vp).SetValue($subject)
+ $editor.GetCurrentPattern($vp).SetValue($body)
+ if((Val $sub) -cne $subject -or (Norm (Val $editor)) -cne (Norm $body)){throw 'Full draft text verification failed'}
+ $buttons=@((OfType $draft $kind::Button)|Where-Object {$_.Current.ClassName -match '(^| )aoO( |$)' -and $_.Current.Name -match '^(Invia|Send)(\b|\s)'})
+ if($buttons.Count -ne 1){throw 'Send control ambiguous'}
+ SaveState 'send_requested' 'Verified a single recipient, official sender and complete report.'
+ $phase='issued'
+ $buttons[0].GetCurrentPattern($invoke).Invoke()
+ for($i=0;$i -lt 10;$i++){
+  foreach($message in @('Messaggio inviato.','Messaggio inviato','Message sent','Message sent.')){
+   if(Named $window $message){SaveState 'gmail_accepted' 'Gmail displayed its sent confirmation.';return}
+  }
+  Start-Sleep -Milliseconds 350
+ }
+ SaveState 'receipt_uncertain' 'Send requested. Verify the unique subject in Sent before any retry.'
+}catch{
+ if($lock){if($phase -eq 'issued'){SaveState 'receipt_uncertain' 'Send requested; Gmail receipt unresolved.'}else{SaveState 'before_send_failed' $_.Exception.Message}}
+ exit 1
+}finally{if($lock){$lock.Dispose()}}

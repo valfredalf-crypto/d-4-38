@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.3.9
+// @version      5.3.10
 // @description  Screener Trade Republic per azioni ed ETF con netti attesi a 1, 3 e 5 anni e rialzi osservati a 15, 30, 60, 120 minuti e 12 ore.
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -603,21 +603,26 @@
   function captureDailyTicker(isin, ticker, exchange, receivedAt, home) {
     if (!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin) || /^XF000/.test(isin) || !ticker.last || !ticker.pre ||
         !cryptoResponseExchange(ticker.last, exchange) || !cryptoResponseExchange(ticker.pre, exchange)) return;
-    const last = ticker.last, pre = ticker.pre, lastPrice = Number(last.price), previousClose = Number(pre.price);
+    const price = v => typeof v === 'number' || typeof v === 'string' && /^\d+(?:\.\d+)?$/.test(v.trim()) ? Number(v) : NaN;
+    const last = ticker.last, pre = ticker.pre, lastPrice = price(last.price), previousClose = price(pre.price);
     const tradeAt = Number(last.time), withReferenceTime = pre.time != null && pre.time !== '', referenceReportedAt = withReferenceTime ? Number(pre.time) : null;
     if (![lastPrice, previousClose].every(n => Number.isFinite(n) && n > 0) || !Number.isSafeInteger(tradeAt) || tradeAt <= 1e12 || tradeAt > receivedAt ||
         withReferenceTime && (!Number.isSafeInteger(referenceReportedAt) || referenceReportedAt <= 1e12 || referenceReportedAt > receivedAt) ||
         berGiorno(tradeAt) !== berGiorno(receivedAt)) return;
+    for (const leg of [last, pre, ticker, home]) {
+      const units = leg ? [leg.currencyId, typeof leg.currency === 'object' && leg.currency ? leg.currency.id : leg.currency] : [];
+      if (units.some(v => typeof v === 'string' && ['GBp','ZAc','ILa'].includes(v.trim()))) return;
+    }
     const unit = cryptoCurrencyEvidence([['ticker.last',last],['ticker.pre',pre],['ticker',ticker],['homeInstrumentExchange',home]]);
     // Each price must either declare its own unit or inherit a verified common one.
     if (!unit.currency || !cryptoCurrencyEvidence([['last',last],['ticker',ticker],['home',home]]).currency ||
         !cryptoCurrencyEvidence([['pre',pre],['ticker',ticker],['home',home]]).currency) return;
     const valuePct = (lastPrice / previousClose - 1) * 100;
     if (!Number.isFinite(valuePct)) return;
-    const old = dailyTickerRecords.get(isin);
+    const old = dailyTickerRecords.get(isin) || (typeof perf !== 'undefined' && perf[isin] && perf[isin].dailyTicker);
     if (old && (old.tradeAt > tradeAt || old.tradeAt === tradeAt && old.receivedAt > receivedAt)) return;
     const record = {valuePct, tradeAt, receivedAt, referenceReportedAt, lastPrice, previousClose, exchange, currency:unit.currency,
-      isin, source:'Trade Republic ticker.last / ticker.pre', unit:'percent_price_return', referenceBasis:'previous-close field from the same ticker; field time is not its historical fixing time'};
+      isin, source:'Trade Republic ticker.last / ticker.pre', unit:'percent_price_return', currencyEvidence:unit.fields, referenceBasis:'previous-close field from the same ticker; field time is not its historical fixing time'};
     dailyTickerRecords.set(isin, record);
     if (!old || old.tradeAt !== tradeAt || old.valuePct !== valuePct || old.exchange !== exchange) { perfDirty = true; requestPerfPaint(); }
   }
@@ -626,7 +631,7 @@
     const current = dailyTickerRecords.get(isin), saved = typeof perf !== 'undefined' && perf[isin] && perf[isin].dailyTicker;
     const record = current || saved, no = reason => ({status:'missing',valuePct:null,tradeAt:null,receivedAt:null,referenceReportedAt:null,lastPrice:null,previousClose:null,exchange:null,currency:null,source:null,reason});
     if (!record || record.isin !== isin || record.source !== 'Trade Republic ticker.last / ticker.pre' || !Number.isFinite(record.valuePct) ||
-        !(record.lastPrice > 0) || !(record.previousClose > 0) || !record.exchange || !/^[A-Z]{3}$/.test(record.currency) ||
+        !(record.lastPrice > 0) || !(record.previousClose > 0) || Math.abs(record.valuePct - (record.lastPrice / record.previousClose - 1) * 100) > 1e-10 || !record.exchange || !/^[A-Z]{3}$/.test(record.currency) ||
         !Number.isSafeInteger(record.tradeAt) || !Number.isSafeInteger(record.receivedAt) || record.tradeAt > record.receivedAt || record.receivedAt > asOf)
       return no('Ultimo scambio e chiusura precedente abbinati non disponibili');
     const requestedExchange = row && (row.exchangeId || (typeof row.exchange === 'string' ? row.exchange : null));
@@ -3099,7 +3104,7 @@
     selBar();
     return true;
   }
-  window.__trsortNetUi = { version: 'netmean-live-quality-5.3.9', capital: () => PG_CAP };
+  window.__trsortNetUi = { version: 'netmean-live-quality-5.3.10', capital: () => PG_CAP };
   const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
   // Cella: media netta in % ed euro, probabilita sullo stesso payoff e mediana distinta.
   const pgNetText = (z) => fmtN(z.g) + '% · ' + pgEur(z.g);
@@ -6888,6 +6893,7 @@
       const d = identity.ok && typeof dailyTickerEvidence === 'function' && dailyTickerEvidence(identity.row);
       if (d && (d.status === 'fresh' || d.status === 'stale') && Number.isFinite(d.valuePct) && Number.isFinite(d.tradeAt)) {
         v = d.valuePct; ticker = true;
+        if (d.status === 'fresh') trackObservedExpiry(d.tradeAt + PG_EXECUTABLE_MAX_AGE + 1);
         text = 'Oggi ' + fmtN(v) + '% · ' + (d.status === 'fresh' ? 'ticker ' + observedTimeFormat.format(d.tradeAt) : 'ultimo dato ' + observedDateTimeFormat.format(d.tradeAt));
         title = 'Ultimo scambio TR ' + d.lastPrice + ' / chiusura precedente ' + d.previousClose + ' − 1. ' + (d.exchange || '') + ' ' + (d.currency || '') + '. Dato informativo escluso dall’ordinamento nativo.';
       }

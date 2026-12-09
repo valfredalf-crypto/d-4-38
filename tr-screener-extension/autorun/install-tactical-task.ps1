@@ -54,12 +54,17 @@ if ($Mode -eq 'Install') {
     $principal = New-ScheduledTaskPrincipal -UserId $localProfile[0].SID -LogonType Interactive -RunLevel Limited
     $action = New-ScheduledTaskAction -Execute $node -Argument $arguments -WorkingDirectory $NativeDirectory
     $trigger = New-ScheduledTaskTrigger -Once -At $starts -RepetitionInterval (New-TimeSpan -Minutes $intervalMinutes)
-    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit $deadline -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $retry = @{}
+    if ($Workload -eq 'Review') {
+        $retry = @{ RestartCount = 2; RestartInterval = New-TimeSpan -Minutes 1 }
+    }
+    $settings = New-ScheduledTaskSettingsSet @retry -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit $deadline -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     $definition = New-ScheduledTask -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description $description
     if (!$task) {
         Register-ScheduledTask -TaskName $taskName -TaskPath '\' -InputObject $definition | Out-Null
     } elseif ($task.Triggers[0].Repetition.Interval -ne ('PT' + $intervalMinutes + 'M') -or
               ($Workload -eq 'Review' -and ([datetime]$task.Triggers[0].StartBoundary).Minute % 30 -ne 0) -or
+              ($Workload -eq 'Review' -and ($task.Settings.RestartCount -ne 2 -or [string]$task.Settings.RestartInterval -ne 'PT1M')) -or
               [string]$task.Settings.MultipleInstances -ne 'IgnoreNew' -or
               [string]$task.Principal.RunLevel -ne 'Limited' -or
               [string]$task.Principal.LogonType -ne 'Interactive' -or
@@ -78,6 +83,8 @@ if ($task) {
     $result.interval = $task.Triggers[0].Repetition.Interval
     $result.multipleInstances = [string]$task.Settings.MultipleInstances
     $result.timeout = $task.Settings.ExecutionTimeLimit
+    $result.restartCount = $task.Settings.RestartCount
+    $result.restartInterval = $task.Settings.RestartInterval
     $result.lastResult = $info.LastTaskResult
     $result.lastRunUtc = if($info.LastRunTime.Year -gt 2000) { $info.LastRunTime.ToUniversalTime().ToString('o') } else { $null }
     $result.nextRunUtc = if($info.NextRunTime.Year -gt 2000) { $info.NextRunTime.ToUniversalTime().ToString('o') } else { $null }

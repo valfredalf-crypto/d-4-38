@@ -1,6 +1,6 @@
 import {alternativeText} from '../observed-action.mjs';
 import {snapshotState,reviewSourceLinks} from './snapshot.mjs';
-import {getSnapshot,getAlerts,clearPrivateData,migrateLegacyAlerts,getClassifications,setClassification} from './storage.mjs';
+import {getSnapshot,getAlerts,getTransferProgress,clearPrivateData,migrateLegacyAlerts,getClassifications,setClassification} from './storage.mjs?v=transfer1';
 import {buildBalancedPlan,positionClass} from './balanced-plan.mjs';
 const $=id=>document.getElementById(id);
 const euro=v=>Number.isFinite(v)?new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR',maximumFractionDigits:2}).format(v):'n.d.';
@@ -285,7 +285,15 @@ async function renderAlerts(){
   if(!list.length){empty(root,'Nessun avviso ricevuto su questo telefono.');return;}
   for(const item of list)root.append(alertContent(item));
 }
-async function refresh(){[snapshot,classifications]=await Promise.all([getSnapshot(),getClassifications()]);renderPortfolio();renderIndicativePlan();renderPlan();renderRanks();await renderAlerts();}
+async function displayTransferProgress(){
+  const target=$('transfer-progress');
+  if(!target)return;
+  const progress=await getTransferProgress();
+  target.hidden=!progress;
+  target.textContent=progress?('Aggiornamento del '+when(progress.generatedAt)+' · '+progress.received+' di '+progress.total+' parti ricevute. '+
+    (progress.expired?'Trasferimento scaduto. In attesa di un nuovo aggiornamento completo.':snapshot?'È visibile l’ultimo portafoglio completo.':'In attesa del primo portafoglio completo.')):'';
+}
+async function refresh(){[snapshot,classifications]=await Promise.all([getSnapshot(),getClassifications()]);renderPortfolio();renderIndicativePlan();renderPlan();renderRanks();await Promise.all([renderAlerts(),displayTransferProgress()]);}
 $('refresh').onclick=()=>refresh().then(()=>{$('action-status').textContent='Letti i dati già ricevuti. L’aggiornamento dal PC arriva tramite notifica.';}).catch(showError);
 $('funded-horizon').onchange=renderFundedScenarios;
 $('see-top-five').onclick=()=>{$('asset-type').value='both';renderRanks();tab('rankings');$('rankings').scrollIntoView({block:'start'});};
@@ -297,7 +305,7 @@ async function setupPush(){
   if(!('serviceWorker' in navigator)){$('push-state').textContent='Notifiche non supportate';$('enable-push').hidden=true;return;}
   registration=await navigator.serviceWorker.register('../sw.js',{type:'module',scope:'../',updateViaCache:'none'});
   await navigator.serviceWorker.ready;
-  navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='snapshot-error'){showError('Ultimo aggiornamento del PC non salvato. Sono visibili gli ultimi dati disponibili.');return;}if(['snapshot','nuovo','apri','segnale','portfolio-review'].includes(e.data?.type)){if(e.data.tab)tab(e.data.tab);refresh().catch(showError);}});
+  navigator.serviceWorker.addEventListener('message',e=>{if(e.data?.type==='snapshot-pending'){displayTransferProgress().catch(showError);return;}if(e.data?.type==='snapshot-error'){showError('Ultimo aggiornamento del PC non salvato. Sono visibili gli ultimi dati disponibili.');return;}if(['snapshot','nuovo','apri','segnale','portfolio-review'].includes(e.data?.type)){if(e.data.tab)tab(e.data.tab);refresh().catch(showError);}});
   const sub=await registration.pushManager?.getSubscription();
   $('setup-hint').textContent='Notifiche e identificazione del telefono sono gestite da TR Segnali. La consegna richiede anche il PC connesso.';
   $('push-state').textContent=sub && typeof Notification!=='undefined' && Notification.permission==='granted'?'Consenso notifiche attivo':'Notifiche da attivare in TR Segnali';

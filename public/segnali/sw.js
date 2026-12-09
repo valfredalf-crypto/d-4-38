@@ -1,6 +1,6 @@
 import {decorateObservedAlert} from './observed-action.mjs';
-import {TRANSFER_KIND,SNAPSHOT_KIND,decodeSnapshotMessage,decodeGzipJSON,safeNotification} from './mobile/snapshot.mjs';
-import {saveSnapshot,saveAlert,receiveTransfer} from './mobile/storage.mjs';
+import {TRANSFER_KIND,SNAPSHOT_KIND,decodeSnapshotMessage,decodeGzipJSON,safeNotification} from './mobile/snapshot.mjs?v=transfer1';
+import {saveSnapshot,saveAlert,receiveTransfer} from './mobile/storage.mjs?v=transfer1';
 // Scoped routing and signed account balance, 20261209.2.
 // Service worker dell'app «TR Segnali»: riceve le notifiche push spedite dal PC (scripts/segnali.js), le mostra e le
 // conserva in un piccolo archivio locale che la pagina legge per l'elenco dei segnali ricevuti.
@@ -159,9 +159,9 @@ self.addEventListener('notificationclick', (e) => {
 });
 
 
-const SHELL='tr-segnali-shell-20261209-funded2';
+const SHELL='tr-segnali-shell-20261209-transfer1';
 const ASSETS=['./','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/app.mjs','mobile/import-portfolio.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs','mobile/balanced-plan.mjs'];
-const RELEASE_ASSETS=['mobile/app.mjs?v=20261209-funded2','mobile/import-portfolio.mjs?v=import3','mobile/storage.mjs?v=storage-import3'];
+const RELEASE_ASSETS=['mobile/app.mjs?v=20261209-transfer1','mobile/storage.mjs?v=transfer1','mobile/snapshot.mjs?v=transfer1','mobile/import-portfolio.mjs?v=import3','mobile/storage.mjs?v=storage-import3'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{
   const cache=await caches.open(SHELL);
   await cache.addAll([...ASSETS,...RELEASE_ASSETS].map(url=>new Request(new URL(url,self.registration.scope),{cache:'reload'})));

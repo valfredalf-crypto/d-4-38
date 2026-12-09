@@ -1,5 +1,5 @@
 import {sanitizeAlternative} from '../observed-action.mjs';
-import {validateSnapshot,safeNotification,checkTransferPart,restoreTransfer} from './snapshot.mjs';
+import {validateSnapshot,safeNotification,checkTransferPart,restoreTransfer} from './snapshot.mjs?v=transfer1';
 const DB='tr-segnali-mobile-v1';
 function open(signal) {
   return new Promise((resolve,reject)=>{

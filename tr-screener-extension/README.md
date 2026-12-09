@@ -8,8 +8,10 @@ Streaming ranks refresh in batches and expire when quotes become stale. Coverage
 
 Quality fixes cover ETF yield units, P/E/P/B provenance, unsupported historical spans, PMA quote freshness and export display-vs-sort semantics. Raw inputs remain preserved. Crypto uses a separate model.
 
-Validation: 146 local tests, 9 data regression groups, 8 quarantine groups, 2 real Chromium rendering fixtures; JavaScript syntax checked. Actual desktop activation and export checks are recorded separately after deployment.
+Validation: 162 local tests, 9 data regression groups, 8 quarantine groups, 2 real Chromium rendering fixtures; JavaScript syntax checked. Actual desktop activation and export checks are recorded separately after deployment.
 
 The runtime package includes code only. It preserves local TR Segnali sender, account data, push keys, subscriptions, cache and exports. No order execution is added.
 
 5.3.3 fixes a live-observed schema mismatch: venue-bound currency.id is accepted alongside currencyId/string currency; contradictory or malformed currency evidence remains unavailable. Negative metadata cache expires after 30 seconds.
+
+TR Segnali sender source is included separately from the extension. It selects only the device explicitly identified in the local client configuration, keeps subscription keys on the PC, and suppresses unvalidated model trade alerts. Observed-price notices are deterministic interpretations of the original event, not forecasts or orders; lock-screen text omits financial details. Uploading these sources does not select a phone or send a notification.

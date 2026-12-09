@@ -5,7 +5,7 @@
   "description": "Trade Republic Chrome screener extension: conditional, unvalidated forecasts",
   "scripts": {
     "test": "node --test tests/*.test.mjs && node tests/data-regression.mjs",
-    "check": "node --check content.js && node --check bridge.js && node --check bg.js && node --check autorun/tr-push-host.mjs"
+    "check": "node --check content.js && node --check bridge.js && node --check bg.js && node --check autorun/tr-push-host.mjs && node --check autorun/tr-push.mjs && node --check autorun/observed-action.mjs && node --check autorun/select-segnali-device.mjs"
   },
   "engines": {
     "node": ">=20"

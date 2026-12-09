@@ -76,10 +76,10 @@ self.addEventListener('push', (e) => {
     const store=(async()=>{try{const changed=await saveSnapshot(await decodeSnapshotMessage(m));for(const c of await self.clients.matchAll({type:'window',includeUncontrolled:true}))if(c.url.startsWith(self.registration.scope))c.postMessage({type:'snapshot',updated:changed});}catch(error){const issue={title:'Sincronizzazione non completata',body:String(error.message || error),at:Date.now()};await saveAlert(issue).catch(()=>{});for(const c of await self.clients.matchAll({type:'window',includeUncontrolled:true}))if(c.url.startsWith(self.registration.scope))c.postMessage({type:'snapshot-error'});}})();
     e.waitUntil(Promise.all([show,store.catch(() => {})]));return;
   }
-  const original = m.detail && typeof m.detail.title==='string' && typeof m.detail.body==='string' ? {...m,title:m.detail.title,body:m.detail.body,action:m.detail.action,actionVersion:m.detail.actionVersion} : m;
+  const original = m.detail && typeof m.detail.title==='string' && typeof m.detail.body==='string' ? {...m,title:m.detail.title,body:m.detail.body,action:m.detail.action,actionVersion:m.detail.actionVersion,alternative:m.detail.alternative} : m;
   const notice=decorateObservedAlert(original);
   const title = notice.title || 'TR Segnali';
-  const item = { kind: m.kind || 'info', cat: m.cat || null, symbol: m.symbol || null, title, body: notice.body || '', action:notice.action || null, actionReason:notice.actionReason || null, actionVersion:notice.actionVersion || null, isin: m.isin || null, at: m.at || Date.now(), tag: m.tag || null, src: m.src || (/^tr-/.test(String(m.tag || '')) ? 'tr' : null) };
+  const item = { kind: m.kind || 'info', cat: m.cat || null, symbol: m.symbol || null, title, body: notice.body || '', action:notice.action || null, actionReason:notice.actionReason || null, actionVersion:notice.actionVersion || null, ...(notice.alternative?{alternative:notice.alternative}:{}), isin: m.isin || null, at: m.at || Date.now(), tag: m.tag || null, src: m.src || (/^tr-/.test(String(m.tag || '')) ? 'tr' : null) };
   // sul telefono: stessa etichetta per lo stesso strumento (la nuova sostituisce la vecchia); quelle delle sedute passate si chiudono
   const closeOld = async () => {
     try {

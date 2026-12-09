@@ -16,6 +16,7 @@ export function selectTarget(subscriptions,config){
  return {status:'selected',targets,registered:unique.length};
 }
 export function allowedTag(tag){
+ if(tag==='tr-ok' || tag==='tr-fermi')return true;
  return /^tr-(?:notifiche-test|accesso|login|stato|watchdog|verifica)(?:-|$)/.test(tag) || /^tr-portafoglio-calo-(?:on|g\d+|[A-Z]{2}[A-Z0-9]{9}[0-9])$/.test(tag);
 }
 export function observedNotice(title,body,tag){return decorateObservedAlert({title,body,tag});}

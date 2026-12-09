@@ -28,6 +28,7 @@ $slotId=$slotTime.UtcDateTime.ToString('yyyyMMddTHHmmZ')
 $state=Join-Path $out ($slotId+'.json')
 $lockFile=Join-Path $out ($slotId+'.lock')
 $lock=$null
+$transport=$null
 $phase='before_send'
 function SaveState($status,$detail){
  $record=[ordered]@{slotAt=$slot;status=$status;detail=$detail;report=$script:chosen;sha256=$script:digest;subject=$script:subject;updatedAt=[DateTimeOffset]::UtcNow.ToString('o')}
@@ -122,6 +123,10 @@ try{
  if($body -notmatch '^TR Segnali' -or $body.Length -lt 120 -or $body.Length -gt 300000){throw 'Invalid review text'}
  $rome=[TimeZoneInfo]::ConvertTime($slotTime,[TimeZoneInfo]::FindSystemTimeZoneById('W. Europe Standard Time'))
  $script:subject='TR Segnali | Revisione portafoglio '+$rome.ToString('dd/MM/yyyy HH:mm')+' Roma | '+$slotId
+ for($i=0;$i -lt 60 -and !$transport;$i++){
+  try{$transport=[IO.File]::Open((Join-Path $out 'gmail-transport.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}catch [IO.IOException]{Start-Sleep -Seconds 1}
+ }
+ if(!$transport){throw 'A different period is still using the Gmail composer'}
  $window=GetWindow
  $draft=Compose $window
  $to=Named $draft 'Destinatari diretti';$sub=Named $draft 'Oggetto';$editor=Named $draft 'Corpo del messaggio'
@@ -148,4 +153,4 @@ try{
 }catch{
  if($lock){if($phase -eq 'issued'){SaveState 'receipt_uncertain' 'Send requested; Gmail receipt unresolved.'}else{SaveState 'before_send_failed' $_.Exception.Message}}
  exit 1
-}finally{if($lock){$lock.Dispose()}}
+}finally{if($transport){$transport.Dispose()};if($lock){$lock.Dispose()}}

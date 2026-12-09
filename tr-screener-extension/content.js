@@ -991,14 +991,10 @@
     if (sp.textContent !== t) sp.textContent = t;
   }
   function selTick() {
+    // il nome delle schede azioni viene SOLO dall'elenco degli screener di Trade Republic: la tabella aperta porta
+    // l'etichetta fissa «Screener azioni» (adaptDT). Copiarla qui (w109-w115) faceva perdere «rialzi recenti» e
+    // «selezione 2» alle schede azioni. Le rinomine le coglie l'intercettore: ogni modifica a /screeners rilegge l'elenco.
     loadSelList();
-    for (const a9 of astCache) {
-      try {
-        if (a9.isUnmounted || !isServer(a9)) continue;
-        const id9 = screenerIdOf(a9), nm9 = a9.props && a9.props.screener && a9.props.screener.name, x9 = id9 && selList.map.get(String(id9));
-        if (x9 && typeof nm9 === 'string' && nm9 && x9.name !== nm9) x9.name = nm9;
-      } catch (e) { /* tabella in chiusura */ }
-    }
     for (const ast of astCache) {
       if (!isSelEtf(ast) && !isSelStockAst(ast)) continue;
       const st = getState(ast);

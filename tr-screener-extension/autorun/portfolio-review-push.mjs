@@ -76,7 +76,7 @@ function normalize(review,now){
   const id=isin||clean(row?.id,70);
   if(!id || seen.has(id) || !clean(row?.action,100))throw Error('Identità o azione della revisione non valida');
   seen.add(id);
-  const item={isin,id,name:clean(row.name,100)||id,action:clean(row.action,100),detail:clean(row.detail,4000)};
+  const item={isin,id,name:clean(row.name,100)||id,action:clean(row.action,100),detail:clean(row.detail,14000)};
   const alternative=isin?sanitizeAlternative(row.alternative,'tr-portafoglio-calo-'+isin):null;
   if(alternative)item.alternative=alternative;
   return item;
@@ -95,7 +95,7 @@ function normalize(review,now){
  if(!scope && review.screenCoverage && typeof review.screenCoverage==='object'){
   scope=Object.entries(review.screenCoverage).filter(([k,v])=>k.length<=90 && (typeof v==='string'||Number.isFinite(v))).map(([k,v])=>k+' '+clean(String(v),110)).join(' · ').slice(0,1000);
  }
- const switches=(Array.isArray(review.switches)?review.switches:[]).slice(0,3).map(row=>({brief:clean(row?.brief,700),detail:clean(row?.detail,300)})).filter(row=>row.brief);
+ const switches=(Array.isArray(review.switches)?review.switches:[]).slice(0,3).map(row=>({brief:clean(row?.brief,700),detail:clean(row?.detail,5000)})).filter(row=>row.brief);
  return {slotAt:review.slotAt,asOf:review.asOf,sourceAt:review.sourceAt,switches,summary:clean(review.summary,2000),coverage:clean(review.coverage,1200),screenCoverage:scope,positions,news,opportunities:normalizeOpportunities(review.opportunities,review.asOf)};
 }
 
@@ -107,15 +107,15 @@ export function fitPortfolioReview(raw,now=Date.now()){
   return {head:p.name+' · '+(p.isin||'ISIN non disponibile, ID '+p.id)+' — '+p.action,detail:p.detail,alt};
  });
  const assemble=(count,mode)=>{
-  const rows=full.slice(0,count).map(r=>mode===0?[r.head,r.detail,r.alt].filter(Boolean).join('\n'):mode===1?[r.head,clip(r.detail,140),clip(r.alt,110)].filter(Boolean).join('\n'):r.head);
+  const rows=full.slice(0,count).map(r=>mode===0?[r.head,r.detail,r.alt].filter(Boolean).join('\n'):r.head);
   const lines=['Revisione del '+fmt.format(report.asOf)+' (Roma).',report.sourceAt?'Portafoglio osservato il '+fmt.format(report.sourceAt)+' (Roma).':'Orario di acquisizione del portafoglio non disponibile.',
    clip(report.summary,mode===0?2000:260),
-   ...(report.switches.length?report.switches.map(row=>[row.brief,mode===0?row.detail:''].filter(Boolean).join(' ')):['Nessun confronto di vendita e riacquisto con dati abbinati in questa revisione.']),
+   ...(report.switches.length?(mode===0?report.switches.map(row=>[row.brief,row.detail].filter(Boolean).join(' ')):['Sono disponibili '+report.switches.length+' scenari di cambio. Apri Rialloca per i guadagni netti in euro e il confronto alle cinque scadenze.']):['Nessun confronto di vendita e riacquisto con dati abbinati in questa revisione.']),
    clip(report.coverage,mode===0?1200:180),clip(report.screenCoverage,mode===0?1000:160),...report.opportunities.map(opportunityLine),...rows];
   const news=report.news.slice(0,mode===0?60:mode===1?2:0);
   for(const n of news)lines.push([n.source,n.title,n.publishedAt?fmt.format(n.publishedAt)+' (Roma)':'',n.isin||n.scope,n.url].filter(Boolean).join(' · '));
   if(news.length<report.news.length)lines.push('Fonti riportate '+news.length+' su '+report.news.length+'. Tutte le fonti sono nel rapporto sul PC.');
-  if(mode>0)lines.push('Versione sintetica. Rapporto completo conservato sul PC.');
+  if(mode>0)lines.push('Versione sintetica. Confronti completi e capitale della vendita in Rialloca: https://valfredalf-crypto.github.io/d-4-38/segnali/mobile/?tab=reallocate');
   if(count<total)lines.push('Posizioni riportate '+count+' su '+total+'. Altre '+(total-count)+' nel rapporto completo sul PC.');
   const body=lines.filter(Boolean).join('\n\n'),bytes=Buffer.from(JSON.stringify({body,positionsIncluded:count,positionsTotal:total,compact:mode>0}));
   const payload={kind:'tr-portfolio-review-v1',slotAt:report.slotAt,at:report.asOf,encoding:'gzip-base64',sha256:sha(bytes),data:gzipSync(bytes).toString('base64')};

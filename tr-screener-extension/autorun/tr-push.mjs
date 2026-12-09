@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import {decorateObservedAlert} from './observed-action.mjs';
 import {resolveRivaluta} from './rivaluta-alternative.mjs';
+import {formatProposalTerms} from './report-portafoglio.mjs';
 import {holdingChoices} from './revisione-portafoglio.mjs';
 const SITE='https://valfredalf-crypto.github.io/d-4-38';
 export const fingerprint=endpoint=>createHash('sha256').update(endpoint).digest('hex');
@@ -81,7 +82,7 @@ export async function prepareObservedNotice({title,body,tag,root},lookup=resolve
    const choices=holdingChoices(snapshot,id,snapshot.source?.collectedAt,screens,asOf);
    if(choices.length){
     const money=new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR'}),first=choices[0];
-    const details=choices.map(r=>r.toName+' ('+r.toId+'): vendita '+money.format(r.amountEUR)+', acquisto '+money.format(r.buyValueEUR)+', differenza netta stimata '+money.format(r.incrementalEUR)+'.');
+    const details=choices.map(r=>r.toName+' ('+r.toId+'): vendita '+money.format(r.amountEUR)+', acquisto '+money.format(r.buyValueEUR)+', differenza netta stimata '+money.format(r.incrementalEUR)+'.\n'+formatProposalTerms(r,{compact:true}).join('\n'));
     const basis=choices.every(r=>r.taxBasisKnown)?'':' Base fiscale ipotizzata: nessuna plusvalenza tassabile alla vendita di oggi.';
     const when=new Intl.DateTimeFormat('it-IT',{timeZone:'Europe/Rome',hour:'2-digit',minute:'2-digit'}).format(Math.min(...choices.map(r=>r.quoteAt)));
     return {...notice,body:notice.body+'\nConfronto a 1 anno rispetto a mantenere '+id+' · prezzi delle '+when+' (Roma). '+(first.decision==='keep'?'Il confronto favorisce mantenere.':'Valuta la differenza di rendimento e rischio in Rialloca.')+basis+'\n'+details.join('\n')};
@@ -96,7 +97,7 @@ export async function prepareObservedNotice({title,body,tag,root},lookup=resolve
  return {...decorateObservedAlert({title,body,tag,alternative}),alternative};
 }
 export function buildSignalPayload({notice,tag,at=Date.now()}){
- const financial=!tag.startsWith('tr-notifiche-test'),url=SITE+'/segnali/';
+ const financial=!tag.startsWith('tr-notifiche-test'),url=SITE+(notice.action==='Rivaluta'?'/segnali/mobile/?tab=reallocate':'/segnali/');
  const detailTitle=String(notice.title||'').slice(0,120),body=String(notice.body||'');
  const payload={kind:'info',src:'tr',cat:'info',tag,title:financial?(notice.lockscreenTitle || 'TR Segnali · Monitoraggio'):detailTitle,
    body:financial?(notice.lockscreenBody || 'Apri TR Segnali per leggere i dettagli.'):body,at,url};
@@ -104,17 +105,19 @@ export function buildSignalPayload({notice,tag,at=Date.now()}){
    payload.detail={title:detailTitle,body,action:notice.action||null,actionReason:notice.actionReason||null,actionVersion:notice.actionVersion||null};
    if(notice.action==='Rivaluta'&&notice.alternative)payload.detail.alternative=notice.alternative;
    if(Buffer.byteLength(JSON.stringify(payload))>3000){
+     const pointer=notice.action==='Rivaluta'?'\nApri Rialloca per capitale liberato, netto mantenendo, netto cambiando e differenza alle cinque scadenze.\n'+SITE+'/segnali/mobile/?tab=reallocate':'';
      const rows=body.split('\n').filter(line=>/dal massimo\s*\(/i.test(line)||/^ISIN /.test(line));
      const kept=[];
      for(let i=0;i<rows.length;i++){
        const omitted=rows.length-i-1;
        const next=[...kept,rows[i],...(omitted?['Altre rilevazioni omesse per spazio: '+omitted+'.']:[])].join('\n');
-       const trial={...payload,detail:{...payload.detail,body:next}};
+       const trial={...payload,detail:{...payload.detail,body:next+pointer}};
        if(Buffer.byteLength(JSON.stringify(trial))>3000)break;
        kept.push(rows[i]);
      }
      payload.detail.body=kept.join('\n')+(kept.length<rows.length?'\nAltre rilevazioni omesse per spazio: '+(rows.length-kept.length)+'.':'');
      if(!payload.detail.body.trim())payload.detail.body=body.split('\n')[0].slice(0,220);
+     payload.detail.body+=pointer;
    }
  }
  if(Buffer.byteLength(JSON.stringify(payload))>3000)throw Error('Avviso oltre il limite; nessun invio');

@@ -2,7 +2,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {writePortfolioReport} from './report-portafoglio.mjs';
+import {writePortfolioReport,formatProposalTerms} from './report-portafoglio.mjs';
 const nativeRoot = path.dirname(fileURLToPath(import.meta.url));
 const HALF_HOUR = 1800000;
 const names = ['ETF selezione 2','Azioni selezione 2'];
@@ -74,7 +74,7 @@ export function reviewSwitches(snapshot,sourceAt,heldIds,screenIds,asOf){
   const timing=(fresh(row.quoteAt,asOf,120000)?'Prezzi del ':'Ultimi prezzi, scaduti, del ')+timeRome(row.quoteAt)+' (Roma).';
   const risk=finite(row.holdP10EUR)&&finite(row.switchP10EUR)?' Decimo percentile sulla quota: mantieni '+euro(row.holdP10EUR)+', cambia '+euro(row.switchP10EUR)+'.':'';
   const quantity=row.quantityKnown?'':' Quantità vendibile da verificare.';
-  const detail='Costi immediati nel calcolo '+euro(row.feesNowEUR)+'.'+risk+quantity;
+  const detail='Costi immediati nel calcolo '+euro(row.feesNowEUR)+'.'+risk+quantity+'\n'+formatProposalTerms(row,{compact:true}).join('\n');
   result.push({brief:brief+' '+taxNote+' '+timing,detail});
  }
  return result;
@@ -151,7 +151,8 @@ export async function buildReview({source,refs,market,markets,context,asOf,root,
    action=lead.decision==='keep'?'Mantieni sulla base del confronto a 1 anno':'Valuta il cambio a 1 anno';
    if(!lead.taxBasisKnown)detail+=' Base fiscale ignota: ipotesi centrale senza plusvalenza alla vendita di oggi.';
    detail+=' Alternative annuali separate sulla stessa posizione, rispetto a mantenerla: '+
-    choices.map(row=>tidy(row.toName).slice(0,65)+' ('+row.toId+'), vendita '+euro(row.amountEUR)+', acquisto '+euro(row.buyValueEUR)+', differenza attesa '+euro(row.incrementalEUR)).join(' / ')+'.';
+    choices.map(row=>tidy(row.toName).slice(0,65)+' ('+row.toId+'), vendita '+euro(row.amountEUR)+', acquisto '+euro(row.buyValueEUR)+', differenza attesa '+euro(row.incrementalEUR)+'. '+formatProposalTerms(row,{compact:true}).join(' / ')).join('\n');
+   alternative=null;
    detail+=' Negli scenari di Rialloca trovi anche l’intervallo fiscale e i prezzi.';
   }
   let candidate=null;

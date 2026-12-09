@@ -4,7 +4,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const periods=new Map([[7,'7 giorni'],[91,'3 mesi'],[365,'1 anno']]);
-const targetPeriods=new Map([['1m','1 mese'],['6m','6 mesi'],['1y','1 anno'],['3y','3 anni']]);
+const targetPeriods=new Map([['1m','1 mese'],['3m','3 mesi'],['6m','6 mesi'],['1y','1 anno'],['3y','3 anni']]);
 const amount=new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR'});
 const probability=new Intl.NumberFormat('it-IT',{style:'percent',maximumFractionDigits:2});
 const stamp=new Intl.DateTimeFormat('it-IT',{timeZone:'Europe/Rome',dateStyle:'short',timeStyle:'medium'});
@@ -12,6 +12,38 @@ const eur=value=>Number.isFinite(value)?amount.format(value):'n.d.';
 const when=value=>Number.isFinite(value)?stamp.format(value):'n.d.';
 const pct=value=>Number.isFinite(value)?probability.format(value):'n.d.';
 const clean=s=>String(s??'').replace(/[\r\n\t]+/g,' ').trim();
+
+const signedEUR=value=>Number.isFinite(value)&&value>0?'+'+eur(value):eur(value);
+const estimate=(value,percent)=>eur(value)+(Number.isFinite(percent)?' ('+pct(percent/100)+')':'');
+
+export function formatProposalTerms(scenario,{compact=false}={}){
+ const rows=Array.isArray(scenario?.targetPerformance)?scenario.targetPerformance:[];
+ return Array.from(targetPeriods,([key,label])=>{
+  const row=rows.find(item=>item?.horizon===key),c=row?.comparison;
+  const hasTarget=row?.status==='available' && Number.isFinite(row.netEUR);
+  const hasPair=c?.status==='available' && [c.holdNetEUR,c.switchNetEUR,c.deltaEUR].every(Number.isFinite) &&
+   Math.abs(c.switchNetEUR-c.holdNetEUR-c.deltaEUR)<=.031;
+  const target=hasTarget?(compact?eur(row.netEUR):estimate(row.netEUR,row.netPct)):'indisponibile';
+  let line=label+' · nuovo titolo '+target;
+  if(hasPair){
+   line+=' · mantieni '+(compact?eur(c.holdNetEUR):estimate(c.holdNetEUR,c.holdNetPct))+
+    ' · cambia '+(compact?eur(c.switchNetEUR):estimate(c.switchNetEUR,c.switchNetPct))+
+    ' · differenza '+signedEUR(c.deltaEUR)+(compact||!Number.isFinite(c.deltaPct)?'':' ('+pct(c.deltaPct/100)+')');
+   if(!compact && c.taxBasisKnown===false && [c.deltaMinEUR,c.deltaMaxEUR].every(Number.isFinite)){
+    line+=' · differenza secondo il costo fiscale da '+signedEUR(c.deltaMinEUR)+' a '+signedEUR(c.deltaMaxEUR);
+   }
+   if(!compact && [c.holdP10EUR,c.switchP10EUR].every(Number.isFinite))line+=' · decimo percentile mantieni '+eur(c.holdP10EUR)+', cambia '+eur(c.switchP10EUR);
+  }else{
+   line+=' · confronto con il titolo attuale indisponibile';
+   if(!compact)line+=' · '+clean(c?.reason||row?.reason||'La revisione non contiene una stima confrontabile per questa durata.');
+  }
+  if(key==='3y' && (hasTarget||hasPair)){
+   line+=' · stima esplorativa';
+   if(!compact && Number.isSafeInteger(row?.nonOverlappingOutcomes))line+=' ('+row.nonOverlappingOutcomes+' finestre storiche disgiunte)';
+  }
+  return line;
+ });
+}
 
 export function formatPortfolioReport(snapshot,review){
  const at=review.asOf,positions=snapshot?.positions||[];
@@ -31,6 +63,7 @@ export function formatPortfolioReport(snapshot,review){
    if(best && best.fromId!==best.toId && Number.isFinite(best.incrementalEUR)){
     add('Miglior singolo cambio fra quelli esaminati: '+clean(best.fromName)+' → '+clean(best.toName)+
      ', differenza media '+eur(best.incrementalEUR)+' rispetto a mantenere. '+(best.decision==='conditional_review'?'Cambio da valutare.':'Il confronto per il profilo bilanciato indica di mantenere.'));
+    add(...formatProposalTerms(best).map(line=>'   '+line));
    }
    for(const p of positions){
     const group=snapshot.reallocation?.byPosition?.find(entry=>entry.fromId===p.id)?.horizons?.find(entry=>entry.horizonDays===days);
@@ -50,24 +83,15 @@ export function formatPortfolioReport(snapshot,review){
       (r.quantityKnown?'':' Quantità vendibile da verificare.')+
       (r.saleVenueConfirmed===false?' Sede di vendita sul conto da confermare.':'')+
       (r.cashReserveTargetMet===false?' Riserva del 5% non raggiunta in tutte le ipotesi fiscali.':''));
-     if(Array.isArray(r.targetPerformance)){
-      add('   Guadagno netto cumulato del solo titolo acquistato, per '+r.buyQty+' unità. Capitale impiegato incluso il costo di acquisto.');
-      for(const [key,duration] of targetPeriods){
-       const row=r.targetPerformance.find(x=>x.horizon===key);
-       if(row?.status==='available' && [row.netEUR,row.netPct,row.capitalEUR].every(Number.isFinite)){
-        let note='';
-        if(key==='3y'){
-         const checks=[];
-         if(Number.isSafeInteger(row.nonOverlappingOutcomes) && row.nonOverlappingOutcomes>=0)checks.push('finestre storiche disgiunte '+row.nonOverlappingOutcomes);
-         if(Number.isSafeInteger(row.walkForwardCount) && row.walkForwardCount>=0)checks.push('verifiche fuori campione '+row.walkForwardCount);
-         note=' Stima esplorativa'+(checks.length?' ('+checks.join(', ')+')':'')+'.';
-        }
-        add('   '+duration+' · '+eur(row.netEUR)+' ('+pct(row.netPct/100)+') su '+eur(row.capitalEUR)+', decimo percentile '+eur(row.p10EUR)+'.'+note);
-       }else{
-        add('   '+duration+' · stima indisponibile. '+clean(row?.reason||'Storico o prezzi insufficienti per questo orizzonte.'));
-       }
-      }
+     if(!Number.isFinite(r.quoteAt)||at-r.quoteAt>120000)add('   Quotazioni scadute alla redazione del rapporto. Confronto riferito ai prezzi e all’ora sopra indicati.');
+     if(Number.isFinite(r.saleProceedsEUR)){
+      add('   Capitale liberato dalla vendita '+eur(r.saleProceedsEUR)+' dopo '+eur(r.saleFeeEUR)+' di commissione e '+eur(r.saleTaxEUR)+' di imposta stimata. Reinvestiti '+eur(r.buyCapitalEUR)+' inclusa commissione di acquisto. Residuo della vendita '+eur(r.residualCashEUR)+'.');
+      if(!r.taxBasisKnown && [r.saleProceedsMinEUR,r.saleProceedsMaxEUR].every(Number.isFinite))add('   In base al costo fiscale, il ricavo netto della vendita può variare da '+eur(r.saleProceedsMinEUR)+' a '+eur(r.saleProceedsMaxEUR)+'.');
      }
+     add('   Guadagni netti attesi in euro sulle quote indicate. Il cambio include il residuo della vendita. La percentuale del nuovo titolo si riferisce al costo delle quote acquistate. Le percentuali di mantenimento, cambio e differenza usano la base di confronto indicata.');
+     const pair=r.targetPerformance?.find(item=>item?.comparison?.status==='available')?.comparison;
+     if(pair) add('   Base di confronto '+eur(pair.baseEUR)+'. Prezzo del titolo attuale del '+when(pair.fromQuoteAt)+' e del nuovo titolo del '+when(pair.toQuoteAt)+' (Roma).');
+     add(...formatProposalTerms(r).map(line=>'   '+line));
     });
    }
   }
@@ -84,7 +108,7 @@ export function formatPortfolioReport(snapshot,review){
    }
    if(!rows.length)add('Nessuna stima comparabile disponibile.');
   }
-  add('','Le graduatorie si riferiscono agli strumenti valutati delle schede ETF selezione 2 e Azioni selezione 2. Gli scenari di riallocazione usano lotti interi, prezzi dei titoli senza dividendi, ipotesi fiscale italiana del 26% e bollo annuo dello 0,2%. Le stime dipendono dal modello e dai dati indicati.');
+  add('','Le graduatorie si riferiscono agli strumenti valutati delle schede ETF selezione 2 e Azioni selezione 2. Gli scenari di riallocazione usano lotti interi, prezzi dei titoli senza dividendi, ipotesi fiscale italiana del 26% e bollo annuo dello 0,2%. Nel confronto marginale sulla vendita parziale, la chiusura futura delle quote residue del titolo originario richiede un ordine in entrambi i casi. Il cambio include anche il costo di chiusura del nuovo titolo. Le stime dipendono dal modello e dai dati indicati.');
  }
  const news=review.news||[];
  if(news.length){add('','Notizie e fonti usate nella revisione');for(const n of news) add(clean(n.source)+' · '+clean(n.title)+' · '+when(typeof n.publishedAt==='string'?Date.parse(n.publishedAt):n.publishedAt)+' (Roma)  '+clean(n.url));}

@@ -2,7 +2,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {readSwitchInputs,collectSwitchHistory} from './switch-scenarios.mjs';
-import {readScreenReport} from './screen-rankings.mjs';
 import {randomUUID} from 'node:crypto';
 import {summarize,sendSnapshot,acquireCaptureLock} from './mobile-sync.mjs';
 import {currentPortfolioCash,validAccountContext} from './portfolio-cash.mjs';
@@ -46,9 +45,10 @@ export async function receivePortfolio(raw,nativeDirectory,{now=Date.now()}={}){
  const sourceAt=source.source.collectedAt;
  if(now-sourceAt>15*60000 || sourceAt<previous?.source?.collectedAt)
    return {ok:false,stored:false,pushStatus:now-sourceAt>15*60000?'source_expired':'older_source',sourceAt,sent:0,needsFreshCapture:true,deviceReceiptVerified:false};
- const screenReport=await readScreenReport(path.join(nativeDirectory,'push'));
  await writePrivate(file,source);
- return await publishSnapshot({nativeDirectory,privateDir,file,snapshotFile,source,screenReport,now});
+ const switchInputs=await readSwitchInputs(path.join(nativeDirectory,'push'));
+ if(!switchInputs.marketReady)return {ok:true,stored:true,sourceAt,pushStatus:'market_generation_pending',nextAt:now+5000,sent:0};
+ return await publishSnapshot({nativeDirectory,privateDir,file,snapshotFile,source,switchInputs,now});
  } finally {await release();}
 }
 
@@ -62,19 +62,20 @@ export async function updateScreenSnapshot(nativeDirectory,screenReport,now=Date
   let source;try{source=JSON.parse(await fs.readFile(file,'utf8'));}catch(e){if(e.code==='ENOENT')return {pushStatus:'awaiting_portfolio'};throw e;}
   const sourceAt=source?.source?.collectedAt;
   if(!Number.isSafeInteger(sourceAt)||sourceAt>now||now-sourceAt>900000||source.source.portfolioWidgetComplete!==true)return {pushStatus:'source_expired'};
-  const current=await readScreenReport(path.join(nativeDirectory,'push'));
-  if(!current||current.asOf!==screenReport.asOf)return {pushStatus:'newer_screen_available'};
-  return await publishSnapshot({nativeDirectory,privateDir,file,snapshotFile,source,screenReport:current,now});
+  const switchInputs=await readSwitchInputs(path.join(nativeDirectory,'push'));
+  if(!switchInputs.marketReady)return {pushStatus:'market_generation_pending',nextAt:now+5000,sent:0};
+  if(switchInputs.screenReport?.asOf!==screenReport.asOf)return {pushStatus:'newer_screen_available'};
+  return await publishSnapshot({nativeDirectory,privateDir,file,snapshotFile,source,switchInputs,now});
  }finally{await release();}
 }
-async function publishSnapshot({nativeDirectory,privateDir,file,snapshotFile,source,screenReport,now}) {
- const switchInputs=await readSwitchInputs(path.join(nativeDirectory,'push'));
+async function publishSnapshot({nativeDirectory,privateDir,file,snapshotFile,source,switchInputs,now}) {
+ const screenReport=switchInputs.screenReport;
  const snapshot=summarize(source,now,screenReport,switchInputs);
  const history=collectSwitchHistory(snapshot,switchInputs,now);
  if(history.signature)await writePrivate(path.join(privateDir,'switch-history.json'),history);
  await writePrivate(snapshotFile,snapshot);
  let result;
- try{result=await sendSnapshot(file,path.join(nativeDirectory,'push'),{now,screenReport,switchInputs});}
+ try{result=await sendSnapshot(file,path.join(nativeDirectory,'push'),{now,screenReport,switchInputs,preparedSnapshot:snapshot});}
  catch(e){result={status:'not_sent',reason:String(e.message).slice(0,180),deviceReceiptVerified:false};}
  const response={ok:true,stored:true,positions:source.positions.length,sourceAt:source.source.collectedAt,pushStatus:result.status,
   pushReason:result.reason || null,nextAt:result.nextAt || null,sent:result.sent || 0,failed:result.failed || 0,lastHttp:result.lastHttp || null,payloadBytes:result.payloadBytes || null,deviceReceiptVerified:false,scope:'brokerage_visible_panel',rankingsPrepared:snapshot.rankings.length,rankingsSent:result.sent?result.rankingsIncluded:null,proposalsAvailable:false};

@@ -1,3 +1,4 @@
+import {readMarketGeneration} from './market-generation.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -316,7 +317,7 @@ export function includeLastComparisons(snapshot,inputs,now){
 }
 export async function readSwitchInputs(pushRoot){
  const read=async file=>{try{return JSON.parse(await fs.readFile(file,'utf8'));}catch(e){if(e.code==='ENOENT'||e instanceof SyntaxError)return null;throw e;}};
- const market=path.join(pushRoot,'data','cache','balanced-candidates'),dir=path.join(path.dirname(pushRoot),'mobile','private');
- const [heldData,heldTargetData,candidateData,targetData,history,priorSnapshot]=await Promise.all([read(path.join(market,'held-scenarios.json')),read(path.join(market,'held-target-horizons.json')),read(path.join(market,'screen-gross.json')),read(path.join(market,'screen-target-horizons.json')),read(path.join(dir,'switch-history.json')),read(path.join(dir,'portfolio-snapshot.json'))]);
- return {heldData,heldTargetData,candidateData,targetData,history,priorSnapshot};
+ const dir=path.join(path.dirname(pushRoot),'mobile','private');
+ const [generation,history,priorSnapshot]=await Promise.all([readMarketGeneration(pushRoot),read(path.join(dir,'switch-history.json')),read(path.join(dir,'portfolio-snapshot.json'))]);
+ return {...generation,history,priorSnapshot};
 }

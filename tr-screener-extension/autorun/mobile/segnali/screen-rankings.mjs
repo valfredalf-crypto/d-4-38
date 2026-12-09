@@ -1,5 +1,4 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
+import {readMarketGeneration} from './market-generation.mjs';
 export const byExpectedNet = (a, b) => b.netEUR - a.netEUR || b.p10EUR - a.p10EUR || a.isin.localeCompare(b.isin);
 
 const labels={stock:'Azioni selezione 2',etf:'ETF selezione 2'};
@@ -9,8 +8,8 @@ const integer=n=>Number.isSafeInteger(n)&&n>=0?n:null;
 const money=n=>Number.isFinite(n)?Math.round(n*100)/100:null;
 const matches=(value,label)=>typeof value==='string'&&value.trim().toLowerCase()===label.toLowerCase();
 export async function readScreenReport(pushRoot){
-  try{return JSON.parse(await fs.readFile(path.join(pushRoot,'data','cache','balanced-candidates','screen-live.json'),'utf8'));}
-  catch(e){if(e.code==='ENOENT'||e instanceof SyntaxError)return null;throw e;}
+  const generation=await readMarketGeneration(pushRoot);
+  return generation.marketReady?generation.screenReport:null;
 }
 function validEstimate(r, evidence, now) {
   return /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(r.isin) && r.capitalEUR===5000 &&

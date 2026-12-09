@@ -35,7 +35,7 @@ export function heldWeeklyFit(model,isin,chart,at,assetType='etf',horizon='1y'){
 }
 
 /** An equal new-money investment in a held share or fund, never the tax result of holding or selling it. */
-export async function refreshHeldScenarios({root,wire,model,now=Date.now,accountVenues=null}={}){
+export async function refreshHeldScenarios({root,wire,model,now=Date.now,accountVenues=null,onCaptured}={}){
  const at=now(),dir=cacheDir(root),liveFile=path.join(dir,'held-scenarios.json'),modelsFile=path.join(dir,'held-weekly-fits.json');
  await fs.mkdir(dir,{recursive:true});
  const source=await read(path.join(root,'..','mobile','private','portfolio-source.json')),ids=observedInstruments(source,at);
@@ -100,8 +100,10 @@ export async function refreshHeldScenarios({root,wire,model,now=Date.now,account
  await Promise.all(Array.from({length:Math.min(4,ids.length)},worker));
  await save(modelsFile,{schema:3,date:today(at),modelId:model.modelId,fits});
  const asOf=now();
- await save(path.join(dir,'held-target-horizons.json'),{schema:1,asOf,rows:termRows});
- await save(liveFile,{schema:2,asOf,rows});
+ const heldTargetData={schema:1,asOf,rows:termRows},heldData={schema:2,asOf,rows};
+ await save(path.join(dir,'held-target-horizons.json'),heldTargetData);
+ await save(liveFile,heldData);
+ onCaptured?.({heldData,heldTargetData});
  return {asOf,requested:ids.length,qualified:Object.keys(rows).length};
 }
 

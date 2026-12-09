@@ -1,3 +1,4 @@
+import {commitMarketGeneration} from './mobile/segnali/market-generation.mjs';
 // Comparable, price-only one-year scenarios for the two authenticated desktop screens.
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -157,12 +158,12 @@ export async function refreshBalancedCandidates({root=nativeRoot()}={}){
   await fs.mkdir(d,{recursive:true,mode:0o700});
   const [ref,model,previous,priorObservations]=await Promise.all([readReference(root,at),modelApi(),read(file).catch(()=>null),read(path.join(d,'rank-observations.json')).catch(()=>null)]);
   const {picks,routes,scopeCounts,routedCounts,screenCoverage,sourceGroups,members}=selectCandidates(ref,at), stored=previous?.date===today?previous.rows:{};
-  const wire=new Wire(),observed=[],errors={},privateRows={},targetRows={},context={wire,model,routes,stored,today,privateRows,targetRows};let index=0,examined=0,held=null;
+  const wire=new Wire(),observed=[],errors={},privateRows={},targetRows={},context={wire,model,routes,stored,today,privateRows,targetRows};let index=0,examined=0,held=null,heldCapture=null;
   const examinedByType={stock:0,etf:0};
   try{
     await wire.ready();
     const worker=async()=>{while(index<picks.length && clock()-at<35000){const item=picks[index++];examined++;examinedByType[item.assetType]++;try{const row=await one(item,context);if(row)observed.push(...row);}catch(e){errors[item.isin]=String(e.message).slice(0,100);}}};
-    const result=await Promise.allSettled([refreshHeldScenarios({root,wire,model,accountVenues:{rows:routes}}),...Array.from({length:4},worker)]);
+    const result=await Promise.allSettled([refreshHeldScenarios({root,wire,model,accountVenues:{rows:routes},onCaptured:data=>{heldCapture=data;}}),...Array.from({length:4},worker)]);
     if(result[0].status==='fulfilled')held=result[0].value;
   }catch(e){errors.market=String(e.message).slice(0,100);}
   finally{wire.close();}
@@ -171,13 +172,15 @@ export async function refreshBalancedCandidates({root=nativeRoot()}={}){
   const report={schema:1,rankSchema:2,asOf,scopeCounts,routedCounts,screenCoverage,examined,examinedByType,rows,rankingRows,sourceGroups,eligible:rows.length,errors,held,
     reason:rows.length?'live_price_scenarios':!ref?'balanced_cache_unavailable':'no_eligible_alternative'};
   await write(file,{date:today,rows:stored});await write(path.join(d,'rank-observations.json'),{schema:1,asOf,rows:rankingRows});
-  await write(path.join(d,'screen-target-horizons.json'),{schema:1,asOf,rows:targetRows});
-  await write(path.join(d,'screen-gross.json'),{schema:1,asOf,rows:privateRows});
+  const targetData={schema:1,asOf,rows:targetRows},candidateData={schema:1,asOf,rows:privateRows};
+  await write(path.join(d,'screen-target-horizons.json'),targetData);
+  await write(path.join(d,'screen-gross.json'),candidateData);
   await write(path.join(d,'screen-live.json'),report);
   let mobile;
   try {
-    const {updateScreenSnapshot}=await import('./mobile/segnali/mobile-host.mjs');
-    const result=await updateScreenSnapshot(path.dirname(root),report);
+    const {updateScreenSnapshot,acquireCaptureLock}=await import('./mobile/segnali/mobile-host.mjs');
+    const committed=await commitMarketGeneration(d,{schema:1,asOf,screenReport:report,...heldCapture,candidateData,targetData},acquireCaptureLock);
+    const result=committed?await updateScreenSnapshot(path.dirname(root),report):{pushStatus:'market_generation_not_committed'};
     mobile={status:result.pushStatus,rankingsPrepared:result.rankingsPrepared??null,rankingsSent:result.rankingsSent??null};
   } catch(e) { mobile={status:'snapshot_unavailable',reason:String(e.message).slice(0,120)}; }
   return {asOf,scopeCounts,routedCounts,examined,eligible:rows.length,held,errors:Object.keys(errors).length,mobile};

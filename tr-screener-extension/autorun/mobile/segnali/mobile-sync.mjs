@@ -10,7 +10,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
 import {saveCompleteAnalysis} from './last-complete-analysis.mjs';
 import {calculateSwitchScenarios,readSwitchInputs,includeLastComparisons,switchTargetPerformance} from './switch-scenarios.mjs';
-import {includeScreenRankings,readScreenReport} from './screen-rankings.mjs';
+import {includeScreenRankings} from './screen-rankings.mjs';
 import {gzipSync} from 'node:zlib';
 import {planBalancedReallocation,rankNewInvestments,BALANCED_DEFAULTS} from '../reallocation.mjs';
 import {validateSnapshot,MAX_PUSH_BYTES,SNAPSHOT_KIND,TRANSFER_KIND,packSnapshot} from './mobile/snapshot.mjs';
@@ -153,7 +153,7 @@ export function includesFundedComparison(snapshot) {
     })));
 }
 
-export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now(),force=false,screenReport,switchInputs}={}){
+export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now(),force=false,screenReport,switchInputs,preparedSnapshot}={}){
   const root=path.resolve(privatePushDirectory),cache=path.join(root,'data','cache');
   let config;try{config=JSON.parse(await fs.readFile(path.join(cache,'push-segnali-target.json'),'utf8'));}catch{throw new Error('Telefono TR Segnali da verificare: nessun dato finanziario inviato');}
   // A direct sync and a native-host capture share the same delivery transaction.
@@ -166,7 +166,12 @@ export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now
   const sourceAt=source.source?.collectedAt;
   if(!Number.isFinite(sourceAt) || sourceAt>now+120000 || now-sourceAt>15*60000)
     return {status:'source_expired',sent:0,needsFreshCapture:true,channel:'segnali',deviceReceiptVerified:false};
-  const summary=summarize(source,now,screenReport===undefined?await readScreenReport(root):screenReport,switchInputs??await readSwitchInputs(root)),prepared=prepareSnapshotDelivery(summary),stateFile=path.join(cache,'segnali-mobile-sync-state.json');
+  const loaded=switchInputs??await readSwitchInputs(root);
+  if(loaded.marketReady===false || (screenReport&&loaded.screenReport&&screenReport.asOf!==loaded.screenReport.asOf))
+   return {status:'market_generation_pending',sent:0,nextAt:now+5000,channel:'segnali',deviceReceiptVerified:false};
+  if(preparedSnapshot&&preparedSnapshot.source?.collectedAt!==sourceAt)return {status:'newer_source_available',sent:0,channel:'segnali',deviceReceiptVerified:false};
+  const summary=preparedSnapshot??summarize(source,now,screenReport===undefined?loaded.screenReport:screenReport,loaded);
+  const prepared=prepareSnapshotDelivery(summary),stateFile=path.join(cache,'segnali-mobile-sync-state.json');
   let state={};try{state=JSON.parse(await fs.readFile(stateFile,'utf8'));}catch(e){if(e.code!=='ENOENT')throw new Error('Stato sincronizzazione TR Segnali non leggibile: nessun invio');}
   const sameTarget=state.endpointHash===endpointHash;
   if(sameTarget && sourceAt<state.sourceAt)return {status:'older_source',sent:0,channel:'segnali',deviceReceiptVerified:false};

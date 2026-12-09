@@ -26,13 +26,20 @@ export function formatPortfolioReport(snapshot,review){
   add('','Alternative finanziate dalla vendita','Ciascuna opzione usa il ricavato della stessa vendita. Le opzioni sono indipendenti.');
   for(const [days,label] of periods){
    add('','Orizzonte di '+label);
+   const best=snapshot.reallocation?.scenarios?.find(r=>r.horizonDays===days);
+   if(best && best.fromId!==best.toId && Number.isFinite(best.incrementalEUR)){
+    add('Miglior singolo cambio fra quelli esaminati: '+clean(best.fromName)+' → '+clean(best.toName)+
+     ', differenza media '+eur(best.incrementalEUR)+' rispetto a mantenere. '+(best.decision==='conditional_review'?'Cambio da valutare.':'Il confronto per il profilo bilanciato indica di mantenere.'));
+   }
    for(const p of positions){
     const group=snapshot.reallocation?.byPosition?.find(entry=>entry.fromId===p.id)?.horizons?.find(entry=>entry.horizonDays===days);
     const targets=new Set();
-    const rows=(group?.scenarios||[]).filter(row=>row.fromId===p.id && row.horizonDays===days && row.toId!==p.id && Number.isFinite(row.incrementalEUR))
+    const reference=group && !group.scenarios?.length && group.lastComparison?.status==='last_observed' && group.lastComparison.validUntil>=at ? group.lastComparison : null;
+    const rows=(reference?.scenarios||group?.scenarios||[]).filter(row=>row.fromId===p.id && row.horizonDays===days && row.toId!==p.id && Number.isFinite(row.incrementalEUR))
      .sort((a,b)=>b.incrementalEUR-a.incrementalEUR).filter(row=>{if(targets.has(row.toId))return false;targets.add(row.toId);return true;}).slice(0,3);
     add('',clean(p.name)+' ('+p.id+') · '+(rows.length?(group.decision==='conditional_review'?'Valuta il cambio':'Mantieni'):'Confronto indisponibile')+' · '+rows.length+' alternative.');
     if(!rows.length){add(clean(group?.reason||snapshot.reallocation?.scenarioCoverage?.reason||'Mancano dati confrontabili.'));continue;}
+    if(reference)add('Ultimo confronto disponibile del '+when(reference.sampledAt)+' (Roma). Quotazioni da aggiornare.');
     rows.forEach((r,i)=>{
      add((i+1)+'. '+clean(r.toName)+' ('+r.toId+'). Vendi '+r.sellQty+' a '+eur(r.sellBidEUR)+' = '+eur(r.amountEUR)+'. Acquista '+r.buyQty+' a '+eur(r.buyAskEUR)+' = '+eur(r.buyValueEUR)+'.',
       '   Netto atteso sulla quota: mantenendo '+eur(r.holdNetEUR)+', cambiando '+eur(r.switchNetEUR)+', differenza '+eur(r.incrementalEUR)+'.',

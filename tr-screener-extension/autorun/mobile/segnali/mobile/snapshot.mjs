@@ -15,7 +15,7 @@ export function validateSnapshot(value, now=Date.now()) {
     for (const k of ['quantity','marketValueEUR','unitCostBasisEUR','priceEUR']) if (p[k]!==null && p[k]!==undefined && (!Number.isFinite(p[k]) || p[k]<0)) throw new Error('Importo posizione non valido');
     if (p.costBasisKnown===true && (!Number.isFinite(p.unitCostBasisEUR) || !Number.isFinite(p.quantity) || p.quantity<=0)) throw new Error('Costo fiscale dichiarato senza quantità e base verificabili');
   }
-  if (value.cashEUR!==null && value.cashEUR!==undefined && (!Number.isFinite(value.cashEUR) || value.cashEUR<0)) throw new Error('Liquidità non valida');
+  if (value.cashEUR!==null && value.cashEUR!==undefined && !Number.isFinite(value.cashEUR)) throw new Error('Liquidità non valida');
   if (new TextEncoder().encode(JSON.stringify(value)).length>MAX_SNAPSHOT_BYTES) throw new Error('Snapshot troppo grande');
   return value;
 }
@@ -23,7 +23,7 @@ export function snapshotState(s,now=Date.now()) {
   if (!s) return {status:'missing',label:'In attesa del PC',canUseProposals:false};
   const age=Math.max(0,now-Math.min(s.generatedAt,s.source?.collectedAt || 0)), stale=age>15*60000;
   return {status:stale?'stale':'fresh',label:stale?'Dati da aggiornare':'Snapshot recente',ageMs:age,
-    canUseProposals:!stale && s.source?.portfolioComplete===true};
+    canUseProposals:!stale && s.source?.portfolioComplete===true && Number.isFinite(s.cashEUR) && s.cashEUR>=0};
 }
 export function safeNotification(raw, now=Date.now()) {
   return {title:String(raw?.title || 'TR Segnali').slice(0,120),body:String(raw?.body || '').slice(0,2300),

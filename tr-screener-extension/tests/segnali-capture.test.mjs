@@ -19,3 +19,11 @@ test('stale quantities and cash remain unknown, without zero filling',()=>{
   const raw=capture();raw.positions[0].quantityObservedAt=now-16*60000;raw.cashObservedAt=now-16*60000;
   const s=sanitizeCapture(raw,now);assert.equal(s.positions[0].quantity,null);assert.equal(s.positions[0].avgPurchaseUIEUR,null);assert.equal(s.cashEUR,null);
 });
+
+test('a signed observed account balance remains distinct from unobserved cash and position values',()=>{
+  const raw=capture();raw.cashEUR=-12.34;
+  assert.equal(sanitizeCapture(raw,now).cashEUR,-12.34);
+  raw.cashEUR='-12.34';assert.equal(sanitizeCapture(raw,now).cashEUR,null);
+  raw.cashEUR=-12.34;raw.positions[0].marketValueEUR=-12.34;
+  assert.throws(()=>sanitizeCapture(raw,now),/Valore EUR posizione/);
+});

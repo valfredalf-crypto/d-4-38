@@ -227,7 +227,8 @@ export function planBalancedReallocation({ positions = [], candidates = [], cash
   const c = settings(constraints), now = time(asOf);
   const base = { profile: 'balanced', constraints: c, constraintsStatus: 'provisional_editable_not_optimal', horizonDays,
     method: 'greedy conditional scenarios; no orders; no global-optimum claim', proposals: [], unavailable: [], rejected: [] };
-  if (!Array.isArray(positions) || !Array.isArray(candidates) || !nonnegative(cashEUR) || !finite(horizonDays) || horizonDays <= 0 || !finite(now) || !finite(cashAnnualRatePct) || !rate(cashTaxRate)) return { ...base, ...unavailable('invalid_request', 'Portafoglio o parametri non validi') };
+  if (!Array.isArray(positions) || !Array.isArray(candidates) || !finite(cashEUR) || !finite(horizonDays) || horizonDays <= 0 || !finite(now) || !finite(cashAnnualRatePct) || !rate(cashTaxRate)) return { ...base, ...unavailable('invalid_request', 'Portafoglio o parametri non validi') };
+  if (cashEUR < 0) return { ...base, status: 'blocked', blockedReasons: ['Saldo negativo: nessuna liquidità disponibile per nuovi acquisti.'] };
   if (positions.some((p) => !p || !TYPES.has(p.type) || typeof p.id !== 'string' || !p.id || !nonnegative(p.marketValueEUR)) || new Set(positions.map((p) => p.id)).size !== positions.length) return { ...base, ...unavailable('invalid_portfolio', 'Valori di mercato o identificatori posizioni mancanti, invalidi o duplicati') };
   const total = cashEUR + sum(positions.map((p) => p.marketValueEUR));
   if (!(total > 0)) return { ...base, ...unavailable('empty_portfolio', 'Valore del portafoglio non disponibile') };

@@ -73,3 +73,14 @@ test('unchanged fresh captures renew the device age only after a new observation
  s.source.collectedAt=now+10*60000;await fs.writeFile(f.input,JSON.stringify(s));
  assert.equal((await sendSnapshot(f.input,f.dir,{now:now+10*60000})).status,'accepted_by_push_service');
 });
+
+test('first observed debit is sent immediately and cannot fund any reallocation',async t=>{
+  const f=await setup(t),s=source();await sendSnapshot(f.input,f.dir,{now});
+  s.cashEUR=-12.34;s.source.collectedAt=now+1000;await fs.writeFile(f.input,JSON.stringify(s));
+  assert.equal((await sendSnapshot(f.input,f.dir,{now:now+1000})).status,'accepted_by_push_service');
+  const message=JSON.parse((await fs.readFile(f.calls,'utf8')).trim().split('\n').at(-1)).message;
+  const snapshot=JSON.parse(gunzipSync(Buffer.from(message.data,'base64')));
+  assert.equal(snapshot.cashEUR,-12.34);assert.equal(snapshot.reallocation.status,'blocked');
+  assert.match(snapshot.reallocation.blockedReasons.join(' '),/Saldo negativo/);
+  assert.deepEqual(snapshot.reallocation.proposals,[]);
+});

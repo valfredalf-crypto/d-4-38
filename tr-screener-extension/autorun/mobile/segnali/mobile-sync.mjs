@@ -30,7 +30,9 @@ export function summarize(source,now=Date.now()) {
   const capitalEUR=Number.isFinite(source.capitalEUR) && source.capitalEUR>0?source.capitalEUR:5000;
   const constraints={...BALANCED_DEFAULTS,...source.constraints};
   let plan;
-  if(source.source.portfolioComplete!==true || now-source.source.collectedAt>15*60000 || num(source.cashEUR)===null){
+  if(Number.isFinite(source.cashEUR) && source.cashEUR<0){
+    plan={status:'blocked',proposals:[],blockedReasons:['Saldo negativo: nessuna liquidità disponibile per nuovi acquisti.'],constraints};
+  }else if(source.source.portfolioComplete!==true || now-source.source.collectedAt>15*60000 || num(source.cashEUR)===null){
     plan={status:'blocked',proposals:[],blockedReasons:[source.source.portfolioComplete!==true?'Copertura del portafoglio non confermata':num(source.cashEUR)===null?'Saldo di liquidità non rilevato':'Posizioni da aggiornare'],constraints};
   }else plan=planBalancedReallocation({positions:source.positions,candidates,cashEUR:source.cashEUR,horizonDays,asOf:now,constraints,
     cashAnnualRatePct:source.cashAnnualRatePct ?? 0,cashTaxRate:source.cashTaxRate ?? 0});
@@ -117,7 +119,7 @@ export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now
   const previousMembers=sameTarget?state.members || {}:{};
   const structural=sameTarget && state.schema===2 && (membershipHash!==state.membershipHash ||
     Object.entries(members).some(([id,qty])=>qty && previousMembers[id] && qty!==previousMembers[id]) ||
-    (cashHash && state.cashHash && cashHash!==state.cashHash));
+    (cashHash && cashHash!==state.cashHash));
   const refreshDue=sameTarget && sourceAt>state.sourceAt && now-state.sourceAt>=10*60000;
   if(!force && sameTarget && state.schema===2 && !structural && !refreshDue){
     if(state.contentHash===contentHash)return {status:'unchanged',sent:0,channel:'segnali',deviceReceiptVerified:false};

@@ -23,7 +23,7 @@ export function sanitizeCapture(raw,now=Date.now()){
  if(total===null || Math.abs(sum-total)>positions.length*.02+1e-8)throw Error('Totale EUR del widget non riconciliato');
  const cashRecent=Number.isFinite(raw.cashObservedAt) && raw.cashObservedAt<=now+120000 && now-raw.cashObservedAt<=15*60000;
  return {source:{kind:'trade-republic-session',collectedAt,portfolioComplete:false,scope:'brokerage_visible_panel',quoteTimeKnown:false,
-  portfolioWidgetComplete:raw.source.portfolioWidgetComplete===true,method:'passive_visible_dom'},positions,cashEUR:cashRecent?finite(raw.cashEUR):null,candidates:[],horizonDays:365,capitalEUR:5000};
+  portfolioWidgetComplete:raw.source.portfolioWidgetComplete===true,method:'passive_visible_dom'},positions,cashEUR:cashRecent && Number.isFinite(raw.cashEUR)?raw.cashEUR:null,candidates:[],horizonDays:365,capitalEUR:5000};
 }
 
 async function writePrivate(file,data) {

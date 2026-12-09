@@ -1,5 +1,5 @@
 import {alternativeText} from '../observed-action.mjs';
-import {validateSnapshot,snapshotState,reviewSourceLinks} from './snapshot.mjs';
+import {MAX_SNAPSHOT_BYTES,validateSnapshot,snapshotState,reviewSourceLinks} from './snapshot.mjs';
 import {getSnapshot,saveSnapshot,getAlerts,clearPrivateData,migrateLegacyAlerts,getClassifications,setClassification} from './storage.mjs';
 import {buildBalancedPlan,positionClass} from './balanced-plan.mjs';
 const $=id=>document.getElementById(id);
@@ -18,6 +18,7 @@ function renderPortfolio(){
   if(!snapshot){$('sync-detail').textContent='Il portafoglio viene letto dalla sessione Trade Republic del tuo PC.';$('portfolio-count').textContent='';$('portfolio-value').textContent='—';$('cash-value').textContent='—';$('cash-note').hidden=true;$('concentration-note').textContent='';$('portfolio-note').textContent='Nessun dato di esempio: attendi la prima sincronizzazione o importa un export compatibile.';empty($('positions'),'Il telefono non ha ancora ricevuto le tue posizioni.');return;}
   $('sync-detail').textContent='Dati del '+when(snapshot.source.collectedAt)+' · inviati '+when(snapshot.generatedAt)+(snapshot.source.portfolioComplete===true?'':' · copertura non confermata');
   const pos=snapshot.positions,known=pos.filter(p=>Number.isFinite(p.marketValueEUR));
+  if(!$('import-status').textContent)$('import-status').textContent='Su questo dispositivo sono già presenti '+pos.length+' posizioni, dati del '+when(snapshot.source.collectedAt)+'.';
   $('portfolio-count').textContent=pos.length+' posizioni';
   $('portfolio-value').textContent=known.length===pos.length && (pos.length>0 || snapshot.source.portfolioComplete===true)?euro(known.reduce((s,p)=>s+p.marketValueEUR,0)):'n.d.';
   $('cash-value').textContent=euro(snapshot.cashEUR);
@@ -93,9 +94,52 @@ async function setupPush(){
   $('show-code').hidden=true;
 }
 $('copy-code').onclick=async()=>{try{await navigator.clipboard.writeText($('subscription-code').value);$('action-status').textContent='Codice copiato: condividilo solo con il tuo PC.';}catch{$('subscription-code').select();document.execCommand('copy');}};
-$('import-file').onchange=async e=>{try{const f=e.target.files[0];if(!f)return;if(f.size>500000)throw new Error('File oltre il limite di 500 KB');const s=validateSnapshot(JSON.parse(await f.text()));const changed=await saveSnapshot(s);$('action-status').textContent=changed?'Snapshot importato solo su questo telefono.':'Snapshot precedente a quello già presente: ignorato.';await refresh();}catch(e){showError(e);}finally{$('import-file').value='';}};
-$('clear-data').onclick=async()=>{if(!confirm('Cancellare da questo telefono il portafoglio e gli avvisi salvati? La sottoscrizione alle notifiche e l’archivio principale TR Segnali restano attivi.'))return;await clearPrivateData();await refresh();$('action-status').textContent='Dati locali cancellati.';};
+async function importPortfolio(readText,fileName) {
+  const status=$('import-status');
+  status.textContent='Lettura del portafoglio in corso…';
+  try {
+    const text=(await readText()).trim();
+    if(!text)throw new Error('Il testo è vuoto. Copia l’intero contenuto del file JSON.');
+    if(new Blob([text]).size>MAX_SNAPSHOT_BYTES)throw new Error('Il limite per il portafoglio è 500 KB.');
+    if(/^(?:<|https?:\/\/)/i.test(text))throw new Error('Hai scelto una pagina o un link. Scarica il file JSON da Drive oppure incolla il suo contenuto.');
+    let value;
+    try { value=JSON.parse(text); }
+    catch { throw new Error('JSON illeggibile. Verifica di aver copiato l’intero file del portafoglio.'); }
+    const incoming=validateSnapshot(value);
+    const changed=await saveSnapshot(incoming);
+    await refresh();
+    tab('portfolio');
+    const description=snapshot.positions.length+' posizioni, dati del '+when(snapshot.source.collectedAt)+'.';
+    if(changed)status.textContent='Portafoglio importato. '+description;
+    else if(snapshot.id===incoming.id)status.textContent='Questo portafoglio è già presente. '+description;
+    else status.textContent='Sul dispositivo è già presente un aggiornamento di pari data o più recente. '+description;
+    if(fileName)status.textContent+=' File scelto: '+fileName+'.';
+    $('snapshot-text').value='';
+  } catch(error) {
+    status.textContent=error?.name==='NotReadableError'||error?.name==='NotFoundError'
+      ?'Il file non è accessibile. Salvalo in File su iPhone oppure incolla il testo JSON.'
+      :String(error?.message||error);
+  }
+}
+$('import-file').onchange=async e=>{
+  const file=e.target.files?.[0];
+  if(!file)return;
+  await importPortfolio(()=>{
+    if(file.size>MAX_SNAPSHOT_BYTES)throw new Error('Il limite per il portafoglio è 500 KB.');
+    return file.text();
+  },file.name);
+};
+$('import-text').onclick=()=>importPortfolio(()=>$('snapshot-text').value);
+function showImport() {
+  if(location.hash!=='#importa')return;
+  tab('portfolio');
+  $('importa').open=true;
+  $('importa').scrollIntoView();
+}
+window.addEventListener('hashchange',showImport);
+$('settings-import').addEventListener('click',()=>{if(location.hash==='#importa')showImport();});
+$('clear-data').onclick=async()=>{if(!confirm('Cancellare da questo telefono il portafoglio e gli avvisi salvati? La sottoscrizione alle notifiche e l’archivio principale TR Segnali restano attivi.'))return;await clearPrivateData();$('import-status').textContent='';$('import-file').value='';$('snapshot-text').value='';await refresh();$('action-status').textContent='Dati locali cancellati.';};
 function recheckVisibleFreshness(){if(document.hidden || snapshotState(snapshot).status===displayedFreshness)return;renderPortfolio();renderIndicativePlan();renderPlan();}
 setInterval(recheckVisibleFreshness,1000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh().catch(showError);});
-await migrateLegacyAlerts();await refresh();tab(new URLSearchParams(location.search).get('tab') || 'portfolio');setupPush().catch(showError);
+await migrateLegacyAlerts();await refresh();tab(new URLSearchParams(location.search).get('tab') || 'portfolio');showImport();setupPush().catch(showError);

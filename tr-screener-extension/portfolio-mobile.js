@@ -114,26 +114,32 @@ function labelOf(e){
 }
 function headerControl(label){
  const candidates=[...document.querySelectorAll('.pageHeader__menu button.rounded-button,.pageHeader__menuItem button.rounded-button')].filter(activeElement);
- const found=candidates.filter(b=>labelOf(b).includes(label) || simplify(b.innerText).split(/\s+(?=[0-9€])/)[0]===label || [...b.querySelectorAll('[aria-label],[title]')].some(c=>labelOf(c).includes(label)));
+ const found=candidates.filter(b=>labelOf(b).includes(label) || new RegExp('^'+label+'(?:\\s|[+−–€0-9-]|$)','u').test(simplify(b.innerText)) || [...b.querySelectorAll('[aria-label],[title]')].some(c=>labelOf(c).includes(label)));
  return found.length===1 ? found[0] : null;
 }
 function signedCashEUR(value){
- const normalized=simplify(value).replace(/[\u2212\u2013]/g,'-').replace(/-\s+(?=\d)/g,'-');
+ const normalized=simplify(String(value || '').replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g,'')).replace(/[\u2212\u2013]/g,'-').replace(/-\s+(?=\d)/g,'-');
  const displayed=parseEUR(normalized);
  if(displayed!==null)return displayed;
  const machine=/^(-?\d+(?:\.\d+)?) EUR$/.exec(normalized);
  return machine && Number.isFinite(Number(machine[1])) ? Number(machine[1]) : null;
 }
-function headerCash(){
- const cash=headerControl('Liquidità');
- if(!cash)return null;
- const amounts=new Set();
- for(const node of [cash,...cash.querySelectorAll('span,[aria-label]')]){
-  const amount=signedCashEUR(node.textContent) ?? signedCashEUR(node.getAttribute('aria-label'));
-  if(amount!==null)amounts.add(amount);
+function scopedCash(node,label){
+ if(!node)return null;
+ const values=new Set();
+ // Amounts may be rendered visually inside aria-hidden children. Only inspect
+ // this single read-only, currency-labelled control, never the surrounding menu.
+ for(const child of [node,...node.querySelectorAll('*')]){
+  for(const raw of [child.getAttribute('aria-label'),child.textContent,child===node?child.innerText:null]){
+   if(!raw)continue;
+   const field=simplify(raw).replace(new RegExp('^'+label+'\\s*','iu'),'');
+   const value=signedCashEUR(field);
+   if(value!==null)values.add(value);
+  }
  }
- return amounts.size===1?[...amounts][0]:null;
+ return values.size===1?[...values][0]:null;
 }
+function headerCash(){return scopedCash(headerControl('Liquidità'),'Liquidità');}
 let managed=false,lastEnsure=0,managedStartedAt=Date.now(),lastOpenedAt=0,lastAction='';
 function brokerageMenuItem(){
  const scopes=[...document.querySelectorAll('[role="menu"],[role="dialog"],[data-part="positioner"],[data-side][data-state="open"],[class*="opover"][class*="ontent"],[class*="ropdown"][class*="ontent"]')].filter(activeElement);
@@ -190,20 +196,46 @@ const details=new Map();
 const MAX_AGE=15*60000;
 const visible=e=>!!e && e.getClientRects().length>0;
 function balance(){
- const nodes=[...document.querySelectorAll('section.widgetContainer__content[aria-label="Saldo"] .availableCashWidget')].filter(visible);
- if(nodes.length!==1)return null;
- return signedCashEUR(nodes[0].textContent);
+ const cards=[...document.querySelectorAll('.widgetContainer__content[aria-label="Saldo"]')].filter(visible);
+ return cards.length===1?scopedCash(cards[0],'Saldo'):null;
+}
+// This context is generated locally. Never copy the broker's identifiers or
+// credentials to the native host. The two views must share one browser document.
+let contextId='',contextPath='',contextMarker=null;
+function resetContext(){
+ contextId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
+ lastCash=null;lastPortfolio=null;lastSignature='';lastSentSignature='';lastSentAt=0;details.clear();
+}
+function accountContext(){
+ const path=location.origin+location.pathname;
+ // If the app exposes an account marker, any transition, including its
+ // removal, invalidates earlier observations from this document.
+ const markers=new Set([...document.querySelectorAll('[data-account-id]')].map(e=>e.getAttribute('data-account-id')).filter(Boolean));
+ const marker=markers.size===1?[...markers][0]:null;
+ if(!contextId || path!==contextPath || marker!==contextMarker)resetContext();
+ contextPath=path;contextMarker=marker;
+ if(!/^\/boards\//.test(location.pathname) || markers.size>1){resetContext();return null;}
+ return contextId;
+}
+document.addEventListener('click',event=>{
+ const target=event.target?.closest?.('button,[role="button"],[role="menuitem"],a');
+ if(target && [...labelOf(target),simplify(target.innerText)].some(s=>/^(?:profilo|account|cambia (?:conto|account)|esci|logout|sign out|switch account)$/i.test(s)))resetContext();
+},true);
+if(typeof window!=='undefined'){
+ window.addEventListener('pagehide',resetContext);
+ window.addEventListener('popstate',resetContext);
 }
 function currentSource(now){
- if(!lastPortfolio)return null;
+ if(!lastPortfolio || lastPortfolio.accountContext!==contextId)return null;
+ const cash=lastCash && lastCash.context===contextId && now>=lastCash.at && now-lastCash.at<=MAX_AGE?lastCash:null;
  const positions=lastPortfolio.positions.map(p=>{const d=details.get(p.id),fresh=d && now-d.at<=MAX_AGE;
   return {...p,quantity:fresh?d.quantity:null,avgPurchaseUIEUR:fresh?d.avgPurchaseUIEUR:null,
    averagePriceMeaning:'acquisto_medio_UI_non_fiscale',unitCostBasisEUR:null,costBasisKnown:false,
    quantityObservedAt:fresh?d.at:null};});
  return {kind:'tr-portfolio-dom-v1',source:{kind:'trade-republic-session',collectedAt:lastPortfolio.source.collectedAt,
-  scope:'brokerage_visible_panel',portfolioComplete:false,portfolioWidgetComplete:lastPortfolio.portfolioComplete===true,
+  scope:'brokerage_visible_panel',accountContext:contextId,portfolioComplete:false,portfolioWidgetComplete:lastPortfolio.portfolioComplete===true,
   quoteTimeKnown:false,method:'passive_visible_dom'},positions,
-  cashEUR:lastCash && now-lastCash.at<=MAX_AGE?lastCash.value:null,cashObservedAt:lastCash?.at || null,
+  cashEUR:cash?.value ?? null,cashObservedAt:cash?.at ?? null,cashAccountContext:cash?.context ?? null,
   portfolioValueEUR:lastPortfolio.portfolioValueEUR,reconciliation:lastPortfolio.reconciliation,
   captureErrors:lastPortfolio.errors || [],candidates:[],horizonDays:365,capitalEUR:5000};
 }
@@ -212,15 +244,15 @@ async function capture(){
  try{
   if(typeof location!=='undefined')await companionTick();
   if ((syncMarker && !managed) || (document.hidden && !managed)) return;
-  const now=Date.now();
+  const now=Date.now(),context=accountContext();if(!context)return;
   // Saldo and Conto titoli occupy different views of the same drawer. Observe
   // cash when it is rendered, then attach it only to a fresh reconciled account.
-  const cash=balance() ?? headerCash();if(cash!==null && (!lastCash || cash!==lastCash.value || now-lastCash.at>=60000))lastCash={value:cash,at:now};
+  const cash=balance() ?? headerCash();if(cash!==null && (!lastCash || cash!==lastCash.value || now-lastCash.at>=60000))lastCash={value:cash,at:now,context};
   const views=[...document.querySelectorAll('.brokeragePortfolioView')].filter(visible);
   if(views.length!==1)return;
   if(views.length===1){const next=extractPortfolioDOM(views[0],{collectedAt:now}),signature=JSON.stringify({p:next.positions,total:next.portfolioValueEUR,errors:next.errors});
    if(!next.portfolioComplete){companionPhase('reconciliation_pending');return;}
-   if(signature!==lastSignature){companionPhase('captured');lastPortfolio=next;lastSignature=signature;}}
+   if(signature!==lastSignature){companionPhase('captured');next.accountContext=context;lastPortfolio=next;lastSignature=signature;}}
   const panels=[...document.querySelectorAll('.portfolioPositionDetailPanel__headerBlock')].filter(visible);
   if(lastPortfolio && panels.length===1){const detail=extractPositionDetailDOM(panels[0],lastPortfolio.positions);if(detail.status==='matched'){
    const old=details.get(detail.id);if(!old || old.quantity!==detail.quantity || old.avgPurchaseUIEUR!==detail.avgPurchaseUIEUR)details.set(detail.id,{...detail,at:now});}}

@@ -53,12 +53,16 @@ export function switchTargetPerformance(row,{candidateData,targetData,report,now
   const detailed=perTerm?.[horizonDays],annual=horizon==='1y'?candidateData.rows[row.toId]?.[365]:null;
   const leg=annual??detailed,unavailable=reason=>missingPerformance(horizon,horizonDays,round(capital),reason);
   if(!leg || leg.status==='unavailable')return unavailable(typeof detailed?.reason==='string'?detailed.reason.slice(0,200):'Distribuzione storica specifica per questa durata assente nel ciclo.');
-  if(leg.horizonDays!==horizonDays||anchor.modelId!=='algsto-whs-eur-1.0.0'||leg.modelId!==anchor.modelId||!sameBook(leg,anchor)||!checkLeg(leg,now,true,3.01)||Math.abs(leg.gross.stampYears-years)>1e-7)return unavailable('Il modello o il book di questa durata non corrisponde al prezzo lettera della proposta.');
+  if((!annual&&leg.curveVersion!=='native-target-terms-v1')||leg.horizonDays!==horizonDays||anchor.modelId!=='algsto-whs-eur-1.0.0'||leg.modelId!==anchor.modelId||!sameBook(leg,anchor)||!checkLeg(leg,now,true,3.01)||Math.abs(leg.gross.stampYears-years)>1e-7)return unavailable('Il modello o il book di questa durata non corrisponde al prezzo lettera della proposta.');
   const wealth=terminal(leg,row.buyQty,basis,anchor.assetType,cache),mean=wealth.mean-capital,tail=wealth.p10-capital;
   const result={horizon,horizonDays,status:'available',netEUR:round(mean),netPct:round(100*mean/capital),p10EUR:round(tail),p10Pct:round(100*tail/capital),
    capitalEUR:round(capital),quoteAt:leg.quoteAt,fitAt:leg.fitAt,quality:horizon==='3y'?'exploratory':'historical_scenario',incomeBasis:'price_only',modelId:leg.modelId};
-  const metadata=detailed?.fitAt===leg.fitAt&&detailed.modelId===leg.modelId&&sameBook(detailed,leg)?detailed:leg;
-  for(const [field,key] of [['historyBars','historyCount'],['historyAt','historyAt'],['outcomeCount','outcomeCount'],['nonOverlappingOutcomes','nonOverlappingOutcomes'],['effectiveBlocks','effectiveBlocks'],['walkForwardCount','walkForwardCount'],['walkForwardPriceMaePct','walkForwardPriceMaePct']]){
+  const metadata=detailed?.curveVersion==='native-target-terms-v1'&&detailed.fitAt===leg.fitAt&&detailed.modelId===leg.modelId&&sameBook(detailed,leg)?detailed:leg;
+  if(metadata.curveVersion==='native-target-terms-v1'){
+   result.curveVersion=metadata.curveVersion;
+   if(['limited_single_disjoint','historical_uncalibrated'].includes(metadata.validation))result.validation=metadata.validation;
+  }
+  for(const [field,key] of [['historyBars','historyCount'],['historySpanYears','historySpanYears'],['historyAt','historyAt'],['outcomeCount','outcomeCount'],['nonOverlappingOutcomes','nonOverlappingOutcomes'],['effectiveBlocks','effectiveBlocks'],['walkForwardCount','walkForwardCount'],['walkForwardPriceMaePct','walkForwardPriceMaePct']]){
    if(finite(metadata[key]))result[field]=metadata[key];
   }
   return result;

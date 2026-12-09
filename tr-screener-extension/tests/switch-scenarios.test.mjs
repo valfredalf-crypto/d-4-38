@@ -51,11 +51,11 @@ test('historical groups keep original times, never fill a partial or live group 
 test('four target-only price-performance amounts use bought whole units, both fees, actual bid, tax and cumulative stamp',()=>{
  const a=setup(),id=targets[0],old=a.candidateData.rows[id][365];const years={30:1/12,183:.5,365:1,1095:3};
  const ratios={30:1.04,183:.96,365:1.10,1095:1.30};old.gross.factors=Array(48).fill(ratios[365]);
- const terms={};for(const [k,y] of Object.entries(years))terms[k]={...old,horizonDays:Number(k),historyCount:256,nonOverlappingOutcomes:k==='1095'?1:10,gross:{...old.gross,stampYears:y,factors:Array(48).fill(ratios[k])}};
+ const terms={};for(const [k,y] of Object.entries(years))terms[k]={...old,curveVersion:'native-target-terms-v1',status:'available',horizonDays:Number(k),historyCount:256,historySpanYears:4.8,nonOverlappingOutcomes:k==='1095'?1:10,gross:{...old.gross,stampYears:y,factors:Array(48).fill(ratios[k])}};
  a.targetData={asOf:a.report.asOf,rows:{[id]:terms}};
  for(const qty of [1,7]){
   const table=switchTargetPerformance({toId:id,horizonDays:365,buyQty:qty,buyAskEUR:100},a);
-  assert.deepEqual(table.map(r=>r.horizonDays),[30,183,365,1095]);assert.equal(table[3].quality,'exploratory');assert.equal(table[3].nonOverlappingOutcomes,1);
+  assert.deepEqual(table.map(r=>r.horizonDays),[30,183,365,1095]);assert.equal(table[3].quality,'exploratory');assert.equal(table[3].nonOverlappingOutcomes,1);assert.equal(table[3].historySpanYears,4.8);
   for(const r of table){assert.equal(r.status,'available');const factor=ratios[r.horizonDays],gross=qty*99*factor,capital=qty*100+1;
    const expected=gross-1-.26*Math.max(0,gross-qty*100)-qty*99.5*factor*.002*years[r.horizonDays]-capital;
    assert.equal(r.capitalEUR,capital);assert.ok(Math.abs(r.netEUR-expected)<.0051);assert.ok(Math.abs(r.netPct-100*expected/capital)<.0051);assert.equal(r.p10EUR,r.netEUR);assert.equal(r.p10Pct,r.netPct);

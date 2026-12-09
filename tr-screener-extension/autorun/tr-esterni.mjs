@@ -278,7 +278,7 @@ async function unoEtf(isin, nomeTR, vecchio, mappa) {
     cand = (j.quotes || []).filter((x) => x.quoteType === 'ETF' && x.symbol).map((x) => x.symbol).slice(0, 5);
     mappa[mk] = { s: cand[0] || null, t: Date.now(), fonte: cand.length ? 'Yahoo' : 'non trovato' };
   }
-  if (!cand.length) return Object.assign(out, { err: 'ETF non trovato su Yahoo' });
+  if (!cand.length) return Object.assign(out, { err: 'ETF non trovato su Yahoo', td: Date.now() }); // td: si riprova fra 7 giorni, non a ogni giro
   for (const sym of cand) {
     const qs = ((await yget(`https://query2.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(sym)}?modules=topHoldings,summaryDetail,fundProfile,price`)).quoteSummary || {}).result;
     const q = (qs && qs[0]) || {}, th = q.topHoldings || {}, eh = th.equityHoldings || {}, sd = q.summaryDetail || {}, fp = q.fundProfile || {}, pr = q.price || {};
@@ -370,7 +370,7 @@ const lista = arg.length ? arg.map((i) => [i.replace(/^E:/, ''), '', 0, i.starts
 lista.sort((a, b) => b[2] - a[2]); // prima portafoglio e preferiti, poi i primi della classifica, poi il resto
 const db = readJ('esterni.json', { t: 0, dati: {} }), mappa = readJ('esterni-mappa.json', {});
 ALTRI = new Set(Object.values(db.dati).map((d) => chiavi(d && d.nome, null).d2).filter((d) => d && d.includes(' ')));
-const daFare = lista.filter(([i, , , tipo]) => { const o = db.dati[i]; if (tipo === 'E') return !o || !o.etf || !o.td || Date.now() - o.td > ETA.dati || o.err; return !o || !o.td || Date.now() - o.td > ETA.dati || o.fd === undefined || !o.tn || Date.now() - o.tn > ETA.notizie || o.regole !== 4 || o.err; });
+const daFare = lista.filter(([i, , , tipo]) => { const o = db.dati[i]; if (o && o.err && Date.now() - (o.td || o.t || 0) < 7 * 86400e3) return false; /* non trovati: si riprova dopo 7 giorni */ if (tipo === 'E') return !o || !o.etf || !o.td || Date.now() - o.td > ETA.dati || o.err; return !o || !o.td || Date.now() - o.td > ETA.dati || o.fd === undefined || !o.tn || Date.now() - o.tn > ETA.notizie || o.regole !== 4 || o.err; });
 log('giro: ' + daFare.length + ' da aggiornare su ' + lista.length);
 let fatti0 = 0, errori = 0, ultimoSalvo = Date.now();
 const salva = () => { db.t = Date.now(); writeJ('esterni.json', db); writeJ('esterni-mappa.json', mappa); try { fs.utimesSync(LOCK, new Date(), new Date()); } catch (e) { /* lock */ } };

@@ -98,7 +98,81 @@ function enrichPositionFromDetail(holdings, detail) {
     quantity: detail.quantity, avgPurchaseUIEUR: detail.avgPurchaseUIEUR, costBasisKnown: false, unitCostBasisEUR: null } : { ...p });
 }
 
-// Passive capture of the visible portfolio widgets only. No requests, order controls, credentials or automatic navigation.
+// Passive capture and dedicated background view of the same Trade Republic session.
+const syncMarker = typeof location !== 'undefined' && new URL(location.href).searchParams.get('tr-segnali-sync') === '1';
+if(typeof chrome.runtime.onMessage?.addListener==='function'){
+ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
+  if(msg?.type!=='identifyDesktopPortfolio' || sender.id!==chrome.runtime.id)return false;
+  reply({marked:syncMarker});return false;
+ });
+}
+const widgetLabels = ['Conto titoli', 'Portafoglio', 'Investimenti'];
+const activeElement = e=>!!e && e.getClientRects().length>0;
+const simplify = value=>String(value || '').replace(/[\u00a0\u202f]/g,' ').replace(/\s+/g,' ').trim();
+function labelOf(e){
+ const names=[e.getAttribute('aria-label'),e.getAttribute('title'),e.getAttribute('aria-labelledby')?.split(/\s+/).map(id=>document.getElementById(id)?.textContent).join(' ')];
+ return names.map(simplify).filter(Boolean);
+}
+function headerControl(label){
+ const candidates=[...document.querySelectorAll('.pageHeader__menu button.rounded-button,.pageHeader__menuItem button.rounded-button')].filter(activeElement);
+ const found=candidates.filter(b=>labelOf(b).includes(label) || simplify(b.innerText).split(/\s+(?=[0-9€])/)[0]===label || [...b.querySelectorAll('[aria-label],[title]')].some(c=>labelOf(c).includes(label)));
+ return found.length===1 ? found[0] : null;
+}
+function headerCash(){
+ const cash=headerControl('Liquidità');
+ if(!cash)return null;
+ const amounts=new Set();
+ for(const node of [cash,...cash.querySelectorAll('span,[aria-label]')]){
+  const amount=parseEUR(simplify(node.textContent)) ?? parseHeaderEUR(node.getAttribute('aria-label'));
+  if(amount!==null && amount>=0)amounts.add(amount);
+ }
+ return amounts.size===1?[...amounts][0]:null;
+}
+let managed=false,lastEnsure=0,managedStartedAt=Date.now(),lastOpenedAt=0,lastAction='';
+function brokerageMenuItem(){
+ const scopes=[...document.querySelectorAll('[role="menu"],[role="dialog"],[data-part="positioner"],[data-side][data-state="open"],[class*="opover"][class*="ontent"],[class*="ropdown"][class*="ontent"]')].filter(activeElement);
+ const candidates=new Set();
+ for(const scope of scopes){
+  for(const node of scope.querySelectorAll('button,[role="button"],[role="menuitem"],[role="option"],[data-testid="list-item"]')){
+   const label=labelOf(node).some(n=>n==='Conto titoli') || [...node.querySelectorAll('span,p,strong')].some(n=>simplify(n.textContent)==='Conto titoli') || simplify(node.textContent)==='Conto titoli';
+   if(label && activeElement(node))candidates.add(node);
+  }
+ }
+ const inner=[...candidates].filter(n=>![...candidates].some(other=>other!==n && n.contains(other)));
+ return inner.length===1 ? inner[0] : null;
+}
+function companionAction(){
+ if(!managed || document.querySelector('.brokeragePortfolioView'))return;
+ // Only on the separate board opened for sync. Restrict clicks to named
+ // read-only portfolio views and refuse ambiguous matches.
+ let target=brokerageMenuItem();
+ const widgets=[...document.querySelectorAll('.profileWidgetsDrawer button.widgetHeader')].filter(e=>activeElement(e) && labelOf(e).some(s=>widgetLabels.includes(s)));
+ if(!target && widgets.length===1)target=widgets[0];
+ else if(!target && widgets.length===0)target=headerControl('Investimenti');
+ if(!target)return;
+ const name=target===headerControl('Investimenti')?'investimenti':target.classList.contains('widgetHeader')?'widget':'conto-titoli';
+ if(lastAction===name || Date.now()-lastOpenedAt<1000)return;
+ lastAction=name;lastOpenedAt=Date.now();target.click();
+}
+async function companionTick(){
+ if(!syncMarker){
+  if(typeof location!=='undefined' && !document.hidden && Date.now()-lastEnsure>=60000 && /^\/boards\//.test(location.pathname) && (document.querySelector('.pageHeader__menu') || document.querySelector('.brokeragePortfolioView'))){
+   lastEnsure=Date.now();
+   try{await chrome.runtime.sendMessage({type:'ensureDesktopPortfolio'});}catch{}
+  }
+  return;
+ }
+ if(!managed){
+  try{managed=(await chrome.runtime.sendMessage({type:'isDesktopPortfolio'}))?.managed===true;}catch{}
+ }
+ if(!managed)return;
+ if(document.hidden && Date.now()-managedStartedAt>=5*60000 && navigator.onLine){
+  // Fetch a new authenticated view even when prices do not move. Only its
+  // reconciled response can create a new acquisition time.
+  location.reload();return;
+ }
+ companionAction();
+}
 let lastPortfolio=null,lastCash=null,lastSignature='',lastSentSignature='',lastSentAt=0,retryAt=0,busy=false;
 const details=new Map();
 const MAX_AGE=15*60000;
@@ -123,13 +197,16 @@ function currentSource(now){
   captureErrors:lastPortfolio.errors || [],candidates:[],horizonDays:365,capitalEUR:5000};
 }
 async function capture(){
- if(busy || document.hidden)return;busy=true;
+ if(busy)return;busy=true;
  try{
+  if(typeof location!=='undefined')await companionTick();
+  if ((syncMarker && !managed) || (document.hidden && !managed)) return;
   const now=Date.now(),views=[...document.querySelectorAll('.brokeragePortfolioView')].filter(visible);
   if(views.length!==1)return;
   if(views.length===1){const next=extractPortfolioDOM(views[0],{collectedAt:now}),signature=JSON.stringify({p:next.positions,total:next.portfolioValueEUR,errors:next.errors});
-   if(next.portfolioComplete && signature!==lastSignature){lastPortfolio=next;lastSignature=signature;}}
-  const cash=balance();if(cash!==null && (!lastCash || cash!==lastCash.value))lastCash={value:cash,at:now};
+   if(!next.portfolioComplete)return;
+   if(signature!==lastSignature){lastPortfolio=next;lastSignature=signature;}}
+  const cash=balance() ?? (managed?headerCash():null);if(cash!==null && (!lastCash || cash!==lastCash.value || (managed && now-lastCash.at>=60000)))lastCash={value:cash,at:now};
   const panels=[...document.querySelectorAll('.portfolioPositionDetailPanel__headerBlock')].filter(visible);
   if(lastPortfolio && panels.length===1){const detail=extractPositionDetailDOM(panels[0],lastPortfolio.positions);if(detail.status==='matched'){
    const old=details.get(detail.id);if(!old || old.quantity!==detail.quantity || old.avgPurchaseUIEUR!==detail.avgPurchaseUIEUR)details.set(detail.id,{...detail,at:now});}}

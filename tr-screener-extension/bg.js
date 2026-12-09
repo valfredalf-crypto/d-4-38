@@ -1,3 +1,4 @@
+if(typeof importScripts==='function')importScripts('portfolio-companion-bg.js');
 // Service worker: inoltra gli avvisi portafoglio della pagina Trade Republic all'host locale it.trsort.push,
 // che li spedisce al telefono (app TR Segnali). Accetta solo messaggi dalle pagine app.traderepublic.com.
 let esterniQueue = Promise.resolve();

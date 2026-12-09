@@ -1,6 +1,7 @@
 /** Native-host adapter. All runtime artifacts remain under mobile/private on the PC. */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {readSwitchInputs} from './switch-scenarios.mjs';
 import {readScreenReport} from './screen-rankings.mjs';
 import {randomUUID} from 'node:crypto';
 import {summarize,sendSnapshot,acquireCaptureLock} from './mobile-sync.mjs';
@@ -66,10 +67,11 @@ export async function updateScreenSnapshot(nativeDirectory,screenReport,now=Date
  }finally{await release();}
 }
 async function publishSnapshot({nativeDirectory,privateDir,file,snapshotFile,source,screenReport,now}) {
- const snapshot=summarize(source,now,screenReport);
+ const switchInputs=await readSwitchInputs(path.join(nativeDirectory,'push'));
+ const snapshot=summarize(source,now,screenReport,switchInputs);
  await writePrivate(snapshotFile,snapshot);
  let result;
- try{result=await sendSnapshot(file,path.join(nativeDirectory,'push'),{now,screenReport});}
+ try{result=await sendSnapshot(file,path.join(nativeDirectory,'push'),{now,screenReport,switchInputs});}
  catch(e){result={status:'not_sent',reason:String(e.message).slice(0,180),deviceReceiptVerified:false};}
  const response={ok:true,stored:true,positions:source.positions.length,sourceAt:source.source.collectedAt,pushStatus:result.status,
   pushReason:result.reason || null,nextAt:result.nextAt || null,sent:result.sent || 0,failed:result.failed || 0,lastHttp:result.lastHttp || null,payloadBytes:result.payloadBytes || null,deviceReceiptVerified:false,scope:'brokerage_visible_panel',rankingsPrepared:snapshot.rankings.length,rankingsSent:result.sent?result.rankingsIncluded:null,proposalsAvailable:false};

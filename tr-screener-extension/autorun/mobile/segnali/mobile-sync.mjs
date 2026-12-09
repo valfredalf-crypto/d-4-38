@@ -8,6 +8,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
+import {calculateSwitchScenarios,readSwitchInputs} from './switch-scenarios.mjs';
 import {includeScreenRankings,readScreenReport} from './screen-rankings.mjs';
 import {gzipSync} from 'node:zlib';
 import {planBalancedReallocation,rankNewInvestments,BALANCED_DEFAULTS} from '../reallocation.mjs';
@@ -19,7 +20,7 @@ const round=v=>num(v)===null?null:Math.round(v*100)/100;
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const labels={unknown_cost_basis:'Costo fiscale di una o più posizioni da verificare',missing_gross_distribution:'Distribuzioni lorde non disponibili',horizon_mismatch:'Previsioni non disponibili alla stessa scadenza',missing_costs:'Costi di esecuzione incompleti',stale_costs:'Spread osservati da aggiornare',missing_tax:'Ipotesi fiscali da completare',stale_forecast:'Previsioni da aggiornare',insufficient_risk_metadata:'Dati di rischio insufficienti'};
 
-export function summarize(source,now=Date.now(),screenReport=null) {
+export function summarize(source,now=Date.now(),screenReport=null,switchInputs=null) {
   if(!source || !source.source || !['trade-republic-session','trade-republic-export'].includes(source.source.kind))throw new Error('Serve uno snapshot della sessione o un export Trade Republic');
   if(!Array.isArray(source.positions) || source.positions.length>500)throw new Error('Elenco posizioni non valido');
   if(!Number.isFinite(source.source.collectedAt) || source.source.collectedAt>now+120000)throw new Error('Data acquisizione portafoglio non disponibile');
@@ -58,6 +59,7 @@ export function summarize(source,now=Date.now(),screenReport=null) {
   const valued=positions.filter(p=>num(p.marketValueEUR)!==null&&p.marketValueEUR>=0),observedTotal=valued.reduce((sum,p)=>sum+p.marketValueEUR,0);
   snapshot.observedAllocation={totalObservedEUR:round(observedTotal),denominator:'observed_positions_only',coverageKnown:source.source.portfolioComplete===true,marketValuesComplete:valued.length===positions.length,label:'Pesi rispetto alle sole posizioni osservate; non sono pesi del portafoglio globale.',positions:positions.map(p=>({id:p.id,weightObservedPositionsPct:observedTotal>0&&num(p.marketValueEUR)!==null?Math.round(p.marketValueEUR/observedTotal*10000)/100:null}))};
   includeScreenRankings(snapshot,screenReport,now);
+  if(screenReport && switchInputs)Object.assign(snapshot.reallocation,calculateSwitchScenarios({source,report:screenReport,now,...switchInputs}));
   return validateSnapshot(snapshot,now);
 }
 export function envelope(snapshot){const bytes=Buffer.from(JSON.stringify(snapshot)),gz=gzipSync(bytes,{level:9});return {kind:SNAPSHOT_KIND,encoding:'gzip-base64',sha256:sha(bytes),data:gz.toString('base64'),at:snapshot.generatedAt,tag:'tr-segnali-mobile-sync',title:'TR Segnali · portafoglio aggiornato',body:'Apri TR Segnali per consultare i dati ricevuti dal PC.',url:'https://valfredalf-crypto.github.io/d-4-38/segnali/mobile/'};}
@@ -96,7 +98,7 @@ export async function acquireCaptureLock(privateDir,now=Date.now(),name='sync.lo
   try{return await create();}catch(e){if(e.code==='EEXIST')return null;throw e;}
  }finally{await guard.close();await fs.unlink(recovery).catch(()=>{});}
 }
-export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now(),force=false,screenReport}={}){
+export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now(),force=false,screenReport,switchInputs}={}){
   const root=path.resolve(privatePushDirectory),cache=path.join(root,'data','cache');
   let config;try{config=JSON.parse(await fs.readFile(path.join(cache,'push-segnali-target.json'),'utf8'));}catch{throw new Error('Telefono TR Segnali da verificare: nessun dato finanziario inviato');}
   // A direct sync and a native-host capture share the same delivery transaction.
@@ -109,7 +111,7 @@ export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now
   const sourceAt=source.source?.collectedAt;
   if(!Number.isFinite(sourceAt) || sourceAt>now+120000 || now-sourceAt>15*60000)
     return {status:'source_expired',sent:0,needsFreshCapture:true,channel:'segnali',deviceReceiptVerified:false};
-  const summary=summarize(source,now,screenReport===undefined?await readScreenReport(root):screenReport),prepared=fitSinglePush(summary),stateFile=path.join(cache,'segnali-mobile-sync-state.json');
+  const summary=summarize(source,now,screenReport===undefined?await readScreenReport(root):screenReport,switchInputs??await readSwitchInputs(root)),prepared=fitSinglePush(summary),stateFile=path.join(cache,'segnali-mobile-sync-state.json');
   let state={};try{state=JSON.parse(await fs.readFile(stateFile,'utf8'));}catch(e){if(e.code!=='ENOENT')throw new Error('Stato sincronizzazione TR Segnali non leggibile: nessun invio');}
   const sameTarget=state.endpointHash===endpointHash;
   if(sameTarget && sourceAt<state.sourceAt)return {status:'older_source',sent:0,channel:'segnali',deviceReceiptVerified:false};

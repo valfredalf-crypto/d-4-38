@@ -117,13 +117,20 @@ function headerControl(label){
  const found=candidates.filter(b=>labelOf(b).includes(label) || simplify(b.innerText).split(/\s+(?=[0-9€])/)[0]===label || [...b.querySelectorAll('[aria-label],[title]')].some(c=>labelOf(c).includes(label)));
  return found.length===1 ? found[0] : null;
 }
+function signedCashEUR(value){
+ const normalized=simplify(value).replace(/[\u2212\u2013]/g,'-').replace(/-\s+(?=\d)/g,'-');
+ const displayed=parseEUR(normalized);
+ if(displayed!==null)return displayed;
+ const machine=/^(-?\d+(?:\.\d+)?) EUR$/.exec(normalized);
+ return machine && Number.isFinite(Number(machine[1])) ? Number(machine[1]) : null;
+}
 function headerCash(){
  const cash=headerControl('Liquidità');
  if(!cash)return null;
  const amounts=new Set();
  for(const node of [cash,...cash.querySelectorAll('span,[aria-label]')]){
-  const amount=parseEUR(simplify(node.textContent)) ?? parseHeaderEUR(node.getAttribute('aria-label'));
-  if(amount!==null && amount>=0)amounts.add(amount);
+  const amount=signedCashEUR(node.textContent) ?? signedCashEUR(node.getAttribute('aria-label'));
+  if(amount!==null)amounts.add(amount);
  }
  return amounts.size===1?[...amounts][0]:null;
 }
@@ -178,8 +185,7 @@ const visible=e=>!!e && e.getClientRects().length>0;
 function balance(){
  const nodes=[...document.querySelectorAll('section.widgetContainer__content[aria-label="Saldo"] .availableCashWidget')].filter(visible);
  if(nodes.length!==1)return null;
- const cashEUR=parseEUR(nodes[0].textContent);
- return cashEUR!==null && cashEUR>=0?cashEUR:null;
+ return signedCashEUR(nodes[0].textContent);
 }
 function currentSource(now){
  if(!lastPortfolio)return null;

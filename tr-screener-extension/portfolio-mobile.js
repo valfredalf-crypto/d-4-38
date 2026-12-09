@@ -103,7 +103,8 @@ const syncMarker = typeof location !== 'undefined' && new URL(location.href).sea
 if(typeof chrome.runtime.onMessage?.addListener==='function'){
  chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
   if(msg?.type!=='identifyDesktopPortfolio' || sender.id!==chrome.runtime.id)return false;
-  reply({marked:syncMarker});return false;
+  const board=/^\/boards\//.test(location.pathname);
+  reply({marked:syncMarker && board,board,signInRequired:/^\/(?:login|auth)(?:\/|$)/.test(location.pathname)});return false;
  });
 }
 const activeElement = e=>!!e && e.getClientRects().length>0;
@@ -163,7 +164,23 @@ function companionAction(){
  if(!managed || document.querySelector('.brokeragePortfolioView'))return;
  // Only on the separate board opened for sync. Restrict clicks to named
  // read-only portfolio views and refuse ambiguous matches.
- const widgets=[...document.querySelectorAll('.wealthWidgetsFeature .card.widgetContainer .widgetContainer__content[aria-label="Conto titoli"]')].filter(activeElement);
+ const widgets=[...document.querySelectorAll('.wealthWidgetsFeature .widgetContainer__content[aria-label="Conto titoli"],.profileWidgetsDrawer .widgetContainer__content[aria-label="Conto titoli"]')].filter(activeElement);
+ const drawer=document.querySelector('.profileWidgetsDrawer');
+ const cashCard=drawer?.querySelector('.widgetContainer__content[aria-label="Saldo"]');
+ const haveCash=lastCash && lastCash.context===contextId && Date.now()-lastCash.at<=MAX_AGE;
+ if(!haveCash && headerCash()===null && !widgets.length){
+  if(cashCard && visible(cashCard))return;
+  const control=headerControl('Liquidità');
+  if(control && lastAction!=='liquidita' && Date.now()-lastOpenedAt>=1000){
+   lastAction='liquidita';lastOpenedAt=Date.now();control.click();return;
+  }
+ }
+ if(haveCash && cashCard && visible(cashCard)){
+  const overlay=drawer?.querySelector('.profileWidgetsDrawer__overlay');
+  if(overlay && lastAction!=='close_cash' && Date.now()-lastOpenedAt>=1000){
+   lastAction='close_cash';lastOpenedAt=Date.now();overlay.click();return;
+  }
+ }
  let target=widgets.length===1 ? widgets[0] : brokerageMenuItem();
  if(!target && widgets.length===0)target=headerControl('Investimenti');
  if(!target){companionPhase('waiting_header');return;}
@@ -173,7 +190,7 @@ function companionAction(){
 }
 async function companionTick(){
  if(!syncMarker){
-  if(typeof location!=='undefined' && !document.hidden && Date.now()-lastEnsure>=60000 && /^\/boards\//.test(location.pathname)){
+  if(typeof location!=='undefined' && !document.hidden && Date.now()-lastEnsure>=60000 && /^\/boards\//.test(location.pathname) && headerControl('Investimenti')){
    lastEnsure=Date.now();
    try{await chrome.runtime.sendMessage({type:'ensureDesktopPortfolio'});}catch{}
   }
@@ -225,6 +242,50 @@ if(typeof window!=='undefined'){
  window.addEventListener('pagehide',resetContext);
  window.addEventListener('popstate',resetContext);
 }
+// Capture the identity at the actual Trade Republic position row, before the
+// application switches to its separate read-only detail drawer.
+let selectedPosition=null;
+document.addEventListener('click',event=>{
+ const row=event.target?.closest?.('.portfolioPositionListItem');
+ if(!row || !row.closest('.brokeragePortfolioView'))return;
+ const id=row.querySelector('[data-isin]')?.getAttribute('data-isin');
+ const key=row.closest('[data-value]')?.getAttribute('data-value') || '';
+ if(!ISIN.test(id) || !(key===id || key.startsWith(id+'-')))return;
+ selectedPosition={id,context:contextId,at:Date.now()};
+},true);
+function displayedDetail(root,holdings,selected,now){
+ const nodes=[...root.querySelectorAll('span,p,div,strong,h1,h2,h3,dt,dd')];
+ const labelNodes=(label)=>nodes.filter(e=>simplify(e.textContent)===label && ![...e.children].some(c=>simplify(c.textContent)===label));
+ if(!labelNodes('Posizione').length || !labelNodes('Panoramica').length)return null;
+ const matches=holdings.filter(p=>labelNodes(p.name).length===1);
+ if(matches.length!==1)return null;
+ const holding=matches[0];
+ function value(label,parse){
+  const labels=labelNodes(label);
+  if(labels.length!==1)return null;
+  for(let node=labels[0].parentElement;node && node!==root;node=node.parentElement){
+   const s=simplify(node.textContent);
+   if(!s.startsWith(label))continue;
+   const parsed=parse(s.slice(label.length).trim());if(parsed!==null)return parsed;
+  }
+  return null;
+ }
+ const marketValueEUR=value('Totale',parseEUR),quantity=value('Azioni',parseItalianNumber),avgPurchaseUIEUR=value('Acquisto medio',parseEUR);
+ if(!nonnegative(marketValueEUR) || !nonnegative(quantity) || quantity<=0 || !nonnegative(avgPurchaseUIEUR))return null;
+ const anchored=selected?.id===holding.id && selected.context===contextId && now-selected.at>=0 && now-selected.at<=90000;
+ if(!anchored && Math.abs(holding.marketValueEUR-marketValueEUR)>.02000001)return null;
+ return {id:holding.id,quantity,avgPurchaseUIEUR,status:'matched'};
+}
+function observePositionDetail(now){
+ if(!lastPortfolio || now-lastPortfolio.source.collectedAt>MAX_AGE)return;
+ const scopes=[...document.querySelectorAll('.profileWidgetsDrawer__primaryZone .widgetStage')].filter(visible);
+ const blocks=[...document.querySelectorAll('.portfolioPositionDetailPanel__headerBlock')].filter(visible);
+ const typed=blocks.length===1?extractPositionDetailDOM(blocks[0].closest('.portfolioPositionDetailPanel') || blocks[0],lastPortfolio.positions):null;
+ const detail=typed?.status==='matched'?typed:scopes.length===1?displayedDetail(scopes[0],lastPortfolio.positions,selectedPosition,now):null;
+ if(!detail)return;
+ const prior=details.get(detail.id);
+ if(!prior || prior.quantity!==detail.quantity || prior.avgPurchaseUIEUR!==detail.avgPurchaseUIEUR || now-prior.at>60000)details.set(detail.id,{...detail,at:now});
+}
 function currentSource(now){
  if(!lastPortfolio || lastPortfolio.accountContext!==contextId)return null;
  const cash=lastCash && lastCash.context===contextId && now>=lastCash.at && now-lastCash.at<=MAX_AGE?lastCash:null;
@@ -249,13 +310,12 @@ async function capture(){
   // cash when it is rendered, then attach it only to a fresh reconciled account.
   const cash=balance() ?? headerCash();if(cash!==null && (!lastCash || cash!==lastCash.value || now-lastCash.at>=60000))lastCash={value:cash,at:now,context};
   const views=[...document.querySelectorAll('.brokeragePortfolioView')].filter(visible);
-  if(views.length!==1)return;
+  if(views.length>1)return;
   if(views.length===1){const next=extractPortfolioDOM(views[0],{collectedAt:now}),signature=JSON.stringify({p:next.positions,total:next.portfolioValueEUR,errors:next.errors});
    if(!next.portfolioComplete){companionPhase('reconciliation_pending');return;}
    if(signature!==lastSignature){companionPhase('captured');next.accountContext=context;lastPortfolio=next;lastSignature=signature;}}
-  const panels=[...document.querySelectorAll('.portfolioPositionDetailPanel__headerBlock')].filter(visible);
-  if(lastPortfolio && panels.length===1){const detail=extractPositionDetailDOM(panels[0],lastPortfolio.positions);if(detail.status==='matched'){
-   const old=details.get(detail.id);if(!old || old.quantity!==detail.quantity || old.avgPurchaseUIEUR!==detail.avgPurchaseUIEUR)details.set(detail.id,{...detail,at:now});}}
+  observePositionDetail(now);
+  if(!views.length && !document.querySelector('.profileWidgetsDrawer__primaryZone .widgetStage,.portfolioPositionDetailPanel__headerBlock'))return;
   const source=currentSource(now);if(!source || now-source.source.collectedAt>MAX_AGE)return;
   const signature=JSON.stringify(source);if((signature===lastSentSignature && !(retryAt>0 && now>=retryAt)) || now-lastSentAt<60000)return;
   lastSentAt=now;lastSentSignature=signature;

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>TR Segnali</title>
   <meta name="theme-color" content="#0f172a">
-  <meta name="application-version" content="segnali-device-routing-20261209">
+  <meta name="application-version" content="segnali-private-live-20261209">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icona-192.png">
   <link rel="apple-touch-icon" href="icona-192.png">
@@ -68,7 +68,7 @@
 <div id="banner" role="alert" aria-live="assertive"><b id="banner-t"></b><p id="banner-b"></p><a class="tr-open" href="https://app.traderepublic.com/" data-tr>Apri Trade Republic</a><small>Tocca per chiudere · è anche in «Notifiche ricevute»</small></div>
 <main>
   <h1>TR Segnali</h1>
-  <p class="muted">Avvisi dal tuo screener Trade Republic e segnali di ingresso o uscita sugli strumenti a leva monitorati.</p>
+  <p class="muted">Revisioni del portafoglio, movimenti osservati e segnali tattici ricevuti dal tuo PC.</p>
 
   <section class="card" aria-live="polite">
     <p id="status">Controllo in corso…</p>
@@ -103,6 +103,7 @@
 
   <section id="sec-live">
     <p id="live-when" class="muted" aria-live="polite">Carico i suggerimenti…</p>
+    <p class="muted">Ogni revisione vale fino alla mezz’ora successiva. Un movimento osservato resta qui per 15 minuti, un segnale tattico fino a 2 minuti dalla quotazione.</p>
     <button id="live-refresh" class="ghost">Aggiorna adesso</button>
     <p id="summary"></p>
     <div id="board-index" class="index" role="navigation" aria-label="Indice dei suggerimenti"></div>
@@ -111,7 +112,7 @@
 
   <section id="sec-list" hidden>
     <h2>Notifiche ricevute, per categoria</h2>
-    <p class="muted">Ogni notifica resta qui fino all'inizio della prossima seduta di borsa, o finché non ne arriva una nuova sullo stesso strumento.</p>
+    <p class="muted">Avvisi degli ultimi sette giorni salvati su questo dispositivo, raggruppati per tipo.</p>
     <div id="list-index" class="index" role="navigation" aria-label="Indice delle notifiche"></div>
     <div id="list"></div>
     <p id="empty" class="muted">Ancora nessun segnale ricevuto su questo telefono.</p>
@@ -124,13 +125,13 @@
     <p id="tr-empty" class="muted">Ancora nessuna notifica Trade Republic su questo telefono.</p>
   </section>
 
-  <div id="rules" class="muted"></div>
+  
   <p class="muted">Sono stime di un modello statistico, non una garanzia e non una consulenza finanziaria. L'app non compra e non vende nulla.</p>
-  <p><a href="../">Apri TR Monte Carlo</a></p>
+  
 </main>
 <script type="module">
   import {alternativeText,decorateObservedAlert} from './observed-action.mjs';
-  import {getSnapshot} from './mobile/storage.mjs';
+  import {getAlerts,getSnapshot} from './mobile/storage.mjs';
   import {snapshotState,reviewSourceLinks} from './mobile/snapshot.mjs';
   const $ = (id) => document.getElementById(id);
   const status = (text, cls = '') => { $('status').textContent = text; $('status').className = cls; };
@@ -140,35 +141,120 @@
 
   // Notifiche Trade Republic (dal PC con l'app TR: accesso, stato screener, avvisi portafoglio): sezione a parte
   const isTR = (i) => i.src === 'tr' || /^\S*\s*(Trade Republic|TR Screener|Portafoglio|Avvisi portafoglio|Telefono registrato)/.test(String(i.title || ''));
-  async function showList() {
-    let all = [];
-    try {
-      const r = await (await caches.open('tr-segnali')).match('storico.json');
-      all = r ? await r.json() : [];
-      const updated = all.map(i => ({...i,...decorateObservedAlert(i),at:i.at}));
-      all=updated;
-    } catch { /* archivio non disponibile: elenco vuoto */ }
-    const trItems = all.filter((i) => isTR(i) && i.at >= Date.now() - 7 * 86400e3).sort((a, b) => b.at - a.at);
-    // restano le notifiche della seduta in corso (o dell'ultima, a borsa chiusa) e, per ogni strumento, solo la più recente
-    const from = sessionStart();
+  const categories = [
+    ['review','Revisioni del portafoglio'], ['observed','Movimenti osservati'],
+    ['tactical','Segnali tattici a leva'], ['system','Stato e altre notifiche']
+  ];
+  const category = i => {
+    if (/^tr-review-\d{13}$/.test(i.tag || '')) return 'review';
+    if (/^tr-tattico-(ingresso|uscita)-[A-Z]{2}[A-Z0-9]{9}\d$/.test(i.tag || '')) return 'tactical';
+    if (/^tr-portafoglio-calo-(g\d+|[A-Z]{2}[A-Z0-9]{9}\d)$/.test(i.tag || '')) return 'observed';
+    return 'system';
+  };
+  const when = at => new Date(at).toLocaleString('it-IT', {timeZone:'Europe/Rome',dateStyle:'short',timeStyle:'medium'});
+  const tradeTime = new Intl.DateTimeFormat('it-IT',{timeZone:'Europe/Rome',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  function expiresAt(item, now) {
+    if (item.at > now || !item.body) return false;
+    switch (category(item)) {
+      case 'review': {
+        const slot = Number(item.tag.substring('tr-review-'.length));
+        return slot % 1800000 === 0 && slot <= item.at && /^Revisione del /.test(item.body) ? slot + 1800000 : 0;
+      }
+      case 'observed':
+        return ['Tieni ancora','Rivaluta'].includes(item.action) ? item.at + 900000 : 0;
+      case 'tactical': {
+        if (item.actionVersion !== 'tr-tattico-v1' || now - item.at >= 120000) return false;
+        // The PC reports quote time to the second in Rome. Compare against the same
+        // clock, including the date, so midnight and daylight saving are handled.
+        const stamp = item.body.split('\n').find(line => /^(Lettera|Denaro) di riferimento /.test(line))?.split(' · ').at(-1)?.replace(' (Roma).','');
+        if (!stamp) return false;
+        for (let t = Math.floor(item.at / 1000) * 1000; t > now - 120000; t -= 1000)
+          if (tradeTime.format(t) === stamp) return t + 120000;
+        return false;
+      }
+      default: return false;
+    }
+  }
+  function decorate(i) {
+    return category(i) === 'observed' ? {...i,...decorateObservedAlert(i)} : i;
+  }
+  function card(i, expanded = false) {
+    const text = [i.body,alternativeText(i)].filter(Boolean).join('\n\n');
+    const review = category(i) === 'review' ? ' data-review' : '';
+    return '<li><details' + (expanded ? ' open' : '') + '><summary><b>' + esc(i.title) + '</b><time>' +
+      esc(when(i.at)) + ' (Roma)</time></summary><div class="body"' + review + '>' + esc(text) +
+      '</div><a class="tr-open" href="https://app.traderepublic.com/" data-tr>Apri Trade Republic</a></details></li>';
+  }
+  const rendered = new Map();
+  function render(id,html) {
+    if (rendered.get(id) === html) return;
+    $(id).innerHTML = html;
+    $(id).querySelectorAll('[data-review]').forEach(reviewSourceLinks);
+    rendered.set(id,html);
+  }
+  function groups(items,nav,id,withIndex) {
+    const active = categories.map(([key,label]) => ({key,label,rows:items.filter(i => category(i) === key)})).filter(g => g.rows.length);
+    render(nav,withIndex ? active.map(g => '<button class="ghost" data-go="'+id+'-'+g.key+'">'+esc(g.label)+' ('+g.rows.length+')</button>').join('') : '');
+    render(id,active.map(g => '<h3 id="'+id+'-'+g.key+'">'+esc(g.label)+'</h3><ul>'+g.rows.map(i=>card(i)).join('')+'</ul>').join(''));
+  }
+  async function privateRecords() {
+    const [cache, db] = await Promise.allSettled([
+      caches.open('tr-segnali').then(c => c.match('storico.json')).then(r => r ? r.json() : []),
+      getAlerts()
+    ]);
+    if (cache.status === 'rejected' && db.status === 'rejected') throw Error('Archivio locale non accessibile.');
+    const records = new Map();
+    for (const source of [db,cache]) {
+      if (source.status !== 'fulfilled' || !Array.isArray(source.value)) continue;
+      for (const i of source.value) {
+        if (!i || !Number.isSafeInteger(i.at) || typeof i.title !== 'string') continue;
+        records.set(i.at+'|'+(i.tag || i.title),decorate(i));
+      }
+    }
+    return Array.from(records.values()).sort((a,b)=>b.at-a.at);
+  }
+  let revision = 0;
+  let expiryTimer;
+  async function refreshPanels() {
+    const current = ++revision;
+    let all;
+    try { all = await privateRecords(); }
+    catch {
+      if (current !== revision) return;
+      for (const id of ['list-index','list','board-index','board','tr-list']) render(id,'');
+      $('live-when').textContent = 'Archivio locale non accessibile su questo dispositivo.';
+      $('summary').textContent = '';
+      for (const id of ['empty','tr-empty']) { $(id).hidden = false; $(id).textContent = 'Archivio locale non accessibile.'; }
+      return;
+    }
+    if (current !== revision) return;
+    const now = Date.now();
+    const week = all.filter(i => i.at <= now && i.at >= now - 7*86400000);
+    const tr = week.filter(i => isTR(i) || /^tr-/.test(i.tag || ''));
+    groups(week,'list-index','list',true);
+    $('empty').hidden = week.length > 0;
+    $('empty').textContent = 'Ancora nessuna notifica ricevuta su questo dispositivo.';
+    $('tr-empty').hidden = tr.length > 0;
+    $('tr-empty').textContent = 'Ancora nessuna notifica Trade Republic su questo dispositivo.';
+    render('tr-list',tr.length ? '<ul>'+tr.map((i,k)=>card(i,k===0)).join('')+'</ul>' : '');
     const seen = new Set();
-    const items = all.filter((i) => !isTR(i) && i.at >= from).sort((a, b) => b.at - a.at).filter((i) => {
-      const key = i.symbol || i.isin;
-      return !key || (!seen.has(key) && seen.add(key));
+    let expires = Infinity;
+    const live = tr.filter(i => {
+      const kind = category(i);
+      const key = kind === 'review' ? kind : kind === 'tactical' ? kind+i.tag.slice(-12) : i.tag;
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      const end = expiresAt(i,now);
+      if (end <= now) return false;
+      expires = Math.min(expires,end);
+      return true;
     });
-    const print = JSON.stringify([...items, ...trItems].map((i) => [i.at, i.title]));
-    if (print === shown) return; // niente di nuovo: le notifiche aperte restano aperte
-    shown = print;
-    $('empty').hidden = items.length > 0;
-    const when = (at) => new Date(at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' });
-    $('tr-empty').hidden = trItems.length > 0;
-    $('tr-list').innerHTML = trItems.length ? `<ul>${trItems.map((i, k) => `<li><details${k === 0 ? ' open' : ''}><summary><b>${esc(i.title)}</b><time>${when(i.at)}</time></summary><div class="body">${esc([i.body,alternativeText(i)].filter(Boolean).join('\n\n'))}</div><a class="tr-open" href="https://app.traderepublic.com/" data-tr>Apri Trade Republic</a></details></li>`).join('')}</ul>` : '';
-    $('tr-list').querySelectorAll('.body').forEach((body, index) => {
-      if(trItems[index]?.kind === 'portfolio_review')reviewSourceLinks(body);
-    });
-    const groups = CATS.map(([key, icon, label, cls]) => ({ key, icon, label, cls, items: items.filter((i) => catOf(i) === key).sort((a, b) => b.at - a.at) })).filter((g) => g.items.length);
-    $('list-index').innerHTML = groups.map((g) => `<button class="ghost" data-go="cat-${g.key}">${g.icon} ${esc(g.label)} (${g.items.length})<small>ultima: ${when(g.items[0].at)}</small></button>`).join('');
-    $('list').innerHTML = groups.map((g) => `<h3 id="cat-${g.key}">${g.icon} ${esc(g.label)} (${g.items.length})</h3><ul>${g.items.map((i) => `<li class="${g.cls}"><details><summary><b>${esc(i.title)}</b><time>${when(i.at)}</time></summary><div class="body">${esc([i.body,alternativeText(i)].filter(Boolean).join('\n\n'))}</div><a class="tr-open" href="https://app.traderepublic.com/" data-tr>Apri Trade Republic</a></details></li>`).join('')}</ul>`).join('');
+    clearTimeout(expiryTimer);
+    if (Number.isFinite(expires)) expiryTimer = setTimeout(refresh,Math.max(1,expires-Date.now()));
+    groups(live,'board-index','board',false);
+    const last = tr.find(i => category(i) !== 'system');
+    $('live-when').textContent = last ? 'Ultimo rapporto o segnale ricevuto il '+when(last.at)+' (Roma).' : 'In attesa di una revisione o di un segnale dal PC su questo dispositivo.';
+    $('summary').textContent = live.length ? '' : 'Nessun rapporto o segnale ancora valido. Gli avvisi precedenti sono in «Notifiche ricevute».';
   }
   // «Apri Trade Republic»: prova l'app Trade Republic installata sul telefono; se iOS non la apre entro 1,5 secondi,
   // apre l'app web app.traderepublic.com. Una pagina web non può mettere le notifiche dentro l'app Trade Republic.
@@ -184,95 +270,26 @@
     setTimeout(() => { if (!left && !document.hidden) location.href = 'https://app.traderepublic.com/'; }, 1500);
     location.href = 'traderepublic://';
   }, true);
-  // Categorie dell'indice, dalla più importante. Le notifiche portano la categoria (`cat`); per quelle arrivate prima vale il simbolo del titolo.
-  const CATS = [
-    ['surge', '🚀', 'Da comprare: forte rialzo oggi', 'buy'],
-    ['steady', '📈', 'Da comprare: rialzo stabile e continuo', 'buy'],
-    ['fall', '🔴', 'Da vendere: calo significativo', 'sell'],
-    ['expected', '🔻', 'Da vendere: calo atteso', 'sell'],
-    ['pricey', '🟠', 'Prezzo sconveniente: non comprare', 'pricey'],
-    ['pfchg', '🔔', 'Portafoglio: cambiamenti', ''],
-    ['pf', '📋', 'Portafoglio: riepilogo', ''],
-    ['info', 'ℹ️', 'Avvisi del sistema', ''],
-  ];
-  const catOf = (i) => (CATS.some(([key]) => key === i.cat) ? i.cat : (CATS.find(([, icon]) => String(i.title).startsWith(icon)) || [i.kind === 'buy' ? 'steady' : i.kind === 'sell' ? 'fall' : 'info'])[0]);
-  let shown = null;
-  // Inizio della seduta di borsa in corso o dell'ultima: lunedì–venerdì alle 06:00 UTC (stessa regola di js/signals.js e di sw.js)
-  function sessionStart(now = Date.now()) {
-    const d = new Date(now);
-    let t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 6);
-    if (t > now) t -= 86400e3;
-    while ([0, 6].includes(new Date(t).getUTCDay())) t -= 86400e3;
-    return t;
-  }
-  const jump = (e) => {
+  $('list-index').onclick = e => {
     const id = e.target.closest('[data-go]')?.dataset.go;
-    if (id) $(id).scrollIntoView({ block: 'start' });
+    if (id) $(id)?.scrollIntoView({ block:'start' });
   };
-  $('list-index').onclick = jump;
-  $('board-index').onclick = jump;
-
-  let repo = null;
-  let direct = 0;
-  async function showBoard() {
-    try {
-      repo ||= (await fetch('../data/meta.json', { cache: 'no-store' }).then((r) => r.json()).catch(() => null))?.repo || 'valfredalf-crypto/d-4-38';
-      // lettura diretta da GitHub al massimo ogni 2 minuti (ha un tetto orario); altrimenti la copia distribuita, che può avere qualche minuto
-      let res = null;
-      if (Date.now() - direct > 120e3) {
-        direct = Date.now();
-        res = await fetch(`https://api.github.com/repos/${repo}/contents/segnali.json?ref=segnali-data&t=${Date.now()}`, { headers: { Accept: 'application/vnd.github.raw+json' }, cache: 'no-store' }).catch(() => null);
-      }
-      if (!res?.ok) res = await fetch(`https://raw.githubusercontent.com/${repo}/segnali-data/segnali.json?t=${Date.now()}`, { cache: 'no-store' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const b = await res.json();
-      const min = Math.max(0, Math.round((Date.now() - Date.parse(b.generatedAt)) / 60e3));
-      const hm = (d) => new Date(d).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
-      $('live-when').textContent = `Prezzi delle ${hm(b.generatedAt)} (${min} minuti fa)${b.checkedAt ? `, ultimo controllo ${hm(b.checkedAt)}` : ''}. La pagina si aggiorna da sola.`;
-      if (!b.lists) throw new Error('dati in aggiornamento');
-      const row = (v, cls) => `<li class="${cls}"><b>${esc(v.name)}</b><small>${esc(v.isin || v.symbol)}</small><div class="why">${v.why.map((w) => `<span>${esc(w)}</span>`).join('')}</div><div class="data">${b.labels.map((l, k) => `<span>${esc(l)}</span><b>${esc(v.data[k])}</b>`).join('')}</div></li>`;
-      const total = (cls, type) => b.sections.filter((s) => s.cls === cls).reduce((n, s) => n + b.lists[s.key].count[type], 0);
-      $('summary').textContent = `Da comprare: ${total('buy', 'etf')} ETF e ${total('buy', 'stock')} azioni · Da vendere: ${total('sell', 'etf')} ETF e ${total('sell', 'stock')} azioni`;
-      // indice per categoria: una voce per ogni gruppo con almeno uno strumento, con il numero di ETF e di azioni
-      const kinds = [['etf', 'ETF'], ['stock', 'Azioni']];
-      $('board-index').innerHTML = b.sections.flatMap((s) => kinds.filter(([type]) => b.lists[s.key].count[type] > 0).map(([type, name]) => `<button class="ghost" data-go="go-${s.key}-${type}">${esc(s.icon)} ${name} ${esc(s.label)} (${b.lists[s.key].count[type]})</button>`)).join('');
-      $('board').innerHTML = b.sections.map((s) => kinds.map(([type, name]) => {
-        const list = b.lists[s.key][type];
-        const count = b.lists[s.key].count[type];
-        if (!list.length) return `<h2>${esc(s.icon)} ${name} ${esc(s.label)} (0)</h2><p class="muted">Nessuno strumento soddisfa ora i criteri.</p>`;
-        return `<h2 id="go-${s.key}-${type}">${esc(s.icon)} ${name} ${esc(s.label)} (${count})</h2><ul>${list.map((v) => row(v, s.cls)).join('')}</ul>${count > list.length ? `<p class="muted">Mostrati i primi ${list.length} di ${count}, dal più importante.</p>` : ''}`;
-      }).join('')).join('');
-      $('rules').innerHTML = b.rules.map((r) => `<p>${esc(r)}</p>`).join('');
-    } catch (e) {
-      $('live-when').textContent = `Suggerimenti non raggiungibili (${e.message}): controlla la connessione e tocca «Aggiorna adesso».`;
-    }
-  }
-  // Segnali di acquisto e vendita disattivati su richiesta dell'utente (7/12/2026): restano solo le notifiche Trade Republic.
-  // Per riattivarli: SIGNALS_OFF = false qui e attività «TR Montecarlo - segnali» riabilitata sul PC.
-  const SIGNALS_OFF = true;
   function tab(name) {
-    if (SIGNALS_OFF) name = 'tr';
-    for (const n of ['live', 'list', 'tr']) { $(`sec-${n}`).hidden = n !== name; $(`tab-${n}`).className = n === name ? 'on' : ''; }
-    (name === 'live' ? showBoard : showList)();
+    for (const n of ['live','list','tr']) {
+      $(`sec-${n}`).hidden = n !== name;
+      $(`tab-${n}`).className = n === name ? 'on' : '';
+      $(`tab-${n}`).setAttribute('aria-pressed',String(n === name));
+    }
+    refreshPanels();
   }
-  $('tab-live').onclick = () => tab('live');
-  $('tab-list').onclick = () => tab('list');
-  $('tab-tr').onclick = () => tab('tr');
-  $('live-refresh').onclick = () => { direct = 0; showBoard(); };
-  const refresh = () => { if (!document.hidden) { if (!SIGNALS_OFF) showBoard(); showList(); } };
-  document.addEventListener('visibilitychange', refresh);
-  addEventListener('pageshow', (e) => { if (e.persisted) refresh(); });
-  setInterval(refresh, 30e3);
-  if (SIGNALS_OFF) {
-    $('tab-live').hidden = true;
-    $('tab-list').hidden = true;
-    $('rules').hidden = true;
-    document.querySelector('h1 + p.muted').textContent = 'Notifiche dal PC con l\'app Trade Republic: accesso, stato dello screener, avvisi sul portafoglio. I segnali di acquisto e vendita sono disattivati.';
-    tab('tr');
-  } else {
-    const t0 = new URLSearchParams(location.search).get('tab');
-    tab(t0 === 'list' || t0 === 'tr' ? t0 : 'live');
-  }
+  for (const name of ['live','list','tr']) $('tab-'+name).onclick = () => tab(name);
+  $('live-refresh').onclick = refreshPanels;
+  const refresh = () => { if (!document.hidden) refreshPanels(); };
+  document.addEventListener('visibilitychange',refresh);
+  addEventListener('pageshow',refresh);
+  setInterval(refresh,30000);
+  const requested = new URLSearchParams(location.search).get('tab');
+  tab(['list','tr'].includes(requested) ? requested : 'live');
 
   async function deviceFingerprint(endpoint) {
     const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
@@ -347,7 +364,6 @@
     } catch { target.textContent = 'Archivio del portafoglio non disponibile su questo dispositivo.'; }
   }
   async function init() {
-    showList();
     readPortfolio();
     readDelivery();
     const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -367,7 +383,7 @@
       if(e.data?.type === 'snapshot-error') { $('mobile-state').textContent = 'L’ultimo aggiornamento dal PC non è stato salvato. Apri il pannello per consultare i dati disponibili.'; return; }
       if (e.data?.type === 'apri' && e.data.item) { tab(isTR(e.data.item) ? 'tr' : 'list'); inApp(e.data.item); return; }
       if (e.data?.type !== 'segnale') return;
-      showList();
+      refreshPanels();
       if (e.data.item && document.visibilityState === 'visible') inApp(e.data.item);
     });
     // aperta dal tocco su una notifica (app chiusa): la notifica compare anche qui dentro
@@ -381,7 +397,7 @@
         if (it) inApp(it);
       } catch { /* archivio non disponibile */ }
     }
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { showList(); readDelivery(); readPortfolio(); } });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { readDelivery(); readPortfolio(); } });
     const sub = await reg.pushManager.getSubscription();
     if (sub && Notification.permission === 'granted') {
       status('Consenso alle notifiche attivo su questo telefono', 'ok');

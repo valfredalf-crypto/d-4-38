@@ -14,3 +14,23 @@ test('rounding tolerance accepts 0.1pp and rejects a larger mismatch',()=>{asser
 test('clear requested action text and historical event qualifier are retained',()=>{const r=decorateObservedAlert(base(row()));assert.match(r.body,/^Azione suggerita: Tieni ancora/);assert.match(r.actionReason,/Valutazione riferita ai dati e all’ora di questo avviso/);const bad=row('-0,54','36,01','-1')+' (ancora in rialzo sulla chiusura di ieri)';assert.equal(decorateObservedAlert(base(bad)).action,'Verifica dati');});
 
 test('action title replaces old decline labels without repeating them',()=>{for(const title of ['Calo osservato: Fondo Esempio','🔻 Inizia a calare: Fondo Esempio','In calo: Fondo Esempio'])assert.equal(decorateObservedAlert({...base(row()),title}).title,'Tieni ancora · Fondo Esempio');});
+test('private comparison survives repeated decoration and never appears on lock screen', async()=>{
+ const {alternativeText}=await import('../autorun/observed-action.mjs');
+ const asOf=1700000000000,tag='tr-portafoglio-calo-DE000A0H08L5',input={...base(row('-0,54','36,01','-1')),tag};
+ const alternative={schema:1,kind:'new_money',quality:'scenario_only',horizonDays:365,asOf,sourceIsin:'DE000A0H08L5',toIsin:'IE00B4L5Y983',name:'ETF test',capitalEUR:5000,netEUR:100,p10EUR:-250,probability:.6,fitAt:asOf-86400000,quoteAt:asOf-100,reason:'Costo fiscale da verificare.',eligible:2,examined:11};
+ const once=decorateObservedAlert({...input,alternative}),twice=decorateObservedAlert({...once,tag});
+ assert.deepEqual(twice,once);assert.equal(once.alternative.toIsin,alternative.toIsin);
+ assert.equal(once.action,'Rivaluta');
+ assert.doesNotMatch(once.lockscreenTitle+' '+once.lockscreenBody+' '+once.body,/ETF test|IE00B4L5Y983|5.000/);
+ assert.match(alternativeText({...once,tag}),/ETF test · ISIN IE00B4L5Y983/);
+ assert.match(alternativeText({...once,tag}),/frequenza di guadagno negli scenari 60%/);
+ assert.match(alternativeText({...once,tag}),/Quotazione del/);
+ const swapped=decorateObservedAlert({...input,alternative:{...alternative,kind:'switch',quality:'validated',incrementalEUR:150,holdNetEUR:-50,saleTaxEUR:12,costsEUR:4}});
+ assert.match(alternativeText({...swapped,tag}),/vantaggio netto stimato rispetto a mantenere DE000A0H08L5/);
+ for(const bad of [{toIsin:'IE00B4L5Y984'},{toIsin:alternative.sourceIsin},{capitalEUR:-5},{probability:3},{quoteAt:NaN}]){
+   assert.equal(decorateObservedAlert({...input,alternative:{...alternative,...bad}}).alternative,undefined);
+ }
+ assert.equal(decorateObservedAlert({...base(row()),alternative}).alternative,undefined);
+ const none=decorateObservedAlert({...input,alternative:{schema:1,kind:'none',asOf,reason:'Book scaduto.'}});
+ assert.match(alternativeText(none),/Book scaduto/);assert.doesNotMatch(alternativeText(none),/ETF test/);
+});

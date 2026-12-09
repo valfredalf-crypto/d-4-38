@@ -2388,7 +2388,15 @@
      prezzo oscilla in modo log-normale con la volatilita degli scenari. Si guadagna, al netto, se V finale > 1 (le tasse
      tolgono solo una parte del guadagno, non cambiano il segno):
        P = Φ( ln V / sqrt(σ²·h + (e·h)²) )     e = errore tipico del rendimento atteso (incertezza del modello): 25% della volatilita, fra 0,5% e 3% all'anno
-     A 1 settimana P resta vicina al 50% o sotto (spread e commissioni pesano): e onesto, non e un difetto. */
+     A 1 settimana P resta vicina al 50% o sotto (spread e commissioni pesano): e onesto, non e un difetto.
+     GUADAGNO NETTO PROBABILE (utente 9/12/2026 mattina: «ai primi posti deve stare chi ti fa guadagnare di piu, in base a
+     tutte le variabili e ai dati live»): la sola P metteva in testa i monetari (guadagno quasi certo ma piccolo). La
+     colonna vale e si ordina per
+       G = netto atteso × P            (netto atteso > 0)
+       G = netto atteso × (1 − P)      (netto atteso <= 0: perdita attesa per la probabilita di perdere)
+     in % e in euro su 10.000 investiti. Sale con il guadagno e con la sua probabilita; il netto atteso contiene gia
+     rialzo atteso, obiettivi, convenienza del prezzo live / PMA, dividendi, volatilita, spread live, commissioni, bollo
+     e tasse. E un indice di classifica, non un rendimento previsto. */
   const PG_H = [[1 / 52, '1 settimana'], [1 / 12, '1 mese'], [0.25, '3 mesi'], [1, '1 anno'], [3, '3 anni'], [5, '5 anni']], pgErr = (s) => clamp(0.25 * s, 0.005, 0.03);
   const ncdf = (z) => { const t = 1 / (1 + 0.2316419 * Math.abs(z)), d = 0.3989423 * Math.exp(-z * z / 2), p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return z > 0 ? 1 - p : p; };
   function probGuad(r, h) {
@@ -2400,12 +2408,15 @@
       const s = sigScen(r, n.sig, h);
       if (!(s > 0) || !(n.V > 0)) return { v: null, why: 'volatilita non disponibile' };
       const e9 = pgErr(s), den = Math.sqrt(s * s * h + e9 * e9 * h * h), z = Math.log(n.V) / den;
-      return { v: r2(ncdf(z) * 100), z, V: n.V, s, e: e9, den, net: n.net, h };
+      const v = r2(ncdf(z) * 100);
+      return { v, g: pgPunti(n.net, v), z, V: n.V, s, e: e9, den, net: n.net, h };
     });
   }
-  const pgVal = (r, h) => { const x = probGuad(r, h); return x === undefined ? undefined : x.v; };
-  // cella (utente 9/12/2026): probabilita + il netto atteso che contiene, in % e in euro su 10.000 investiti
-  const pgTxt = (z) => fmtN(z.v) + '% · netto ' + fmtN(z.net) + '% · ' + euroTxt(z.net);
+  // guadagno netto probabile: netto atteso × probabilita di guadagno (se il netto e una perdita: × probabilita di perdere)
+  const pgPunti = (net, p) => r2(net > 0 ? net * p / 100 : net * (100 - p) / 100);
+  const pgVal = (r, h) => { const x = probGuad(r, h); return x === undefined ? undefined : x.v === null ? null : x.g; };
+  // cella: guadagno netto probabile in % e in euro su 10.000 investiti, poi la probabilita e il netto atteso che lo formano
+  const pgTxt = (z) => fmtN(z.g) + '% · ' + euroTxt(z.g) + ' · prob. ' + fmtN(z.v).replace('+', '') + '% · netto ' + fmtN(z.net) + '%';
   function paintInd(c, pc, row) {
     let s = c.querySelector('.trsort-pv');
     if (!s) { s = document.createElement('span'); s.className = 'trsort-pv'; c.appendChild(s); }
@@ -2437,19 +2448,21 @@
       }
     } else if (pc.fmt === 'pg') {
       const z = probGuad(row, pc.h);
-      if (z && z.v === null) { txt = 'n.d.'; tip = 'Probabilità non calcolabile: ' + z.why; }
+      if (z && z.v === null) { txt = 'n.d.'; tip = 'Guadagno netto probabile non calcolabile: ' + z.why; }
       else if (z) {
         txt = pgTxt(z);
-        col = z.v > 50 ? '#138a43' : '#d32f2f';
-        const es = raStima(row);
-        tip = 'Probabilità di guadagno netto in ' + pc.lbl + ': ' + fmtN(z.v) + '%' +
-          '\nNetto atteso in ' + pc.lbl + ' (caso mediano): ' + fmtN(z.net) + '% = ' + euroTxt(z.net) + ' su 10.000 € investiti, dopo spread, commissioni, bollo e tasse' +
-          '\nNella cella: probabilità · netto atteso in % · netto atteso in euro. La colonna si ordina e si filtra per la probabilità.' +
-          '\nVolatilità ' + Math.round(z.s * 100) + '% all\'anno + incertezza del modello ' + virg(r2(z.e * 100)) + '% all\'anno' +
-          '\nP = Φ(ln V ÷ ' + fmtN(z.den * 100) + '%) con V = ' + fmtN(z.V) + ' (valore finale mediano per 1 € investito)' +
-          '\nDentro V: rialzo atteso (' + (es ? es.src : '') + '), convenienza del prezzo / PMA, dividendi, volatilità, costi e tasse.' +
-          '\n' + valTxt(row) +
-          '\nSopra 50% = più probabile guadagnare che perdere. Non è una garanzia né un consiglio di acquisto o vendita.';
+        col = z.g > 0 ? '#138a43' : z.g < 0 ? '#d32f2f' : '';
+        const es = raStima(row), pTxt9 = fmtN(z.v).replace('+', '') + '%';
+        tip = entro('Guadagno netto probabile in ' + pc.lbl + ': ' + fmtN(z.g) + '% = ' + euroTxt(z.g) + ' su 10.000 € investiti' +
+          (z.net > 0
+            ? '\n= netto atteso ' + fmtN(z.net) + '% (' + euroTxt(z.net) + ') × probabilità di guadagno ' + pTxt9
+            : '\n= netto atteso ' + fmtN(z.net) + '% (' + euroTxt(z.net) + ') × probabilità di perdita ' + fmtN(r2(100 - z.v)).replace('+', '') + '% (probabilità di guadagno ' + pTxt9 + ')') +
+          '\nLa colonna si ordina e si filtra per questo valore: in testa chi unisce guadagno netto alto e probabilità alta.' +
+          '\nUn guadagno quasi certo ma piccolo (monetari) sta in basso; un guadagno alto ma incerto viene ridotto.' +
+          '\nNetto atteso = caso mediano dopo spread, commissioni, bollo e tasse. Dentro: rialzo atteso (' + (es ? es.src : '') + '), convenienza del prezzo live / PMA, dividendi, volatilità.' +
+          '\nProbabilità di guadagno = Φ(ln V ÷ ' + fmtN(z.den * 100).replace('+', '') + '%), V = ' + fmtN(z.V).replace('+', '') + ' (valore finale mediano per 1 €); volatilità ' + Math.round(z.s * 100) + '% + incertezza del modello ' + virg(r2(z.e * 100)) + '% all\'anno' +
+          '\nÈ un indice di classifica su stime, non un rendimento previsto. Non è una garanzia né un consiglio di acquisto o vendita.' +
+          '\n' + valTxt(row));
       }
     } else if (pc.fmt === 'pma') {
       const z = pmaDati(row);
@@ -4310,7 +4323,7 @@
     { id: 'ra1m', calc: (r) => raVal(r, 1 / 12), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 mese (%)' },
     { id: 'ra3m', calc: (r) => raVal(r, 0.25), fmt: 'ra', size: 176, label: 'Rialzo atteso 3 mesi (%)' },
     { id: 'ra1y', calc: (r) => raVal(r, 1), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 anno (%)' },
-    ...PG_H.map(([h, lbl], i) => ({ id: 'pg' + ['1w', '1m', '3m', '1y', '3y', '5y'][i], calc: (r) => pgVal(r, h), h, lbl, fmt: 'pg', size: 250, label: 'Probabilità guadagno netto ' + lbl + ' (% · netto atteso % e €)' })),
+    ...PG_H.map(([h, lbl], i) => ({ id: 'pg' + ['1w', '1m', '3m', '1y', '3y', '5y'][i], calc: (r) => pgVal(r, h), h, lbl, fmt: 'pg', size: 330, label: 'Guadagno netto probabile ' + lbl + ' (% · € · probabilità · netto atteso)' })),
     ...[2, 3, 5].map((n) => ({ id: 'ra' + n + 'y', calc: (r) => raAnniVal(r, n), anni: n, fmt: 'raN', size: 210, label: 'Rialzo atteso ' + n + ' anni (%)' })),
     { id: 'tsTR', calc: (r) => crVal(r, 'tr'), g: 'tr', fmt: 'cresc', size: 130, label: 'TR tot 1g-1a (1-10)' },
     { id: 'tsTL', calc: (r) => crVal(r, 'tl'), g: 'tl', fmt: 'cresc', size: 130, label: 'TL tot 1-3a (1-10)' },
@@ -6727,12 +6740,12 @@
       for (const [tipo, l] of liste) {
         const ord = l.map((r) => [m2Val(r, h), r]).filter((z) => typeof z[0] === 'number').sort((a, b) => b[0] - a[0]);
         if (held) ord.forEach(([, r], i) => { if (held.has(String(r.isin || r.id))) miei.push(voce(r, i + 1 + '/' + ord.length)); });
-        // righe: [orizzonte, posto/totale, isin, nome, probabilita %, netto atteso % (min 6 mesi), rialzo atteso % (max 1 anno)]
-        if (tipo === 'ETF') for (const [nm, quanti, filtro] of [['ETF azionari per probabilità di guadagno netto', 10, (r) => /^(equit|azion)/i.test(String(r.etfType || ''))], ['ETF (tutti) per probabilità di guadagno netto', 5, () => true]]) {
+        // righe: [orizzonte, posto/totale, isin, nome, guadagno netto probabile %, netto atteso %, probabilita %, rialzo atteso % (max 1 anno)]
+        if (tipo === 'ETF') for (const [nm, quanti, filtro] of [['ETF azionari per guadagno netto probabile', 10, (r) => /^(equit|azion)/i.test(String(r.etfType || ''))], ['ETF (tutti) per guadagno netto probabile', 10, () => true]]) {
           const l2 = l.filter(filtro), prime = [];
           for (const [hh, lab] of PG_H) {
             const oo = l2.map((r) => [pgVal(r, hh), r]).filter((z) => typeof z[0] === 'number').sort((a, b) => b[0] - a[0]);
-            oo.slice(0, quanti).forEach(([p, r], i) => prime.push([lab, i + 1 + '/' + oo.length, String(r.isin || r.id), String(r.name || '').slice(0, 40), p, m2Val(r, Math.max(hh, 0.5)), raVal(r, Math.min(hh, 1))]));
+            oo.slice(0, quanti).forEach(([p, r], i) => { const z9 = probGuad(r, hh); prime.push([lab, i + 1 + '/' + oo.length, String(r.isin || r.id), String(r.name || '').slice(0, 40), p, z9.net, z9.v, raVal(r, Math.min(hh, 1))]); });
           }
           pgClass.push({ scheda: nm, orizzonte: PG_H.map((z) => z[1]).join(' · '), righe: l2.length, prime });
         }

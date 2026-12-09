@@ -1577,6 +1577,7 @@
     d.n = estItems.length; d.t = Date.now();
     const firma = JSON.stringify([d.rev.length, d.mom.length, d.rec.length, d.tp.length, d.dispMed, d.rev[d.rev.length >> 1], d.mom[d.mom.length >> 1]]);
     if (!estUni || estUni.firma !== firma) { d.firma = firma; estUni = d; m2Bump++; perfDirty = true; }
+    try { estAmAggiorna(); } catch (e) { /* al prossimo giro */ }
   }
   const EST_NOMI = { rev: 'Revisioni utile', mom: 'Andamento 12-1 mesi', rec: 'Giudizi analisti', tp: 'Obiettivo analisti -12', vol: 'Volatilita' };
   // rialzo atteso dai segnali: { A, C, z, voci, testo }
@@ -1652,9 +1653,9 @@
       const az = new Map();
       for (const e of selUniM.values()) for (const r of (e && e.items) || []) if (r && r.isin && !isEtfR(r)) az.set(String(r.isin), r);
       if (estItems) for (const r of estItems) if (r && r.isin && !isEtfR(r)) az.set(String(r.isin), r);
-      if (!az.size) return;
       const et = new Map();
       if (etfC && Array.isArray(etfC.rows)) for (const r of etfC.rows) if (r && r.isin && /^equit/i.test(String(r.etfType || '')) && !isLev(r)) et.set(String(r.isin), r);
+      if (!az.size && !et.size) return;
       const sc = m2Sc && m2Sc.m ? [...m2Sc.m].sort((a, b) => b[1].s - a[1].s).slice(0, 200).map((x) => x[0]) : [];
       const top = new Set(sc);
       const chiedi = [...az].map(([i, r]) => [i, String(r.name || r['core.shortName'] || '').slice(0, 60), top.has(i) ? 2 : 1]).concat([...et].map(([i, r]) => [i, String(r.name || '').slice(0, 60), 1, 'E']));
@@ -1678,14 +1679,37 @@
   window.__trsortEstComp = (r) => estComp(r);
   // ETF: media dei segnali esterni (estComp) dei primi titoli del fondo, pesata per il loro peso; la parte del fondo senza
   // segnale vale zero (fino al 50% coperto il segnale si riduce in proporzione)
-  let lxSym = { v: -1, m: new Map(), rows: new Map() };
+  let lxSym = { v: -1, m: new Map() };
+  // segnali A delle azioni (isin -> [simbolo, nome, A, t]): calcolati con la scheda Azioni aperta, tenuti 4 giorni nel browser
+  let estAm = (() => { try { const o = JSON.parse(localStorage.getItem('trsort.esta') || '{}'); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; } })(), estAmVer = 0;
+  function estAmAggiorna() {
+    if (!estItems || !estUni) return;
+    const ora = Date.now(), nuovo = {};
+    for (const [i, x] of Object.entries(estAm)) if (Array.isArray(x) && ora - x[3] < EST.eta) nuovo[i] = x;
+    let n = 0;
+    for (const r of estItems) {
+      if (!r || !r.isin || isEtfR(r)) continue;
+      const i = String(r.isin), e = estRec(i);
+      if (!e) continue;
+      const c = estComp(r);
+      if (!c || typeof c.A !== 'number') continue;
+      nuovo[i] = [e.s || '', String(e.nome || r.name || r['core.shortName'] || '').slice(0, 60), r2(c.A), ora];
+      n++;
+    }
+    if (!n) return;
+    estAm = nuovo; estAmVer++;
+    try { localStorage.setItem('trsort.esta', JSON.stringify(estAm)); } catch (e) { /* spazio pieno: resta in memoria */ }
+  }
   function lxMappe() {
-    const v = VALX.ver * 1e4 + (estItems ? estItems.length : 0);
+    const v = VALX.ver * 1e4 + estAmVer;
     if (lxSym.v === v) return lxSym;
-    const m = new Map(), rows = new Map();
-    for (const r of estItems || []) if (r && r.isin && !isEtfR(r)) rows.set(String(r.isin), r);
-    for (const [i, e] of Object.entries(estC)) if (e && !e.etf && rows.has(i)) { if (e.s) m.set(e.s, i); const nk = lxNome(e.nome); if (nk && !m.has('n:' + nk)) m.set('n:' + nk, i); }
-    lxSym = { v, m, rows };
+    const m = new Map(), ora = Date.now();
+    for (const [i, x] of Object.entries(estAm)) {
+      if (!Array.isArray(x) || ora - x[3] >= EST.eta || typeof x[2] !== 'number') continue;
+      if (x[0]) m.set(x[0], i);
+      const nk = lxNome(x[1]); if (nk && !m.has('n:' + nk)) m.set('n:' + nk, i);
+    }
+    lxSym = { v, m };
     return lxSym;
   }
   // nome normalizzato (prime 2 parole senza forma societaria): aggancia i titoli quotati altrove (es. APC.DE = AAPL)
@@ -1697,8 +1721,8 @@
       const M = lxMappe(); let sw0 = 0, sa = 0; const usati = [];
       for (const [sym, nome, w] of e.hold) {
         const i2 = M.m.get(sym) || M.m.get('n:' + lxNome(nome)); if (!i2 || !(w > 0)) continue;
-        const c = estComp(M.rows.get(i2)); if (!c || typeof c.A !== 'number') continue;
-        sw0 += w; sa += w * c.A; usati.push([String(nome || sym).slice(0, 24), w, c.A]);
+        const A9 = estAm[i2] ? estAm[i2][2] : null; if (typeof A9 !== 'number') continue;
+        sw0 += w; sa += w * A9; usati.push([String(nome || sym).slice(0, 24), w, A9]);
       }
       if (sw0 < 0.08) return null;
       usati.sort((a, b) => b[1] - a[1]);
@@ -5790,7 +5814,7 @@
         if (cs && !etf) { nCsAz++; const ep = cs.L.find((x) => x.n === 'Crescita EPS annuale attuale'); if (ep && ep.v !== null) nEps++; }
         if (p && !p.f && p.px > 0 && p.t > LIVE_T0) {
           const k = etf ? 'peRatio' : 'fundamental.peRatio', raw = SN0(r, k), adj = SN(r, k, true);
-          if (raw !== null && adj !== null && raw !== adj) {
+          if (raw !== null && adj !== null && raw !== adj && !(etf && peFix(r))) {
             live++;
             let b0 = SN0(r, etf ? 'price' : 'technical.quoteLastPriceToday');
             if (!(b0 > 0) && etf && typeof p.d === 'number') b0 = p.px / (1 + p.d / 100);
@@ -5835,6 +5859,13 @@
       regola('scenari', 'Scenari sfavorevole e moderato', 'sfavorevole mai sopra il moderato');
       regola('punteggio', 'Punteggio 1-10', 'tutti in scala');
       { const cnt = {}; for (const [k9, s9] of VALX.stato) { const c9 = k9.split('|')[1] + ' ' + s9.stato; cnt[c9] = (cnt[c9] || 0) + 1; }
+        { const hm = (t) => new Date(t).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }), cam = [];
+          for (const [i9, g9] of intraG) {
+            if (cam.length >= 6 || !g9.a || !g9.a.length) continue;
+            const r9 = rowByIsin.get(i9) || { isin: i9 }, v9 = [15, 30, 60].map((m) => { const z = intraDati(r9, m); return z ? z.v : '…'; });
+            cam.push(i9 + ' ' + (g9.ex || 'TIB') + ' passo ' + Math.round(g9.step / 60e3) + 'm scaricato ' + hm(g9.t) + ' 15/30/60=' + v9.join('/') + ' d=' + (perf[i9] ? perf[i9].d : '?') + ' punti ' + g9.a.map((p) => hm(p.x) + '=' + p.c).join(' '));
+          }
+          add('Rialzo ultimi 15/30/60 min: grafici di oggi (campione)', 'ok', cam.length ? cam.join(' || ') : 'nessun grafico in memoria'); }
         add('Indicatori validati con fonti esterne', Object.keys(cnt).length ? 'ok' : 'warn', Object.keys(cnt).length ? Object.entries(cnt).sort().map(([a, b]) => a + ' ' + b).join(', ') : 'nessun dato esterno ancora letto'); }
       add('Convenienza prezzo', regole.convenienza ? 'err' : nConv ? 'ok' : 'warn', nConv + ' strumenti calcolati su ' + n + (regole.convenienza ? '; fuori regola: ' + es(regole.convenienza) : ''));
       if (nCsAz) add('EPS nella convenienza delle azioni', nEps >= nCsAz * 0.7 ? 'ok' : 'warn', nEps + ' azioni su ' + nCsAz + ' con la crescita EPS (per le altre Trade Republic non la fornisce)');
@@ -5937,24 +5968,29 @@
       if (etfCUso()) { const l = etfC.rows.filter((r) => m2EtfOk(r, selH)); if (l.length >= etfSecN) m2EtfSec(l); liste.push(['ETF', l]); }
       const voce = (r, posto) => { const e = perf[String(r.isin || r.id)] || {}, cs = convScore(r);
         return [String(r.isin || r.id), String(r.name || r['core.shortName'] || '').slice(0, 40), [1 / 52, 1 / 12, 0.25, 1].map((x) => raVal(r, x)), [0.5, 1, 3, 5].map((x) => m2Val(r, x)), e.w, e.m, e.m3, e.y, cs ? convTxt(cs) : '-', posto]; };
-      const miei = [];
+      const miei = [], pgClass = [];
       for (const [tipo, l] of liste) {
         const ord = l.map((r) => [m2Val(r, h), r]).filter((z) => typeof z[0] === 'number').sort((a, b) => b[0] - a[0]);
         if (held) ord.forEach(([, r], i) => { if (held.has(String(r.isin || r.id))) miei.push(voce(r, i + 1 + '/' + ord.length)); });
-        if (tipo === 'ETF') for (const [hh, lab] of PG_H) {
-          const o2 = l.map((r) => [pgVal(r, hh), r]).filter((z) => typeof z[0] === 'number').sort((a, b) => b[0] - a[0]);
-          for (const [nm, oo] of [['ETF per probabilità di guadagno netto', o2], ['ETF azionari per probabilità di guadagno netto', o2.filter(([, r]) => /^(equit|azion)/i.test(String(r.etfType || '')))]]) classifica.push({ scheda: nm, orizzonte: lab, righe: oo.length,
-            prime: oo.slice(0, 30).map(([p, r], i) => [String(r.isin || r.id), String(r.name || '').slice(0, 40), p, m2Val(r, Math.max(hh, 0.5)), raVal(r, Math.min(hh, 1)), i + 1 + '/' + o2.length]) });
+        // righe: [orizzonte, posto/totale, isin, nome, probabilita %, netto atteso % (min 6 mesi), rialzo atteso % (max 1 anno)]
+        if (tipo === 'ETF') for (const [nm, quanti, filtro] of [['ETF azionari per probabilità di guadagno netto', 10, (r) => /^(equit|azion)/i.test(String(r.etfType || ''))], ['ETF (tutti) per probabilità di guadagno netto', 5, () => true]]) {
+          const l2 = l.filter(filtro), prime = [];
+          for (const [hh, lab] of PG_H) {
+            const oo = l2.map((r) => [pgVal(r, hh), r]).filter((z) => typeof z[0] === 'number').sort((a, b) => b[0] - a[0]);
+            oo.slice(0, quanti).forEach(([p, r], i) => prime.push([lab, i + 1 + '/' + oo.length, String(r.isin || r.id), String(r.name || '').slice(0, 40), p, m2Val(r, Math.max(hh, 0.5)), raVal(r, Math.min(hh, 1))]));
+          }
+          pgClass.push({ scheda: nm, orizzonte: PG_H.map((z) => z[1]).join(' · '), righe: l2.length, prime });
         }
         if (tipo === 'ETF' && !classifica.some((c) => /ETF \(elenco/i.test(c.scheda))) classifica.push({ scheda: 'ETF (elenco salvato)', orizzonte: SEL_H[selH].label, righe: ord.length, prime: ord.slice(0, 30).map(([, r], i) => voce(r, i + 1 + '/' + ord.length)) });
       }
       if (held) classifica.push({ scheda: 'Portafoglio', orizzonte: SEL_H[selH].label, righe: held.size, prime: miei });
+      classifica.push(...pgClass);
     } catch (e) { add('Portafoglio e classifica salvata', 'warn', String((e && e.message) || e).slice(0, 150)); }
     if (prefRap) classifica.unshift({ scheda: 'Preferiti', prime: [prefRap] });
     const age = (Date.now() - (convMan.t || 0)) / 864e5;
     add('Dati a mano (titoli di Stato, inflazione)', age > 31 ? 'warn' : 'ok', 'BTP ' + convMan.btp + '%, inflazione ' + convMan.infl + '%, impostati ' + Math.floor(age) + ' giorni fa');
     const err = C.filter((c) => c[1] === 'err').length, warn = C.filter((c) => c[1] === 'warn').length;
-    const rep = { t: Date.now(), ok: !err, err, warn, righe: rows, conv: nConv, tutti: n, secondi: Math.round((Date.now() - t0) / 100) / 10, orizzonte: selH, checks: C, classifica: classifica.slice(0, 6) };
+    const rep = { t: Date.now(), ok: !err, err, warn, righe: rows, conv: nConv, tutti: n, secondi: Math.round((Date.now() - t0) / 100) / 10, orizzonte: selH, checks: C, classifica: classifica.slice(0, 8) };
     try { localStorage.setItem('trsort.selftest', JSON.stringify(rep)); } catch (e) { /* spazio pieno */ }
     try { window.postMessage({ __trsortTest: rep }, location.origin); } catch (e) { /* bridge assente */ }
     return rep;

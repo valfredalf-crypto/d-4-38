@@ -25,7 +25,7 @@ function onTest(t) {
   const checks = Array.isArray(t.checks) ? t.checks.slice(0, 40).map((c) => [String(c[0]).slice(0, 80), ['ok', 'warn', 'err'].includes(c[1]) ? c[1] : 'err', String(c[2] || '').slice(0, 300)]) : [];
   const rep = { t: Number(t.t) || Date.now(), ricevuta: Date.now(), ok: !checks.some((c) => c[1] === 'err'), err: checks.filter((c) => c[1] === 'err').length,
     warn: checks.filter((c) => c[1] === 'warn').length, righe: Number(t.righe) || 0, conv: Number(t.conv) || 0, orizzonte: t.orizzonte, checks,
-    classifica: Array.isArray(t.classifica) ? t.classifica.slice(0, 6) : [] };
+    classifica: Array.isArray(t.classifica) ? t.classifica.slice(0, 8) : [] };
   const d = new Date(rep.t), day = d.toISOString().slice(0, 10);
   const line = d.toLocaleString('it-IT') + '  ' + (rep.ok ? 'OK' : 'ERRORI ' + rep.err) + (rep.warn ? ', avvisi ' + rep.warn : '') + '\n' +
     checks.map((c) => '   [' + c[1].toUpperCase() + '] ' + c[0] + ': ' + c[2]).join('\n') + '\n';

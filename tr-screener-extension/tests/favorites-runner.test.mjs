@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {FAVORITES_SLOTS,favoritesSlot} from '../autorun/favorites-schedule.mjs';
-import {runFavoritesReview,mirrorFavoritesReport,favoritesHistoryHealth,FAVORITES_HISTORY_MAX_BYTES} from '../autorun/revisione-preferiti.mjs';
+import {runFavoritesReview,mirrorFavoritesReport,favoritesSourceHealth,favoritesHistoryHealth,FAVORITES_HISTORY_MAX_BYTES} from '../autorun/revisione-preferiti.mjs';
 const at=Date.parse('2026-12-10T09:00:20Z');
 const id='IE00B4L5Y983';
 const sha=raw=>createHash('sha256').update(raw).digest('hex');
@@ -68,4 +68,15 @@ test('history diagnostics recognize the 96 MiB bridge cap and preserve missing c
  const slot=favoritesSlot(at),health={sampleDay:slot.day,samplingMinutes:30,maxBytes:96*1024*1024,at:at-1000,missingCoverage:true,retentionWarning:true,historyStatus:'daily_history_size_limit',lastRecordedAt:at-3600000};
  const current=favoritesHistoryHealth(health,slot,at);assert.equal(current.status,'current');assert.equal(current.missingCoverage,true);assert.equal(current.retentionWarning,true);
  assert.equal(favoritesHistoryHealth({...health,at:at-180000},slot,at).status,'stale');assert.equal(favoritesHistoryHealth({...health,sampleDay:'2026-12-09'},slot,at).status,'unverified');assert.equal(favoritesHistoryHealth(null,slot,at).missingCoverage,null);
+});
+
+test('new authentication failure blocks a still-fresh retained snapshot without refreshing its time',async t=>{
+ const f=await setup(t);await fs.writeFile(path.join(f.privateDir,'favorites-source-health.json'),JSON.stringify({status:'blocked_auth',at:at+1000,observedAt:at+1000,stored:false,retainedLastValidSource:true}));
+ const r=await runFavoritesReview({...f,now:()=>at+1000,capture:()=>{throw Error('must not capture login');},send:async()=>({status:'accepted_by_push_service'}),mirror:async()=>({status:'mount_unverified'})});
+ assert.equal(r.reportStatus,'blocked');assert.equal(r.screenshot,'blocked_auth');const report=JSON.parse(await fs.readFile(path.join(r.slotDirectory,'report.json')));assert.equal(report.reason,'authentication_required');assert.equal(report.inputEvidence.capturedAt,at);assert.equal(report.rankings.ETF.length,0);
+});
+test('old auth event cannot override newer verified source and available health never refreshes old data',async t=>{
+ assert.equal(favoritesSourceHealth({status:'blocked_auth',observedAt:at-1000,at:at-1000},fixture(at),at).blocksCurrentSource,false);
+ const f=await setup(t);await fs.writeFile(path.join(f.privateDir,'favorites-source-health.json'),JSON.stringify({status:'available',at:at+180000,observedAt:at}));
+ const r=await runFavoritesReview({...f,preview:true,now:()=>at+180000});assert.equal(r.reportStatus,'blocked');const report=JSON.parse(await fs.readFile(path.join(r.slotDirectory,'report.json')));assert.equal(report.inputEvidence.capturedAt,at);assert.equal(report.reason,'favorites_membership_stale');
 });

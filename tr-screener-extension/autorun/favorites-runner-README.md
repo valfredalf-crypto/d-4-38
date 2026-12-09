@@ -7,6 +7,10 @@ conserva un campione ogni 30 minuti per lista/slot (massimo 96 MiB al giorno).
 `favorites-history-health.json` espone ritardi, copertura mancante e avvisi di
 conservazione; il runner li include nel rapporto. Il browser è l'unico componente che modifica la
 lista ufficiale. Nessuna API del conto viene chiamata dal runner.
+`favorites-source-health.json` distingue login richiesto e fonte indisponibile:
+un evento più recente della fonte conservata blocca la classifica e lo screenshot,
+senza cambiare l'orario dei vecchi dati. Il recupero richiede una nuova lettura
+valida; una ricevuta di trasporto non rende freschi prezzi scaduti.
 
 ## Installazione e orari
 

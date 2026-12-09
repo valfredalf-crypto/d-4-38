@@ -19,6 +19,12 @@ const clean=value=>String(value??'').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-
 const pct=value=>Number.isFinite(value)?(value>0?'+':'')+value.toFixed(4).replace('.',',')+'%':'non disponibile';
 async function writeAtomic(file,value){const tmp=file+'.'+randomUUID()+'.tmp';try{await fs.writeFile(tmp,value,{mode:0o600,flag:'wx'});await fs.rename(tmp,file);}finally{await fs.unlink(tmp).catch(()=>{});}}
 async function limitedJSON(file,max=FAVORITES_SOURCE_MAX_BYTES){const stat=await fs.stat(file);if(stat.size>max)throw Object.assign(Error('Input troppo grande'),{code:'INPUT_SIZE_LIMIT'});const raw=await fs.readFile(file);return {value:JSON.parse(raw.toString('utf8')),raw,bytes:raw.length,sha256:sha(raw)};}
+export function favoritesSourceHealth(raw,snapshot,asOf){
+ const valid=raw&&['available','blocked_auth','source_unavailable'].includes(raw.status)&&Number.isSafeInteger(raw.at)&&Number.isSafeInteger(raw.observedAt)&&raw.observedAt>=1e12&&raw.observedAt<=raw.at&&raw.at<=asOf+1000;
+ if(!valid)return {status:'unverified',blocksCurrentSource:false};
+ const superseded=Number.isSafeInteger(snapshot?.capturedAt)&&raw.observedAt<snapshot.capturedAt;
+ return {status:superseded?'superseded':raw.status,at:raw.at,observedAt:raw.observedAt,blocksCurrentSource:!superseded&&raw.status!=='available'};
+}
 export function favoritesHistoryHealth(raw,slot,asOf){
  if(!raw||raw.sampleDay!==slot.day||raw.samplingMinutes!==30||raw.maxBytes!==FAVORITES_HISTORY_MAX_BYTES||!Number.isSafeInteger(raw.at)||raw.at>asOf+1000)return {status:'unverified',samplingMinutes:30,maxBytes:FAVORITES_HISTORY_MAX_BYTES,missingCoverage:null,retentionWarning:null};
  return {status:asOf-raw.at<=120000?'current':'stale',sampleDay:raw.sampleDay,at:raw.at,samplingMinutes:30,maxBytes:raw.maxBytes,missingCoverage:raw.missingCoverage===true,retentionWarning:raw.retentionWarning===true,lastRecordedAt:Number.isSafeInteger(raw.lastRecordedAt)?raw.lastRecordedAt:null,historyStatus:clean(raw.historyStatus)};
@@ -125,18 +131,21 @@ export async function runFavoritesReview({directory=nativeRoot,preview=false,now
    try{history=await limitedJSON(historyPath,FAVORITES_HISTORY_MAX_BYTES);}catch(error){historyError=clean(error.code||'invalid_json');}
    let historical=Array.isArray(history?.value)?history.value:[];
    if(history?.value&&!Array.isArray(history.value))historyError='history_schema_invalid';
+   let rawSourceHealth;try{rawSourceHealth=await readJSON(path.join(privateDir,'favorites-source-health.json'));}catch{}
+   const sourceHealth=favoritesSourceHealth(rawSourceHealth,input?.value,asOf);
    const build=engine||(await import('./favorites-observed.mjs')).buildFavoritesReport;
-   report=build({snapshot:input?.value??null,asOf,history:historical});
+   report=build({snapshot:sourceHealth.blocksCurrentSource?null:(input?.value??null),asOf,history:historical});
+   if(sourceHealth.blocksCurrentSource)report.reason=sourceHealth.status==='blocked_auth'?'authentication_required':'source_unavailable';
    report.slotAt=slot.slotAt;report.schedule={...report.schedule,...slot};
    let rawHealth;try{rawHealth=await readJSON(path.join(privateDir,'favorites-history-health.json'));}catch{}
    const historyHealth=favoritesHistoryHealth(rawHealth,slot,asOf);
-   report.inputEvidence={historyHealth,capturedAt:input?.value?.capturedAt??null,membershipAt:input?.value?.favoritesSource?.checkedAt??null,sourceSha256:input?.sha256??null,sourceBytes:input?.bytes??0,historySha256:history?.sha256??null,historyBytes:history?.bytes??0,historySnapshots:historical.length,sourceError,historyError};
+   report.inputEvidence={sourceHealth,historyHealth,capturedAt:input?.value?.capturedAt??null,membershipAt:input?.value?.favoritesSource?.checkedAt??null,sourceSha256:input?.sha256??null,sourceBytes:input?.bytes??0,historySha256:history?.sha256??null,historyBytes:history?.bytes??0,historySnapshots:historical.length,sourceError,historyError};
    if(report.endOfDay){report.endOfDay.coverage={...report.endOfDay.coverage,historySamplingMinutes:30,historyHealthStatus:historyHealth.status,archiveMissingCoverage:historyHealth.missingCoverage,retentionWarning:historyHealth.retentionWarning,historyReadError:historyError};}
    const reasonCounts={};for(const item of report.exclusions||[])reasonCounts[item.reason]=(reasonCounts[item.reason]||0)+1;
    report.baselineStatus=report.status==='blocked'?'fonte_non_verificata':(reasonCounts.baseline_30m_missing||reasonCounts.comparable_30m_baseline_missing)?'attesa_baseline':(report.coverage.comparable30m>0?'disponibile':'nessun_confronto_idoneo');
    const evidencePath=path.join(slotDirectory,'source.json');
    if(input)await writeAtomic(evidencePath,input.raw);
-   report.screenshot=preview?{status:'preview_not_captured'}:report.status==='blocked'?{status:input?.value?.status==='blocked_auth'||input?.value?.favoritesSource?.authenticated===false?'blocked_auth':'panel_unverified'}:await capture({directory,evidencePath,outputPath:path.join(slotDirectory,'preferiti.png')});
+   report.screenshot=preview?{status:'preview_not_captured'}:report.status==='blocked'?{status:sourceHealth.status==='blocked_auth'||input?.value?.status==='blocked_auth'||input?.value?.favoritesSource?.authenticated===false?'blocked_auth':'panel_unverified'}:await capture({directory,evidencePath,outputPath:path.join(slotDirectory,'preferiti.png')});
    const reportBytes=Buffer.from(JSON.stringify(report,null,2)),textBytes=Buffer.from(renderFavoritesReport(report));
    await writeAtomic(path.join(slotDirectory,'report.json'),reportBytes);await writeAtomic(path.join(slotDirectory,'report.txt'),textBytes);
    const files=[{name:'report.json',bytes:reportBytes.length,sha256:sha(reportBytes)},{name:'report.txt',bytes:textBytes.length,sha256:sha(textBytes)}];

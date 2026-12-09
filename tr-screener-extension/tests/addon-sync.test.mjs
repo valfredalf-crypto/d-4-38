@@ -10,7 +10,7 @@ function fixture({waitForHost=false}={}){
  const listeners=[],calls=[],state={'trsort.desktopPortfolioTab':2},responses=[];let now=Date.now();
  const chrome={runtime:{id:main.id,onMessage:{addListener:f=>listeners.push(f)},sendNativeMessage:(host,payload,reply)=>{
   calls.push({host,payload});if(waitForHost)responses.push(reply);else reply({ok:true,stored:true});
- }},storage:{session:{get:async keys=>Object.fromEntries([keys].flat().map(k=>[k,state[k]])),set:async values=>Object.assign(state,values)}},tabs:{onRemoved:{addListener(){}}}};
+ }},storage:{session:{get:async keys=>Object.fromEntries([keys].flat().map(k=>[k,state[k]])),set:async values=>Object.assign(state,values),remove:async key=>delete state[key]}},tabs:{onRemoved:{addListener(){}}}};
  const ctx=vm.createContext({chrome,console,URL,Promise,JSON,Date:class extends Date{static now(){return now;}},Map,Set,setTimeout,clearTimeout});
  ctx.importScripts=file=>vm.runInContext(fs.readFileSync(new URL(file,dir),'utf8'),ctx);
  vm.runInContext(fs.readFileSync(new URL('bg.js',dir),'utf8'),ctx);
@@ -30,20 +30,20 @@ test('native capture requires the extension, board, top frame and exact broker o
 test('oversize capture is rejected before native forwarding',async()=>{const f=fixture(),m=f.raw();m.mobilePortfolio.text='a'.repeat(200000);const r=await f.call(m);assert.equal(f.calls.length,0);assert.equal(r.ok,false);});
 test('managed rich source survives new partial, primary complete, stale, forged and unowned publications',async()=>{
  const f=fixture(),old=f.time();await f.call(f.raw(),managed);f.advance(60000);
- const pre=await f.call({type:'desktopPortfolioPublication',complete:false,positions:4,observedAt:f.time()});assert.equal(pre.allow,false);assert.equal(pre.nextAt,old+300000);
+ const pre=await f.call({type:'desktopPortfolioPublication',complete:false,positions:4,observedAt:f.time()});assert.equal(pre.allow,false);assert.equal(pre.nextAt,old+900001);
  for(const item of [f.raw({quantities:0}),f.raw(),f.raw({cashContext:'other-account-uuid'}),f.raw({time:old-1})]){
   assert.equal((await f.call(item)).stored,false);
  }
  assert.equal((await f.call(f.raw(),{...managed,tab:{id:6}})).stored,false);assert.equal(f.calls.length,1);
- f.advance(240001);const raw=f.raw({quantities:0,cash:false,context:'new-account-context'});assert.equal((await f.call(raw)).stored,true);
+ f.advance(840000);assert.equal((await f.call(f.raw({quantities:0}))).stored,false);f.advance(1);const raw=f.raw({quantities:0,cash:false,context:'new-account-context'});assert.equal((await f.call(raw)).stored,true);
  assert.deepEqual(f.calls.at(-1).payload.mobilePortfolio,raw.mobilePortfolio);
 });
 test('preserve rich primary while companion warms; same-observation retries never extend its expiry',async()=>{
  const f=fixture(),original=f.raw(),old=f.time();await f.call(original);f.advance(60000);
  assert.equal((await f.call(f.raw({quantities:1}),managed)).stored,false);
- await f.call(original);f.advance(240001);
+ await f.call(original);f.advance(840000);assert.equal((await f.call(f.raw({quantities:3}),managed)).stored,false);f.advance(1);
  assert.equal((await f.call(f.raw({quantities:1}),managed)).stored,true);
- assert.equal(f.state['trsort.desktopPortfolioPublication'].observedAt,old+300001);
+ assert.equal(f.state['trsort.desktopPortfolioPublication'].observedAt,old+900001);
 });
 test('partial observations can improve until a complete source is available, with no claim on failed native save',async()=>{
  const f=fixture();await f.call(f.raw({quantities:1,cash:false}),main);
@@ -59,4 +59,15 @@ test('native forwarding rechecks both racing captures and persists priority only
  assert.equal((await f.call({type:'desktopPortfolioPublication',complete:false,positions:4,observedAt:f.time()})).allow,true);
  const strong=f.call(f.raw(),managed),weak=f.call(f.raw({quantities:0}));await new Promise(setImmediate);assert.equal(f.calls.length,1);
  f.responses.shift()({ok:true,stored:true});assert.equal((await strong).stored,true);assert.equal((await weak).stored,false);assert.equal(f.calls.length,1);
+});
+
+test('a confirmed account exit only releases the proof from that publishing tab',async()=>{
+ const f=fixture(),old=f.time();await f.call(f.raw(),managed);f.advance(1000);
+ await f.call({type:'desktopPortfolioScopeEnded'},main);
+ assert.equal((await f.call(f.raw({quantities:0}))).stored,false);
+ await f.call({type:'desktopPortfolioScopeEnded'},{...managed,url:'https://app.traderepublic.com/login'});
+ const partial=f.raw({quantities:0,cash:false,context:'fixture-next-account'});
+ assert.equal((await f.call(partial,managed)).stored,true);
+ assert.equal(f.calls.at(-1).payload.mobilePortfolio.source.collectedAt,old+1000);
+ assert.equal(f.calls.at(-1).payload.mobilePortfolio.cashEUR,null);
 });

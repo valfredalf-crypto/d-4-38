@@ -4,9 +4,10 @@ if(typeof importScripts==='function')importScripts('portfolio-companion-bg.js');
 let esterniQueue = Promise.resolve();
 const PUBLICATION_KEY='trsort.desktopPortfolioPublication';
 const preferSourceFor=5*60000;
+const observationLifetime=15*60000;
 let portfolioQueue=Promise.resolve();
 function freshObservation(value,now) {
-  return Number.isSafeInteger(value) && value>=1e12 && value<=now && now-value<=15*60000;
+  return Number.isSafeInteger(value) && value>=1e12 && value<=now && now-value<=observationLifetime;
 }
 function captureCoverage(raw,now) {
   const source=raw?.source,context=source?.accountContext;
@@ -26,7 +27,11 @@ async function permitPublication(incoming,sender,now) {
   const marked=visitKind(sender.url)==='marked';
   if(marked && state[COMPANION_KEY]!==sender.tab.id)return {allow:false,pushStatus:'unmanaged_companion'};
   const current={...incoming,managed:marked,tabId:sender.tab.id};
-  const prior=state[PUBLICATION_KEY],nextAt=prior?.qualityAt+preferSourceFor;
+  const prior=state[PUBLICATION_KEY];
+ const retainingComplete=prior?.complete && !current.complete;
+ // Keep the original complete acquisition until its oldest genuine cash,
+ // quantity, or portfolio observation expires. A resend cannot renew it.
+ const nextAt=prior?.qualityAt+(retainingComplete?observationLifetime+1:preferSourceFor);
   if(prior && incoming.observedAt<prior.observedAt)return {allow:false,pushStatus:'older_source'};
   if(prior && nextAt>now) {
     const completeHeld=prior.complete && (!current.complete ||
@@ -51,6 +56,18 @@ async function publishPortfolio(msg,sender) {
   return result;
 }
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if(msg?.type==='desktopPortfolioScopeEnded'){
+    if(sender?.id!==chrome.runtime.id || !['login','board','marked'].includes(visitKind(sender.url)) ||
+      sender.frameId!==0 || !Number.isInteger(sender.tab?.id))return false;
+    const clear=portfolioQueue.then(async()=>{
+      const state=await chrome.storage.session.get(PUBLICATION_KEY);
+      // Only the tab that published the prior proof may release it. The
+      // historical snapshot keeps its own time; no data are inherited.
+      if(state[PUBLICATION_KEY]?.tabId===sender.tab.id)await chrome.storage.session.remove(PUBLICATION_KEY);
+    });
+    portfolioQueue=clear.catch(()=>{});
+    clear.then(()=>reply({ok:true}),()=>reply({ok:false}));return true;
+  }
   // Isolated, read-only capture of the visible portfolio; no page-world message bridge.
   if(msg?.mobilePortfolio?.kind==='tr-portfolio-dom-v1' || msg?.type==='desktopPortfolioPublication') {
     if(sender?.id!==chrome.runtime.id || !boardURL(sender.url) || sender.frameId!==0 || !Number.isInteger(sender.tab?.id))return false;

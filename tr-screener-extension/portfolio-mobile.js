@@ -217,11 +217,16 @@ async function companionTick(){
   }
   return;
  }
+ if(!/^\/boards\//.test(location.pathname)){
+  if(managed){endPublishedScope();managed=false;resetContext();}
+  return;
+ }
  if(!managed){
   companionPhase('loaded');
   try{managed=(await chrome.runtime.sendMessage({type:'isDesktopPortfolio'}))?.managed===true;}catch{}
  }
  if(!managed){companionPhase('unmanaged');return;}
+ releaseMissingDetail(Date.now());
  const age=Date.now()-managedStartedAt;
  const withinPass=lastPortfolio?.positions.some(p=>!details.has(p.id)) && age<7*60000;
  if(age>=5*60000 && !pendingDetail && !withinPass && navigator.onLine){
@@ -247,12 +252,16 @@ function resetContext(){
  contextId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
  lastCash=null;lastPortfolio=null;lastSignature='';lastSentSignature='';lastSentAt=0;lastSentDetailCount=0;pendingDetail=null;attemptedDetails.clear();details.clear();
 }
+function endPublishedScope(){
+ try{chrome.runtime.sendMessage({type:'desktopPortfolioScopeEnded'}).catch(()=>{});}catch{}
+}
 function accountContext(){
  const path=location.origin+location.pathname;
  // If the app exposes an account marker, any transition, including its
  // removal, invalidates earlier observations from this document.
  const markers=new Set([...document.querySelectorAll('[data-account-id]')].map(e=>e.getAttribute('data-account-id')).filter(Boolean));
  const marker=markers.size===1?[...markers][0]:null;
+ if(contextId && (marker!==contextMarker || markers.size>1))endPublishedScope();
  if(!contextId || path!==contextPath || marker!==contextMarker)resetContext();
  contextPath=path;contextMarker=marker;
  if(!/^\/boards\//.test(location.pathname) || markers.size>1){resetContext();return null;}
@@ -260,7 +269,10 @@ function accountContext(){
 }
 document.addEventListener('click',event=>{
  const target=event.target?.closest?.('button,[role="button"],[role="menuitem"],a');
- if(target && [...labelOf(target),simplify(target.innerText)].some(s=>/^(?:profilo|account|cambia (?:conto|account)|esci|logout|sign out|switch account)$/i.test(s)))resetContext();
+ if(!target)return;
+ const labels=[...labelOf(target),simplify(target.innerText)];
+ if(labels.some(s=>/^(?:cambia (?:conto|account)|esci|logout|sign out|switch account)$/i.test(s))){endPublishedScope();resetContext();}
+ else if(labels.some(s=>/^(?:profilo|account)$/i.test(s)))resetContext();
 },true);
 if(typeof window!=='undefined'){
  window.addEventListener('pagehide',resetContext);
@@ -309,6 +321,14 @@ function observePositionDetail(now){
  if(!detail)return;
  const prior=details.get(detail.id);
  if(!prior || prior.quantity!==detail.quantity || prior.avgPurchaseUIEUR!==detail.avgPurchaseUIEUR || now-prior.at>60000)details.set(detail.id,{...detail,at:now});
+}
+function releaseMissingDetail(now){
+ if(!pendingDetail || now-pendingDetail.openedAt<12000)return;
+ const stillOpen=[...document.querySelectorAll('.profileWidgetsDrawer__overlay,.portfolioPositionDetailPanel__headerBlock')].some(visible);
+ if(stillOpen)return;
+ // A vanished drawer (including session expiry) cannot supply a quantity.
+ // Release its pending row so the next authenticated pass can start afresh.
+ attemptedDetails.set(pendingDetail.id,now);pendingDetail=null;selectedPosition=null;lastAction='';lastOpenedAt=0;
 }
 function managedDetailStep(now,view){
  if(!managed || !lastPortfolio?.portfolioComplete || now-lastPortfolio.source.collectedAt>MAX_AGE)return;
@@ -390,6 +410,7 @@ async function capture(){
   });
  }catch{/* Next observed DOM change may restore a supported shape. Missing data are never synthesized. */}finally{busy=false;}
 }
+if(typeof location!=='undefined' && /^\/(?:login|auth)(?:\/|$)/.test(location.pathname))endPublishedScope();
 setInterval(capture,2000);document.addEventListener('visibilitychange',capture);capture();
 
 })();

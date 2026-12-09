@@ -4,6 +4,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const periods=new Map([[7,'7 giorni'],[91,'3 mesi'],[365,'1 anno']]);
+const targetPeriods=new Map([['1m','1 mese'],['6m','6 mesi'],['1y','1 anno'],['3y','3 anni']]);
 const amount=new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR'});
 const probability=new Intl.NumberFormat('it-IT',{style:'percent',maximumFractionDigits:2});
 const stamp=new Intl.DateTimeFormat('it-IT',{timeZone:'Europe/Rome',dateStyle:'short',timeStyle:'medium'});
@@ -49,6 +50,17 @@ export function formatPortfolioReport(snapshot,review){
       (r.quantityKnown?'':' Quantità vendibile da verificare.')+
       (r.saleVenueConfirmed===false?' Sede di vendita sul conto da confermare.':'')+
       (r.cashReserveTargetMet===false?' Riserva del 5% non raggiunta in tutte le ipotesi fiscali.':''));
+     if(Array.isArray(r.targetPerformance)){
+      add('   Guadagno netto cumulato del solo titolo acquistato, per '+r.buyQty+' unità. Capitale impiegato incluso il costo di acquisto.');
+      for(const [key,duration] of targetPeriods){
+       const row=r.targetPerformance.find(x=>x.horizon===key);
+       if(row?.status==='available' && [row.netEUR,row.netPct,row.capitalEUR].every(Number.isFinite)){
+        add('   '+duration+' · '+eur(row.netEUR)+' ('+pct(row.netPct/100)+') su '+eur(row.capitalEUR)+', decimo percentile '+eur(row.p10EUR)+'.');
+       }else{
+        add('   '+duration+' · stima indisponibile. '+clean(row?.reason||'Storico o prezzi insufficienti per questo orizzonte.'));
+       }
+      }
+     }
     });
    }
   }

@@ -12,21 +12,19 @@ test('each proposal uses the paired euros and preserves a negative switch advant
  const rows=formatProposalTerms(proposal);
  assert.equal(rows.length,5);
  for(const line of rows){
-  assert.match(line,/nuovo titolo 22,00/);
-  assert.match(line,/mantieni 25,00/);
-  assert.match(line,/cambia 20,00/);
-  assert.match(line,/differenza -5,00/);
-  assert.match(line,/da -8,00.*a -2,00/);
+  assert.match(line,/mantenendo 25,00/);
+  assert.match(line,/cambio 20,00/);
+  assert.match(line,/in più\/in meno -5,00/);
+  assert.doesNotMatch(line,/22,00/);
  }
  assert.match(rows[1],/^3 mesi/);assert.match(rows[4],/esplorativa/);
 });
-test('a missing or inconsistent paired forecast preserves target and explicit coverage',()=>{
+test('a missing or inconsistent paired forecast preserves explicit coverage without inventing a funded result',()=>{
  const p=structuredClone(proposal);delete p.targetPerformance[1].comparison;
  p.targetPerformance[2].comparison.deltaEUR=100;
  const rows=formatProposalTerms(p);
  for(const i of [1,2]){
-  assert.match(rows[i],/nuovo titolo 22,00/);
-  assert.match(rows[i],/confronto con il titolo attuale indisponibile/);
+  assert.match(rows[i],/guadagno del cambio e differenza indisponibili/);
   assert.doesNotMatch(rows[i],/differenza 100/);
  }
  assert.equal(formatProposalTerms({}).length,5);

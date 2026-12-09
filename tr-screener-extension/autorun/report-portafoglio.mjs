@@ -23,20 +23,15 @@ export function formatProposalTerms(scenario,{compact=false}={}){
   const hasTarget=row?.status==='available' && Number.isFinite(row.netEUR);
   const hasPair=c?.status==='available' && [c.holdNetEUR,c.switchNetEUR,c.deltaEUR].every(Number.isFinite) &&
    Math.abs(c.switchNetEUR-c.holdNetEUR-c.deltaEUR)<=.031;
-  const target=hasTarget?(compact?eur(row.netEUR):estimate(row.netEUR,row.netPct)):'indisponibile';
-  let line=label+' · nuovo titolo '+target;
+  let line=label;
   if(hasPair){
-   line+=' · mantieni '+(compact?eur(c.holdNetEUR):estimate(c.holdNetEUR,c.holdNetPct))+
-    ' · cambia '+(compact?eur(c.switchNetEUR):estimate(c.switchNetEUR,c.switchNetPct))+
-    ' · differenza '+signedEUR(c.deltaEUR)+(compact||!Number.isFinite(c.deltaPct)?'':' ('+pct(c.deltaPct/100)+')');
-   if(!compact && c.taxBasisKnown===false && [c.deltaMinEUR,c.deltaMaxEUR].every(Number.isFinite)){
-    line+=' · differenza secondo il costo fiscale da '+signedEUR(c.deltaMinEUR)+' a '+signedEUR(c.deltaMaxEUR);
-   }
-   if(!compact && [c.holdP10EUR,c.switchP10EUR].every(Number.isFinite))line+=' · decimo percentile mantieni '+eur(c.holdP10EUR)+', cambia '+eur(c.switchP10EUR);
+   line+=' · guadagno netto con il cambio '+estimate(c.switchNetEUR,c.switchNetPct)+
+    ' · mantenendo '+estimate(c.holdNetEUR,c.holdNetPct)+
+    ' · in più/in meno '+signedEUR(c.deltaEUR)+(Number.isFinite(c.deltaPct)?' ('+pct(c.deltaPct/100)+')':'');
   }else{
-   if(c?.heldStatus==='available' && Number.isFinite(c.holdNetEUR))line+=' · mantieni '+eur(c.holdNetEUR);
-   line+=' · confronto con il titolo attuale indisponibile';
-   if(!compact)line+=' · '+clean(c?.reason||row?.reason||'La revisione non contiene una stima confrontabile per questa durata.');
+   if(c?.heldStatus==='available' && Number.isFinite(c.holdNetEUR))line+=' · mantenendo '+estimate(c.holdNetEUR,c.holdNetPct);
+   line+=' · guadagno del cambio e differenza indisponibili';
+   if(!compact)line+=' · '+clean(c?.targetReason||c?.heldReason||c?.reason||row?.reason||'La revisione non contiene una stima confrontabile per questa durata.');
   }
   if(key==='3y' && (hasTarget||hasPair||c?.heldStatus==='available')){
    line+=' · stima esplorativa';
@@ -89,7 +84,7 @@ export function formatPortfolioReport(snapshot,review){
       add('   Capitale liberato dalla vendita '+eur(r.saleProceedsEUR)+' dopo '+eur(r.saleFeeEUR)+' di commissione e '+eur(r.saleTaxEUR)+' di imposta stimata. Reinvestiti '+eur(r.buyCapitalEUR)+' inclusa commissione di acquisto. Residuo della vendita '+eur(r.residualCashEUR)+'.');
       if(!r.taxBasisKnown && [r.saleProceedsMinEUR,r.saleProceedsMaxEUR].every(Number.isFinite))add('   In base al costo fiscale, il ricavo netto della vendita può variare da '+eur(r.saleProceedsMinEUR)+' a '+eur(r.saleProceedsMaxEUR)+'.');
      }
-     add('   Guadagni netti attesi in euro sulle quote indicate. Il cambio include il residuo della vendita. La percentuale del nuovo titolo si riferisce al costo delle quote acquistate. Le percentuali di mantenimento, cambio e differenza usano la base di confronto indicata.');
+     add('   Guadagni netti dopo imposte e costi di vendita e acquisto, compresa la liquidità residua. Tutte le percentuali tra parentesi sono sul valore delle quote del titolo da vendere.');
      const pair=r.targetPerformance?.find(item=>item?.comparison?.status==='available')?.comparison;
      if(pair) add('   Base di confronto '+eur(pair.baseEUR)+'. Prezzo del titolo attuale del '+when(pair.fromQuoteAt)+' e del nuovo titolo del '+when(pair.toQuoteAt)+' (Roma).');
      add(...formatProposalTerms(r).map(line=>'   '+line));

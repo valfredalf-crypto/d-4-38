@@ -581,7 +581,9 @@
     const bidAt = number(ticker.bid && ticker.bid.time), askAt = number(ticker.ask && ticker.ask.time);
     if (!(bid > 0) || !(ask >= bid) || !(bidAt > 1e12) || !(askAt > 1e12) || Math.max(bidAt, askAt) > now + 60000) return;
     let meta = pgQuoteMetadata.get(isin);
-    if (!meta || now - meta.t > 6 * 3600e3) {
+    const metaCurrency = meta && meta.payload ? cryptoCurrencyEvidence([['homeInstrumentExchange', meta.payload]]) : null;
+    const metaTTL = metaCurrency && metaCurrency.currency ? 6 * 3600e3 : 30000;
+    if (!meta || now - meta.t > metaTTL) {
       const direct = cryptoCurrencyEvidence([['ticker.bid', ticker.bid], ['ticker.ask', ticker.ask], ['ticker', ticker]]);
       if (!direct.currency) {
         const home = await q({ type: 'homeInstrumentExchange', id: isin }, 4000);
@@ -2934,7 +2936,7 @@
     selBar();
     return true;
   }
-  window.__trsortNetUi = { version: 'netmean-live-quality-5.3.2', capital: () => PG_CAP };
+  window.__trsortNetUi = { version: 'netmean-live-quality-5.3.3', capital: () => PG_CAP };
   const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
   // Cella: media netta in % ed euro, probabilita sullo stesso payoff e mediana distinta.
   const pgTxt = (z) => fmtN(z.g) + '% · ' + pgEur(z.g) + ' · prob. ' + fmtN(z.v).replace('+', '') + '% · mediana ' + fmtN(z.median) + '%';
@@ -8726,8 +8728,12 @@
     for (const [source, payload] of entries) for (const field of ['currencyId', 'currency']) {
       const raw = payload && payload[field];
       if (raw === undefined || raw === null) continue;
-      if (typeof raw !== 'string' || !/^[A-Z]{3}$/.test(raw.trim().toUpperCase())) { invalid = true; continue; }
-      const value = raw.trim().toUpperCase(); fields.push({ source, field, value }); currencies.add(value);
+      // Observed native homeInstrumentExchange schema (09/12/2026): currency:{id:'EUR',name:...}.
+      // This metadata is admitted only by the caller's exact ISIN + exchange match.
+      const nested = field === 'currency' && typeof raw === 'object' && !Array.isArray(raw);
+      const code = nested ? raw.id : raw;
+      if (typeof code !== 'string' || !/^[A-Z]{3}$/.test(code.trim().toUpperCase())) { invalid = true; continue; }
+      const value = code.trim().toUpperCase(); fields.push({ source, field: nested ? 'currency.id' : field, value }); currencies.add(value);
     }
     return { currency: !invalid && currencies.size === 1 ? [...currencies][0] : null, fields, conflict: invalid || currencies.size > 1 };
   }

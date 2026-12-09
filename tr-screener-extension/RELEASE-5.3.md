@@ -1,5 +1,11 @@
 # Note di rilascio
 
+## 5.3.3 — valuta nella risposta nativa
+
+La risposta osservata homeInstrumentExchange usa anche `currency: {id: "EUR"}`. Il lettore riconosce questa forma mantenendo il vincolo alla stessa sede di negoziazione; dati contraddittori o incompleti restano n.d. I metadati negativi si riprovano dopo 30 secondi, senza aspettare sei ore.
+
+Quattro nuove fixture minime prive di payload personali portano la suite a 146 test superati; regressioni dati e verifiche sintattiche superate. Nessun aggiornamento del modello finanziario o dei dati dell’account.
+
 ## 5.3.2 — quotazioni eseguibili e indicatori espliciti
 
 Le classifiche Selezione 2 usano bid/ask EUR recenti e coerenti, ricalcolo a lotti e scadenza delle quotazioni. Sono disponibili quattro proiezioni cumulative del prezzo, distinte dal netto, e colonne di rischio osservato e qualità dei dati. Convenienza e rapporto guadagno/perdita separano valore visualizzato, componenti e chiavi di ordinamento nell’export. Le ipotesi fiscali sono esplicite; i dati insufficienti restano n.d.

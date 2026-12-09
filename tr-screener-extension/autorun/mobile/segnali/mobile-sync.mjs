@@ -138,6 +138,18 @@ export async function acquireCaptureLock(privateDir,now=Date.now(),name='sync.lo
   try{return await create();}catch(e){if(e.code==='EEXIST')return null;throw e;}
  }finally{await guard.close();await fs.unlink(recovery).catch(()=>{});}
 }
+export function includesFundedComparison(snapshot) {
+  if (!Number.isFinite(snapshot.cashEUR)) return false;
+  const terms = [30,91,183,365,1095];
+  return (snapshot.reallocation?.byPosition || []).some(position =>
+    (position.horizons || []).some(group => (group.scenarios || []).some(row => {
+      const table = row.targetPerformance || [];
+      return row.fromId === position.fromId && row.toId !== row.fromId &&
+        table.length === terms.length && terms.every(term => table.some(point => point.horizonDays === term)) &&
+        table.some(point => point.comparison?.status === 'available');
+    })));
+}
+
 export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now(),force=false,screenReport,switchInputs}={}){
   const root=path.resolve(privatePushDirectory),cache=path.join(root,'data','cache');
   let config;try{config=JSON.parse(await fs.readFile(path.join(cache,'push-segnali-target.json'),'utf8'));}catch{throw new Error('Telefono TR Segnali da verificare: nessun dato finanziario inviato');}
@@ -166,7 +178,9 @@ export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now
     (cashHash && cashHash!==state.cashHash));
   const refreshDue=sameTarget && sourceAt>state.sourceAt && now-state.sourceAt>=10*60000;
   const firstScreenDelivery=sameTarget && state.screenRanksDelivered!==true && prepared.snapshot.rankings.length>0;
-  if(!force && sameTarget && state.schema===2 && !structural && !refreshDue && !firstScreenDelivery){
+  const hasFundedComparison=includesFundedComparison(prepared.snapshot);
+  const firstFundedDelivery=sameTarget && state.fundedComparisonVersion!==1 && hasFundedComparison;
+  if(!force && sameTarget && state.schema===2 && !structural && !refreshDue && !firstScreenDelivery && !firstFundedDelivery){
     if(state.contentHash===contentHash)return {status:'unchanged',sent:0,channel:'segnali',deviceReceiptVerified:false};
     if(now-state.sentAt<5*60000)return {status:'throttled',sent:0,nextAt:state.sentAt+5*60000,channel:'segnali',deviceReceiptVerified:false};
   }
@@ -204,7 +218,7 @@ export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now
   const complete=queue.next===queue.messages.length;
   if(complete){
     for(const id of Object.keys(members))if(!members[id] && previousMembers[id])members[id]=previousMembers[id];
-    const next={schema:2,sentAt:now,sourceAt,contentHash,snapshotId:queue.messages.find(m=>m.kind===TRANSFER_KIND)?.id??summary.id,endpointHash,membershipHash,members,screenRanksDelivered:(sameTarget && state.screenRanksDelivered===true)||prepared.snapshot.rankings.length>0,rankingsIncluded:prepared.snapshot.rankings.length,cashHash:cashHash || (sameTarget?state.cashHash:null) || null};
+    const next={schema:2,sentAt:now,sourceAt,contentHash,fundedComparisonVersion:hasFundedComparison || (sameTarget && state.fundedComparisonVersion===1)?1:0,snapshotId:queue.messages.find(m=>m.kind===TRANSFER_KIND)?.id??summary.id,endpointHash,membershipHash,members,screenRanksDelivered:(sameTarget && state.screenRanksDelivered===true)||prepared.snapshot.rankings.length>0,rankingsIncluded:prepared.snapshot.rankings.length,cashHash:cashHash || (sameTarget?state.cashHash:null) || null};
     const tmp=stateFile+'.'+process.pid+'.'+randomUUID()+'.tmp';
     try{await fs.writeFile(tmp,JSON.stringify(next),{mode:0o600,flag:'wx'});await fs.rename(tmp,stateFile);}
     finally{await fs.unlink(tmp).catch(()=>{});}

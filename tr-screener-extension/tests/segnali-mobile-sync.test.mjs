@@ -115,3 +115,15 @@ test('quote-side refresh reuses the actual portfolio timestamp and delivers the 
  assert.equal((await updateScreenSnapshot(native,report,at)).pushStatus,'unchanged');
  assert.equal((await updateScreenSnapshot(native,report,at+900001)).pushStatus,'source_expired');
 });
+
+test('first funded delivery needs a live comparison, all five terms and observed cash',async()=>{
+ const {includesFundedComparison}=await import('../autorun/mobile/segnali/mobile-sync.mjs');
+ const points=[30,91,183,365,1095].map(horizonDays=>({horizonDays,comparison:{status:'unavailable'}}));
+ const row={fromId:'FROM',toId:'TO',targetPerformance:points};
+ const group={scenarios:[row]},snapshot={cashEUR:-.03,reallocation:{byPosition:[{fromId:'FROM',horizons:[group]}]}};
+ assert.equal(includesFundedComparison(snapshot),false);
+ points[1].comparison.status='available';assert.equal(includesFundedComparison(snapshot),true);
+ snapshot.cashEUR=null;assert.equal(includesFundedComparison(snapshot),false);snapshot.cashEUR=0;
+ group.scenarios=[];group.lastComparison={scenarios:[row]};assert.equal(includesFundedComparison(snapshot),false);
+ group.scenarios=[row];points.pop();assert.equal(includesFundedComparison(snapshot),false);
+});

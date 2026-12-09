@@ -2,11 +2,63 @@ if(typeof importScripts==='function')importScripts('portfolio-companion-bg.js');
 // Service worker: inoltra gli avvisi portafoglio della pagina Trade Republic all'host locale it.trsort.push,
 // che li spedisce al telefono (app TR Segnali). Accetta solo messaggi dalle pagine app.traderepublic.com.
 let esterniQueue = Promise.resolve();
+const PUBLICATION_KEY='trsort.desktopPortfolioPublication';
+const preferSourceFor=5*60000;
+let portfolioQueue=Promise.resolve();
+function freshObservation(value,now) {
+  return Number.isSafeInteger(value) && value>=1e12 && value<=now && now-value<=15*60000;
+}
+function captureCoverage(raw,now) {
+  const source=raw?.source,context=source?.accountContext;
+  if(!Array.isArray(raw?.positions) || !source?.portfolioWidgetComplete) return null;
+  const contextValid=typeof context==='string' && /^[A-Za-z0-9_-]{16,128}$/.test(context);
+  const cashVerified=contextValid && context===raw.cashAccountContext && Number.isFinite(raw.cashEUR) && freshObservation(raw.cashObservedAt,now);
+  const quantities=raw.positions.filter(p=>Number.isFinite(p?.quantity) && p.quantity>=0 && freshObservation(p.quantityObservedAt,now));
+  const complete=cashVerified && quantities.length===raw.positions.length;
+  // Expiry follows the actual observations even if the same source is resent.
+  const qualityAt=Math.min(source.collectedAt,...quantities.map(p=>p.quantityObservedAt),cashVerified?raw.cashObservedAt:Infinity);
+  return {complete,observedAt:source.collectedAt,qualityAt,positions:raw.positions.length,quantityCount:quantities.length,cashVerified};
+}
+async function permitPublication(incoming,sender,now) {
+  if(!incoming || typeof incoming.complete!=='boolean' || !Number.isSafeInteger(incoming.positions) || incoming.positions<0 || incoming.positions>500 ||
+     !freshObservation(incoming.observedAt,now))return {allow:false,pushStatus:'source_expired'};
+  const state=await chrome.storage.session.get([COMPANION_KEY,PUBLICATION_KEY]);
+  const marked=visitKind(sender.url)==='marked';
+  if(marked && state[COMPANION_KEY]!==sender.tab.id)return {allow:false,pushStatus:'unmanaged_companion'};
+  const current={...incoming,managed:marked,tabId:sender.tab.id};
+  const prior=state[PUBLICATION_KEY],nextAt=prior?.qualityAt+preferSourceFor;
+  if(prior && incoming.observedAt<prior.observedAt)return {allow:false,pushStatus:'older_source'};
+  if(prior && nextAt>now) {
+    const completeHeld=prior.complete && (!current.complete ||
+      (prior.managed && state[COMPANION_KEY]===prior.tabId && !current.managed));
+    const knownCoverage=Number.isSafeInteger(current.quantityCount) && typeof current.cashVerified==='boolean';
+    const partialHeld=!prior.complete && !current.complete && knownCoverage &&
+      current.quantityCount+Number(current.cashVerified)<prior.quantityCount+Number(prior.cashVerified);
+    if(completeHeld || partialHeld)return {allow:false,pushStatus:'richer_source_retained',nextAt};
+  }
+  return {allow:true,meta:current};
+}
+async function publishPortfolio(msg,sender) {
+  const now=Date.now(),raw=msg.mobilePortfolio;
+  const quality=raw?captureCoverage(raw,now):msg;
+  const {meta,...verdict}=await permitPublication(quality,sender,now);
+  if(!raw || !verdict.allow)return {...verdict,stored:false};
+  const result=await new Promise(resolve=>chrome.runtime.sendNativeMessage('it.trsort.push',{mobilePortfolio:raw},r=>{
+    const error=chrome.runtime.lastError;
+    resolve(error?{ok:false,err:error.message}:r || {ok:false,err:'nessuna risposta'});
+  }));
+  if(result.stored===true)await chrome.storage.session.set({[PUBLICATION_KEY]:meta});
+  return result;
+}
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   // Isolated, read-only capture of the visible portfolio; no page-world message bridge.
-  if(msg?.mobilePortfolio?.kind==='tr-portfolio-dom-v1' && sender?.id===chrome.runtime.id && String(sender.url || '').startsWith('https://app.traderepublic.com/')) {
-    if(JSON.stringify(msg.mobilePortfolio).length>200000){reply({ok:false,err:'cattura troppo grande'});return false;}
-    chrome.runtime.sendNativeMessage('it.trsort.push',{mobilePortfolio:msg.mobilePortfolio},r=>{const e=chrome.runtime.lastError;reply(e?{ok:false,err:e.message}:r || {ok:false,err:'nessuna risposta'});});
+  if(msg?.mobilePortfolio?.kind==='tr-portfolio-dom-v1' || msg?.type==='desktopPortfolioPublication') {
+    if(sender?.id!==chrome.runtime.id || !boardURL(sender.url) || sender.frameId!==0 || !Number.isInteger(sender.tab?.id))return false;
+    if(msg.mobilePortfolio && JSON.stringify(msg.mobilePortfolio).length>200000){reply({ok:false,err:'cattura troppo grande'});return false;}
+    const run=()=>publishPortfolio(msg,sender);
+    const pending=portfolioQueue.then(run);
+    portfolioQueue=pending.catch(()=>{});
+    pending.then(reply,error=>reply({ok:false,allow:false,err:String(error?.message || error)}));
     return true;
   }
   // verifica automatica dell'app (ogni 30 minuti): all'host locale, che scrive il log e avvisa se ci sono errori

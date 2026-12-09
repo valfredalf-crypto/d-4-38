@@ -122,10 +122,15 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
   if(!url && !(kind==='login' && msg.type==='isDesktopPortfolio')) return false;
   if(msg.type==='desktopPortfolioPhase'){
     const marked=new URL(sender.url).searchParams.get('tr-segnali-sync')==='1';
-    if(marked && ['loaded','waiting_header','opening_investimenti','opening_widget','opening_conto_titoli','portfolio_visible','reconciliation_pending','captured','unmanaged'].includes(msg.phase)){
-      recordPhase('companion',msg.phase);
-    }
-    reply({ok:marked});return false;
+    if(!marked){reply({ok:false});return false;}
+    chrome.storage.session.get(COMPANION_KEY).then(state=>{
+      const owner=state[COMPANION_KEY]===sender.tab.id;
+      if(owner && ['loaded','waiting_header','opening_investimenti','opening_widget','opening_conto_titoli','portfolio_visible','reconciliation_pending','captured','unmanaged'].includes(msg.phase)){
+        recordPhase('companion',msg.phase);
+      }
+      reply({ok:owner});
+    },()=>reply({ok:false}));
+    return true;
   }
   if(msg.type==='isDesktopPortfolio'){
     withOwnership(async()=>{

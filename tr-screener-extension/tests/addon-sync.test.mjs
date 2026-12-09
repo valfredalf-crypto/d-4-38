@@ -1,6 +1,62 @@
-import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
 const dir=new URL('../',import.meta.url);
-function fixture(){let listener;const calls=[],chrome={runtime:{id:'fixture-extension',lastError:null,onMessage:{addListener:f=>listener=f},sendNativeMessage:(...a)=>{calls.push(a);a[2]({ok:true});}},storage:{local:{get(){},set(){}}}};vm.runInNewContext(fs.readFileSync(new URL('bg.js',dir),'utf8'),{chrome,console,URL,Promise,JSON,Date,Map,Set,setTimeout});return{calls,call:(msg,sender)=>{let response;const keep=listener(msg,sender,r=>response=r);return{keep,response};}};}
+const base='https://app.traderepublic.com/boards/00000000-0000-0000-0000-000000000001';
+const main={id:'fixture-extension',url:base,tab:{id:1},frameId:0};
+const managed={...main,url:base+'?tr-segnali-sync=1',tab:{id:2}};
+function fixture({waitForHost=false}={}){
+ const listeners=[],calls=[],state={'trsort.desktopPortfolioTab':2},responses=[];let now=Date.now();
+ const chrome={runtime:{id:main.id,onMessage:{addListener:f=>listeners.push(f)},sendNativeMessage:(host,payload,reply)=>{
+  calls.push({host,payload});if(waitForHost)responses.push(reply);else reply({ok:true,stored:true});
+ }},storage:{session:{get:async keys=>Object.fromEntries([keys].flat().map(k=>[k,state[k]])),set:async values=>Object.assign(state,values)}},tabs:{onRemoved:{addListener(){}}}};
+ const ctx=vm.createContext({chrome,console,URL,Promise,JSON,Date:class extends Date{static now(){return now;}},Map,Set,setTimeout,clearTimeout});
+ ctx.importScripts=file=>vm.runInContext(fs.readFileSync(new URL(file,dir),'utf8'),ctx);
+ vm.runInContext(fs.readFileSync(new URL('bg.js',dir),'utf8'),ctx);
+ const call=(msg,sender=main)=>new Promise(resolve=>{let keep=false;for(const listener of listeners)if(listener(msg,sender,resolve))keep=true;if(!keep)resolve(null);});
+ function raw({time=now,detailAt=time,quantities=4,cash=true,context='test-context-same-doc',cashContext=context}={}){
+  return {mobilePortfolio:{kind:'tr-portfolio-dom-v1',source:{collectedAt:time,accountContext:context,portfolioWidgetComplete:true},
+   positions:Array.from({length:4},(_,i)=>({id:'fixture-'+i,quantity:i<quantities?1:null,quantityObservedAt:i<quantities?detailAt:null})),
+   cashEUR:cash?0:null,cashObservedAt:cash?detailAt:null,cashAccountContext:cashContext}};
+ }
+ return {call,calls,state,raw,responses,advance:ms=>now+=ms,time:()=>now};
+}
 test('add-on retains exact permission list and existing broker origin',()=>{const m=JSON.parse(fs.readFileSync(new URL('manifest.json',dir)));assert.deepEqual(m.permissions,['storage','nativeMessaging']);assert.equal(m.host_permissions,undefined);for(const s of m.content_scripts)assert.deepEqual(s.matches,['https://app.traderepublic.com/*']);const mobile=m.content_scripts.find(x=>x.js.includes('portfolio-mobile.js'));assert.ok(!mobile.world||mobile.world==='ISOLATED');});
-test('native capture requires own extension sender and exact broker origin prefix',()=>{for(const sender of[{id:'other',url:'https://app.traderepublic.com/'},{id:'fixture-extension',url:'https://app.traderepublic.com.evil.invalid/'},{id:'fixture-extension',url:'http://app.traderepublic.com/'},{}]){const f=fixture();f.call({mobilePortfolio:{kind:'tr-portfolio-dom-v1'}},sender);assert.equal(f.calls.length,0);}const f=fixture(),r=f.call({mobilePortfolio:{kind:'tr-portfolio-dom-v1'}},{id:'fixture-extension',url:'https://app.traderepublic.com/boards/example'});assert.equal(f.calls.length,1);assert.equal(f.calls[0][0],'it.trsort.push');assert.equal(r.keep,true);});
-test('oversize capture is rejected before native forwarding',()=>{const f=fixture(),r=f.call({mobilePortfolio:{kind:'tr-portfolio-dom-v1',text:'a'.repeat(200000)}},{id:'fixture-extension',url:'https://app.traderepublic.com/'});assert.equal(f.calls.length,0);assert.equal(r.response.ok,false);});
+test('native capture requires the extension, board, top frame and exact broker origin',async()=>{
+ const f=fixture();for(const sender of [{...main,id:'other'},{...main,url:base.replace('.com/','.com.evil.invalid/')},{...main,url:base.replace('https:','http:')},{...main,frameId:3},{}])await f.call(f.raw(),sender);
+ assert.equal(f.calls.length,0);const original=f.raw();assert.equal((await f.call(original)).stored,true);assert.equal(f.calls.length,1);assert.equal(f.calls[0].host,'it.trsort.push');assert.deepEqual(f.calls[0].payload.mobilePortfolio,original.mobilePortfolio);
+});
+test('oversize capture is rejected before native forwarding',async()=>{const f=fixture(),m=f.raw();m.mobilePortfolio.text='a'.repeat(200000);const r=await f.call(m);assert.equal(f.calls.length,0);assert.equal(r.ok,false);});
+test('managed rich source survives new partial, primary complete, stale, forged and unowned publications',async()=>{
+ const f=fixture(),old=f.time();await f.call(f.raw(),managed);f.advance(60000);
+ const pre=await f.call({type:'desktopPortfolioPublication',complete:false,positions:4,observedAt:f.time()});assert.equal(pre.allow,false);assert.equal(pre.nextAt,old+300000);
+ for(const item of [f.raw({quantities:0}),f.raw(),f.raw({cashContext:'other-account-uuid'}),f.raw({time:old-1})]){
+  assert.equal((await f.call(item)).stored,false);
+ }
+ assert.equal((await f.call(f.raw(),{...managed,tab:{id:6}})).stored,false);assert.equal(f.calls.length,1);
+ f.advance(240001);const raw=f.raw({quantities:0,cash:false,context:'new-account-context'});assert.equal((await f.call(raw)).stored,true);
+ assert.deepEqual(f.calls.at(-1).payload.mobilePortfolio,raw.mobilePortfolio);
+});
+test('preserve rich primary while companion warms; same-observation retries never extend its expiry',async()=>{
+ const f=fixture(),original=f.raw(),old=f.time();await f.call(original);f.advance(60000);
+ assert.equal((await f.call(f.raw({quantities:1}),managed)).stored,false);
+ await f.call(original);f.advance(240001);
+ assert.equal((await f.call(f.raw({quantities:1}),managed)).stored,true);
+ assert.equal(f.state['trsort.desktopPortfolioPublication'].observedAt,old+300001);
+});
+test('partial observations can improve until a complete source is available, with no claim on failed native save',async()=>{
+ const f=fixture();await f.call(f.raw({quantities:1,cash:false}),main);
+ f.advance(1000);assert.equal((await f.call(f.raw({quantities:0,cash:false}),managed)).stored,false);
+ assert.equal((await f.call(f.raw({quantities:2,cash:true}),managed)).stored,true);assert.equal((await f.call(f.raw(),main)).stored,true);
+ assert.equal((await f.call(f.raw(),managed)).stored,true);
+ const fail=fixture({waitForHost:true});const pending=fail.call(fail.raw(),managed);await new Promise(setImmediate);
+ fail.responses.shift()({ok:false,stored:false});await pending;
+ assert.equal(fail.state['trsort.desktopPortfolioPublication'],undefined);
+});
+test('native forwarding rechecks both racing captures and persists priority only after acknowledgement',async()=>{
+ const f=fixture({waitForHost:true});
+ assert.equal((await f.call({type:'desktopPortfolioPublication',complete:false,positions:4,observedAt:f.time()})).allow,true);
+ const strong=f.call(f.raw(),managed),weak=f.call(f.raw({quantities:0}));await new Promise(setImmediate);assert.equal(f.calls.length,1);
+ f.responses.shift()({ok:true,stored:true});assert.equal((await strong).stored,true);assert.equal((await weak).stored,false);assert.equal(f.calls.length,1);
+});

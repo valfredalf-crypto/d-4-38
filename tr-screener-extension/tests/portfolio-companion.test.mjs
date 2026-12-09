@@ -10,7 +10,7 @@ function fixture({secondary=true,frozen=false,refuseTab=false}={}){
  if(frozen)tabs.push({id:99,windowId:9,incognito:false,active:false,url:'https://test.invalid/'});
  const chrome={runtime:{id:'local',sendNativeMessage:(_id,r,cb)=>{health.push(r.mobileCompanion);cb();},onMessage:{addListener:fn=>{listener=fn;}}},storage:{session:{get:async k=>({[k]:state[k]}),set:async o=>Object.assign(state,o),remove:async k=>delete state[k]}},windows:{get:async id=>({id,focused:true,state:'normal'}),getAll:async()=>[{id:3,incognito:false},...(secondary?[{id:5,incognito:false}]:[])],create:async opts=>{const t={id:88,windowId:77,incognito:false,url:opts.url};minimized.push(opts);tabs.push(t);return {id:77,tabs:[t]};}},tabs:{onRemoved:{addListener(){}},query:async()=>tabs,get:async id=>tabs.find(t=>t.id===id),sendMessage:async id=>{const t=tabs.find(t=>t.id===id);if(id===99)return new Promise(()=>{});const url=t.documentURL||t.url;return {marked:url===base+'?tr-segnali-sync=1',board:url?.startsWith(base),signInRequired:url==='https://app.traderepublic.com/login'};},update:async(id,options)=>{const t=tabs.find(t=>t.id===id);updated.push({id,...options});Object.assign(t,options);return t;},create:async opts=>{if(refuseTab)throw Error('single-tab window');const t={id:8+created.length,incognito:false,...opts};created.push(t);tabs.push(t);return t;}}};
  vm.runInNewContext(source,{URL,chrome,Promise,Number,setTimeout,clearTimeout});
- const run=(type,sender={})=>new Promise(resolve=>{const async=listener({type},{url:base,frameId:0,tab:tabs[0],id:'local',...sender},resolve);if(!async)resolve(false);});
+ const run=(type,sender={},fields={})=>new Promise(resolve=>{const async=listener({type,...fields},{url:base,frameId:0,tab:tabs[0],id:'local',...sender},resolve);if(!async)resolve(false);});
  return {created,run,state,tabs,health,minimized,updated};
 }
 test('concurrent requests leave foreground unchanged and use just one inactive companion',async()=>{
@@ -85,4 +85,10 @@ test('registered foreground primary is never navigated; parallel marked claims o
  const result=await Promise.all([one,two].map(t=>f.run('isDesktopPortfolio',{tab:t,url:marked})));
  assert.equal(result.filter(r=>r.managed===true).length,1);
  await f.run('ensureDesktopPortfolio');assert.equal(f.updated.length,0);assert.equal(f.tabs[0].url,base);
+});
+
+test('companion diagnostics come only from the registered marked tab',async()=>{
+ const f=fixture();f.state[key]=12;
+ for(const id of [13,12]){const sender=tab(f,id,marked);await f.run('desktopPortfolioPhase',{tab:sender,url:marked},{phase:id===12?'captured':'unmanaged'});}
+ assert.deepEqual(f.health.map(x=>x.phase),['captured']);
 });

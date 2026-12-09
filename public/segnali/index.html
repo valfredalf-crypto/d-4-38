@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>TR Segnali</title>
   <meta name="theme-color" content="#0f172a">
+  <meta name="application-version" content="segnali-device-routing-20261209">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icona-192.png">
   <link rel="apple-touch-icon" href="icona-192.png">
@@ -73,8 +74,14 @@
     <p id="status">Controllo in corso…</p>
     <p id="hint" class="muted"></p>
     <button id="enable" hidden>Attiva le notifiche</button>
+    <div id="device-box" hidden>
+      <p><strong id="device-id"></strong></p>
+      <p class="muted">Comunica solo questo ID per scegliere il tuo iPhone tra i dispositivi registrati. Non contiene chiavi o l’indirizzo privato delle notifiche.</p>
+      <button id="copy-device" class="ghost">Copia ID telefono</button>
+      <button id="show-registration" class="ghost">Codice completo per nuova registrazione</button>
+    </div>
     <div id="code-box" hidden>
-      <p class="muted">Copia questo codice e incollalo nella chat con Claude: serve a registrare questo telefono sul PC che spedisce i segnali. Va fatto una volta sola.</p>
+      <p class="muted">Codice completo riservato: serve soltanto per una nuova registrazione sul tuo PC. Per identificare un telefono già registrato usa l’ID breve qui sopra.</p>
       <textarea id="code" readonly aria-label="Codice di registrazione del telefono"></textarea>
       <button id="copy">Copia il codice</button>
     </div>
@@ -251,10 +258,20 @@
     tab(t0 === 'list' || t0 === 'tr' ? t0 : 'live');
   }
 
+  async function deviceFingerprint(endpoint) {
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
+    return Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, '0')).join('').slice(0, 12).toUpperCase();
+  }
   function showCode(sub) {
     const j = sub.toJSON();
     $('code').value = b64u(new TextEncoder().encode(JSON.stringify({ endpoint: j.endpoint, keys: j.keys })));
-    $('code-box').hidden = false;
+    $('code-box').hidden = true;
+    deviceFingerprint(j.endpoint).then(id => {
+      $('device-id').textContent = 'ID telefono: ' + id;
+      $('device-box').hidden = false;
+      $('copy-device').onclick = async () => { try { await navigator.clipboard.writeText(id); $('copy-device').textContent = 'ID copiato'; } catch { $('hint').textContent = 'ID telefono: ' + id; } };
+    }).catch(() => { $('hint').textContent = 'ID telefono non disponibile: aggiorna iOS e riapri TR Segnali.'; });
+    $('show-registration').onclick = () => { $('code-box').hidden = !$('code-box').hidden; };
   }
 
   // Avviso dentro l'app: con l'app aperta in primo piano iOS non mostra il banner della notifica
@@ -322,8 +339,8 @@
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') showList(); });
     const sub = await reg.pushManager.getSubscription();
     if (sub && Notification.permission === 'granted') {
-      status('Notifiche attive su questo telefono', 'ok');
-      $('hint').textContent = 'Se non hai ancora dato il codice a Claude, copialo qui sotto.';
+      status('Consenso alle notifiche attivo su questo telefono', 'ok');
+      $('hint').textContent = 'Comunica l’ID telefono qui sotto per verificare il collegamento al PC. Il consenso iOS, da solo, non prova la consegna.';
       showCode(sub);
       return;
     }
@@ -341,8 +358,8 @@
         if ((await Notification.requestPermission()) !== 'granted') throw new Error('permesso negato');
         const { publicKey } = await (await fetch('chiave.json', { cache: 'no-store' })).json();
         const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64u(publicKey) });
-        status('Notifiche attive su questo telefono', 'ok');
-        $('hint').textContent = 'Ultimo passo: copia il codice e incollalo nella chat con Claude.';
+        status('Consenso alle notifiche attivo su questo telefono', 'ok');
+        $('hint').textContent = 'Telefono iscritto. Usa l’ID breve per identificarlo; il codice completo serve solo se manca la registrazione sul PC.';
         $('enable').hidden = true;
         showCode(s);
       } catch (e) {
@@ -367,3 +384,4 @@
 </script>
 </body>
 </html>
+

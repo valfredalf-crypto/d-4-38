@@ -1,3 +1,4 @@
+// Scoped routing version 20261209.
 // Service worker dell'app «TR Segnali»: riceve le notifiche push spedite dal PC (scripts/segnali.js), le mostra e le
 // conserva in un piccolo archivio locale che la pagina legge per l'elenco dei segnali ricevuti.
 const STORE = 'tr-segnali';
@@ -28,7 +29,7 @@ async function remember(item) {
   const list = [item, ...old.filter((i) => keep(i) && !same(i))].slice(0, MAX);
   await cache.put(KEY, new Response(JSON.stringify(list), { headers: { 'content-type': 'application/json' } }));
   // app aperta in primo piano: iOS non mostra il banner di sistema, quindi la pagina mostra il suo avviso
-  for (const c of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) c.postMessage({ type: 'segnale', item });
+  for (const c of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) if (c.url.startsWith(self.registration.scope)) c.postMessage({ type: 'segnale', item });
 }
 
 self.addEventListener('push', (e) => {
@@ -51,7 +52,7 @@ self.addEventListener('push', (e) => {
     Promise.all([
       remember(item),
       closeOld(),
-      self.registration.showNotification(title, { body: item.body, tag: m.tag || undefined, icon: 'icona-192.png', badge: 'icona-192.png', vibrate: [200, 100, 200], requireInteraction: m.kind === 'buy' || m.kind === 'sell', data: { url: m.url || './', at: item.at } }),
+      self.registration.showNotification(title, { body: item.body, tag: m.tag || undefined, icon: 'icona-192.png', badge: 'icona-192.png', vibrate: [200, 100, 200], requireInteraction: m.kind === 'buy' || m.kind === 'sell', data: { url: new URL('./', self.registration.scope).href, at: item.at } }),
     ]),
   );
 });
@@ -63,8 +64,8 @@ self.addEventListener('notificationclick', (e) => {
   n.close();
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (list) => {
-      // prima la pagina Segnali, poi qualunque finestra aperta (anche TR Monte Carlo, che mostra lo stesso riquadro)
-      const c = list.find((x) => x.url.includes('/segnali') && 'focus' in x) || list.find((x) => 'focus' in x);
+      // Solo finestre appartenenti a TR Segnali; mai altre app dello stesso dominio.
+      const c = list.find((x) => x.url.startsWith(self.registration.scope) && 'focus' in x);
       if (c) {
         const w = await c.focus().catch(() => null);
         (w || c).postMessage({ type: 'apri', item });
@@ -74,3 +75,4 @@ self.addEventListener('notificationclick', (e) => {
     }),
   );
 });
+

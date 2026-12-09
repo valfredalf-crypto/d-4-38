@@ -38,6 +38,20 @@ export function sanitizeAlternative(value,tag){
  if(value.kind==='new_money' && (!(Number.isFinite(value.netEUR) && value.netEUR>0) || !Number.isFinite(value.p10EUR) || !Number.isFinite(value.probability) || value.probability<0 || value.probability>1))return null;
  const result={...base,name:textField(value.name,80),toIsin:value.toIsin,sourceIsin:value.sourceIsin??null,horizonDays:365,quoteAt:value.quoteAt,capitalEUR:value.capitalEUR,quality:value.quality};
  if(timestamp(value.fitAt))result.fitAt=value.fitAt;
+ if(value.exchange==='TIB' && typeof value.venueVerified==='boolean'){
+   result.exchange='TIB';result.venueVerified=value.venueVerified;
+ }
+ if(Number.isInteger(value.sri) && value.sri>=1 && value.sri<=7)result.sri=value.sri;
+ if(Number.isInteger(value.recommendedYears) && value.recommendedYears>0 && value.recommendedYears<=100)result.recommendedYears=value.recommendedYears;
+ if(['global_multi_asset','global_bond','global_equity'].includes(value.class))result.class=value.class;
+ const source=value.sourceScenario;
+ if(value.kind==='new_money' && value.capitalEUR===5000 && validIsin(result.sourceIsin) && source?.exchange==='TIB' &&
+    typeof source.venueVerified==='boolean' && timestamp(source.quoteAt) && timestamp(source.fitAt) &&
+    Number.isFinite(source.netEUR) && Number.isFinite(source.p10EUR) && source.p10EUR>=-value.capitalEUR &&
+    source.p10EUR<=source.netEUR && Number.isFinite(source.probability) && source.probability>=0 && source.probability<=1){
+   result.sourceScenario={netEUR:source.netEUR,p10EUR:source.p10EUR,probability:source.probability,quoteAt:source.quoteAt,
+     fitAt:source.fitAt,exchange:'TIB',venueVerified:source.venueVerified};
+ }
  for(const key of ['netEUR','p10EUR','probability','incrementalEUR','saleTaxEUR','costsEUR','holdNetEUR'])if(Number.isFinite(value[key]))result[key]=value[key];
  return result;
 }
@@ -53,11 +67,20 @@ export function alternativeText(item){
   lines.push('Imposte stimate sulla vendita '+money.format(v.saleTaxEUR)+' · costi stimati '+money.format(v.costsEUR)+'.');
  }else{
   lines.push('Scenario di modello su '+money.format(v.capitalEUR)+' di nuovo capitale, a un anno: guadagno netto medio stimato '+money.format(v.netEUR)+', 10° percentile '+money.format(v.p10EUR)+', frequenza di guadagno negli scenari '+prob.format(v.probability)+'.');
+  const origin=v.sourceScenario;
+  if(origin){
+   const venue=origin.venueVerified?'TIB verificata per il conto':'TIB pubblica';
+   lines.push('Se investissi oggi la stessa cifra nel fondo segnalato ('+v.sourceIsin+'), sullo stesso orizzonte: netto medio stimato '+money.format(origin.netEUR)+', 10° percentile '+money.format(origin.p10EUR)+', frequenza di guadagno negli scenari '+prob.format(origin.probability)+'. Quotazione '+venue+' del '+quoteTime.format(origin.quoteAt)+' (Roma).');
+  }
   lines.push('Il confronto riguarda nuovo capitale. L’effetto di vendere la posizione attuale resta da verificare.');
  }
+ const classes={global_multi_asset:'multi-asset globale',global_bond:'obbligazionario globale',global_equity:'azionario globale'};
+ const kid=[classes[v.class],v.sri?'rischio SRI '+v.sri+'/7':null,v.recommendedYears?'periodo di detenzione raccomandato '+v.recommendedYears+' anni':null].filter(Boolean);
+ if(kid.length)lines.push('Dati del KID: '+kid.join(' · ')+'.');
  if(v.reason)lines.push(v.reason);
  if(v.fitAt)lines.push('Ultima stima del '+quoteTime.format(v.fitAt)+' (Roma).');
- lines.push('Quotazione del '+quoteTime.format(v.quoteAt)+' (Roma).');
+ const venue=v.exchange==='TIB'?(v.venueVerified?' TIB verificata per il conto':' TIB pubblica'):'';
+ lines.push('Quotazione'+venue+' del '+quoteTime.format(v.quoteAt)+' (Roma).');
  return lines.join('\n');
 }
 

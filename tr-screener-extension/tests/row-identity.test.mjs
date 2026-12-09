@@ -73,7 +73,7 @@ test('own indicator writes do not queue observer repaint; native bursts coalesce
  assert.equal(f.getPending(),1);f.flush();assert.equal(f.getPaints(),before+1);assert.equal(f.getPending(),0);
 });
 test('quarantined history writes the native cell only once while state remains unchanged',()=>{
- let writes=0,txt='previous result';const c={get textContent(){return txt;},set textContent(v){writes++;txt=v;},title:''};
+ let writes=0,txt='previous result'; const span={style:{},get textContent(){return txt;},set textContent(v){writes++;txt=v;}};const c={querySelector:()=>span,title:''};
  const body=part('  function paintCell(', '  let paintQueued = false, lastPaint = 0;');
  const ctx={perf:{ID:{}},historyQuarantine:()=> 'insufficient history',trC:{},dataQualityId:()=> 'ID'};vm.createContext(ctx);vm.runInContext(body+'\nglobalThis.run=paintCell;',ctx);
  ctx.run(c,{calc:null,key:'y5'},'ID',{isin:'ID'});ctx.run(c,{calc:null,key:'y5'},'ID',{isin:'ID'});assert.equal(writes,1);assert.equal(txt,'n.d.');

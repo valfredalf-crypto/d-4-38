@@ -1,0 +1,10 @@
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
+const source=fs.readFileSync(process.env.TR_INDICATORS_SOURCE||new URL('../content.js', import.meta.url),'utf8');
+const line=name=>source.split('\n').find(l=>l.startsWith(`  const ${name} =`));
+const from=source.indexOf('  function exportIndicatorRecord('),to=source.indexOf('  async function exportCompleteScreener(',from);
+const c=vm.createContext({gp52:r=>r.gp,perfVal:()=>null});vm.runInContext([line('gp52Val'),line('gp52DisplayVal'),line('exportSnapshot'),line('exportTry'),source.slice(from,to),'globalThis.api={gp52Val,gp52DisplayVal,exportIndicatorRecord};'].join('\n'),c);
+const a=c.api,pc={id:'raTgtR',fmt:'gp',calc:a.gp52DisplayVal,sortCalc:a.gp52Val};
+test('at minimum exports text category and null number, preserves sorting sentinel999',()=>{const z=a.exportIndicatorRecord(pc,{gp:{v:999,alMin:true,su:5,giu:0}});assert.equal(z.value,null);assert.equal(z.sortKey,999);assert.equal(z.status,'categorical_available');assert.equal(z.details.displayedText,'al minimo');assert.equal(z.details.exactRatio,null);assert.equal(z.details.denominatorZero,true);});
+test('near-minimum category records actual finite ratio without claiming display999 is ratio',()=>{const z=a.exportIndicatorRecord(pc,{gp:{v:999,alMin:true,su:5,giu:.01}});assert.equal(z.value,null);assert.equal(z.details.exactRatio,500);assert.equal(z.details.denominatorZero,false);});
+test('ordinary and capped numeric display retain separate exact ratio and cap flag',()=>{for(const [v,su,giu,capped] of [[1.28,1.28,1,false],[999,1500,1,true]]){const z=a.exportIndicatorRecord(pc,{gp:{v,alMin:false,su,giu}});assert.equal(z.value,v);assert.equal(z.sortKey,v);assert.equal(z.status,'available');assert.equal(z.details.exactRatio,su/giu);assert.equal(z.details.displayCapped,capped);}});
+test('absent and loading data never become al-minimum999',()=>{assert.equal(a.exportIndicatorRecord(pc,{}).status,'loading_or_unavailable');assert.equal(a.exportIndicatorRecord(pc,{gp:{v:null}}).status,'missing');});

@@ -1,4 +1,12 @@
-# Versione 5.3.0
+# Note di rilascio
+
+## 5.3.2 — quotazioni eseguibili e indicatori espliciti
+
+Le classifiche Selezione 2 usano bid/ask EUR recenti e coerenti, ricalcolo a lotti e scadenza delle quotazioni. Sono disponibili quattro proiezioni cumulative del prezzo, distinte dal netto, e colonne di rischio osservato e qualità dei dati. Convenienza e rapporto guadagno/perdita separano valore visualizzato, componenti e chiavi di ordinamento nell’export. Le ipotesi fiscali sono esplicite; i dati insufficienti restano n.d.
+
+Verifiche locali della release: 142 test automatici, 9 gruppi di regressione dati e 8 gruppi di quarantena (questi ultimi dentro un test), più due fixture Chromium. La verifica locale non dimostra accuratezza predittiva e non certifica l’attivazione sul PC. Il monitor del dataset e il raccoglitore di contesto da fonti ufficiali sono inclusi come codice, senza dati o configurazioni personali.
+
+## 5.3.0 — storico
 
 Le schede «Azioni selezione 2» ed «ETF selezione 2» ordinano per guadagno netto medio atteso, con capitale modificabile. La probabilità di guadagno è calcolata sullo stesso esito dopo imposte e costi: non moltiplica una seconda volta il rendimento. Media, mediana e quantili sono distinti.
 

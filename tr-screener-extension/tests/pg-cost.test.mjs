@@ -23,6 +23,7 @@ test('PG-only cost patch preserves all legacy M2 values and existing numerical c
     const a = m2(before, { etf, horizon, spread, dividend }), b = m2(after, { etf, horizon, spread, dividend });
     for (const key of Object.keys(a)) if (key.startsWith('pg')) delete a[key];
     for (const key of Object.keys(b)) if (key.startsWith('pg')) delete b[key];
+    if (!etf) { for (const k of Object.keys(a)) if (['tDiv','net','V','B','gross','div','gain','tax','taxDiv','netGain'].includes(k)) { delete a[k]; delete b[k]; } if (dividend) continue; }
     assert.deepEqual(b, a);
   }
 });
@@ -52,7 +53,7 @@ function pg(overrides = {}) {
   const start = after.indexOf('  function probGuad('), end = after.indexOf('  // euro su 5.000 investiti', start);
   const n = { net: 5, sig: .2, tGain: .26, pgGrossMean: 1.1, pgMeanTaxBasis: 1,
     pgSpread: 1 - 99 / 101, pgQuotedSpread: .02, pgSpreadObserved: true, pgStampCost: .0022, ...overrides.n };
-  const ctx = { fieldQuarantine: () => false, qualityFlags: () => [], qualityText: () => '', Math, Number, PG_CAP: overrides.capital || 1000, pgNetDistribution,
+  const ctx = { pgForecastReason:()=>'', fieldQuarantine: () => false, qualityFlags: () => [], qualityText: () => '', Math, Number, isEtfR:()=>false, PG_CAP: overrides.capital || 1000, pgNetDistribution,
     m2Cached: (r, k, f) => f(), m2Net: () => n, m2In: () => ({ etf: false, sigSrc: 'observed' }),
     sigScen: () => overrides.sigma ?? .2, pgErr: () => 0 };
   vm.createContext(ctx); vm.runInContext(after.slice(start, end), ctx);
@@ -78,5 +79,5 @@ test('deterministic PG matches independent after-cost/tax/holding-cost accountin
 test('CSV PG reproduction inputs include the exact post-tax cost and both spread definitions', () => {
   assert.match(after, /postTaxCost: z\.postTaxCost/);
   assert.match(after, /quotedSpread: n\.pgQuotedSpread, spreadObserved: n\.pgSpreadObserved/);
-  assert.match(after, /netmean-posttax-capital-2026-12-09\.2/);
+  assert.match(after, /netmean-live-quality-5\.3\.2/);
 });

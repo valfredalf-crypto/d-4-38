@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
-const file=process.argv[2]||'/workspace/tr-sort/quarantine-work/content.js',s=fs.readFileSync(file,'utf8');
+const file=process.argv[2]||new URL('../content.js',import.meta.url),s=fs.readFileSync(file,'utf8');
 function between(a,b){const i=s.indexOf(a),j=s.indexOf(b,i);assert(i>=0&&j>i,a);return s.slice(i,j);}
-const ctx={Date,Math,Number,String,Object,Array,JSON,perf:{},trC:{},isLev:r=>!!r.leveraged,VALX:{stato:new Map()},peFix:()=>null,VAL_K:{},valida:()=>{throw Error('quarantine bypass')},clamp:(v,a,b)=>Math.max(a,Math.min(v,b))};vm.createContext(ctx);
+const ctx={pgForecastReason:()=>'',Date,Math,Number,String,Object,Array,JSON,perf:{},trC:{},isEtfR:()=>false,isLev:r=>!!r.leveraged,VALX:{stato:new Map()},peFix:()=>null,VAL_K:{},valida:()=>{throw Error('quarantine bypass')},clamp:(v,a,b)=>Math.max(a,Math.min(v,b))};vm.createContext(ctx);
 vm.runInContext(between('  // Audit primario 09/12/2026:','  // momento del caricamento;').split('  // P/E')[0],ctx);
 vm.runInContext(between('  const BROAD_RE =','  function vadPass('),ctx);
 vm.runInContext(between('  const CR =','  /* ===== DATI ESTERNI'),ctx);
@@ -22,7 +22,7 @@ const G=evalx('raCrescita(g.isin)');ctx.p.y3=9000;ctx.p.y5=8000;assert.equal(eva
 assert.equal(evalx("historyQuarantine({isin:'other'},'y5',{t:Date.UTC(2026,11,9)},{span:2000})"),null);
 assert.match(evalx("historyQuarantine({isin:'other'},'y3',{t:Date.UTC(2026,11,9)},{span:500})"),/500/);
 // Exercise actual renderer's quarantine branch, before the remainder dispatches other indicator renderers.
-vm.runInContext(between('  function paintCell(c, pc, rid, row) {','    const sc = pc.fmt')+'\n}',ctx);ctx.cell={};evalx("paintCell(cell,{key:'y3'},g.isin,g)");assert.equal(ctx.cell.textContent,'n.d.');assert.match(ctx.cell.title,/Storico insufficiente/);
+vm.runInContext(between('  function paintCell(c, pc, rid, row) {','    const sc = pc.fmt')+'\n}',ctx);ctx.document={createElement:()=>({style:{}})};ctx.cell={querySelector:()=>ctx.cell.node,replaceChildren:n=>{ctx.cell.node=n}};evalx("paintCell(cell,{key:'y3'},g.isin,g)");assert.equal(ctx.cell.node.textContent,'n.d.');assert.match(ctx.cell.title,/Storico insufficiente/);
 vm.runInContext(between('  function probGuad(r, h) {',"    return m2Cached(r, 'pgmean")+'\nreturn {v:42};\n}',ctx);
 assert.equal(evalx('probGuad(sp,1).v'),null);assert.match(evalx('probGuad(sp,1).why'),/P\/B/);assert.equal(evalx('probGuad(g,5).v'),42);
 assert(s.includes('dataQuality: qualityFlags(r)'));assert(s.includes('historicalPerformanceStatus:'));

@@ -221,5 +221,6 @@ if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.
  try{
   const result=await runReview({preview:process.argv.includes('--preview')});console.log(JSON.stringify(result));
   if(!process.argv.includes('--preview') && !result.sent && !/already|duplicate|unchanged/i.test(result.status||''))process.exitCode=1;
+  if(!process.argv.includes('--preview') && result.reportSync && !['accepted_by_push_service','already_sent'].includes(result.reportSync.status))process.exitCode=1;
  }catch(error){console.error(tidy(error.message).slice(0,220));process.exitCode=1;}
 }

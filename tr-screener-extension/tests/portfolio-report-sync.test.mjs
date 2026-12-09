@@ -66,6 +66,7 @@ test('delivery retries only unfinished parts, deduplicates accepted slot and nev
  const f=await fixture(t),calls=[];let fail=true;
  const sendPush=async(sub,m)=>{calls.push(m.index);if(m.index===1&&fail){fail=false;return {ok:false,status:503};}return {ok:true,status:201};};
  const first=await syncPortfolioReport({...f,sendPush});assert.equal(first.status,'partial');assert.equal(first.partsAccepted,1);assert.equal(first.deviceReceiptVerified,false);
- const second=await syncPortfolioReport({...f,sendPush});assert.equal(second.status,'accepted_by_push_service');assert.equal(calls.filter(i=>i===0).length,1);assert.equal(calls.filter(i=>i===1).length,2);
+ const rerunAt=Math.min(f.asOf+5000,f.slotAt+1799999);
+ const second=await syncPortfolioReport({...f,asOf:rerunAt,sendPush});assert.equal(second.status,'accepted_by_push_service');assert.equal(second.asOf,f.asOf);assert.equal(calls.filter(i=>i===0).length,1);assert.equal(calls.filter(i=>i===1).length,2);
  const count=calls.length,third=await syncPortfolioReport({...f,sendPush});assert.equal(third.status,'already_sent');assert.equal(calls.length,count);assert.equal(third.deviceReceiptVerified,false);
 });

@@ -108,8 +108,15 @@ export async function syncPortfolioReport(args){
  try{
   const file=path.join(reports,slotAt+'-'+recipient.slice(0,20)+'.bundle-delivery.json');
   let state;try{state=await readJSON(file);}catch(e){if(e.code!=='ENOENT')throw e;}
+  if(state){
+   if(state.schema!==1||state.recipient!==recipient||state.slotAt!==slotAt||!Number.isSafeInteger(state.asOf)||
+    state.asOf<slotAt||state.asOf>=slotAt+1800000||!Array.isArray(state.messages)||!state.messages.length||state.messages.length>400||
+    !Number.isInteger(state.next)||state.next<0||state.next>state.messages.length)throw Error('Coda privata del rapporto non valida');
+   // A retry can rebuild the review at a later time in the same slot. Resume the
+   // already selected original report; never splice fragments from two reviews.
+   base.asOf=state.asOf;
+  }
   if(state?.status==='accepted_by_push_service')return {...base,status:'already_sent',partsAccepted:state.next,partsExpected:state.messages.length,mirrorVerified:state.mirrorVerified};
-  if(state&&state.asOf!==asOf)return {...base,status:'slot_conflict'};
   if(!state){
    const prepared=await archivePortfolioBundle(args),wire=prepareReportDelivery(prepared.bundle,{now});
    state={schema:1,recipient,slotAt,asOf,startedAt:now,mirrorVerified:prepared.mirrorVerified,sha256:wire.sha256,bytes:wire.bytes,

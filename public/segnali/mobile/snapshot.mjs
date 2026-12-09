@@ -34,16 +34,42 @@ export function fromBase64(s) {
   if (typeof s!=='string' || s.length>12000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) throw new Error('Payload non valido');
   return Uint8Array.from(atob(s),x=>x.charCodeAt(0));
 }
-export async function decodeSnapshotMessage(m,now=Date.now()) {
-  if (m?.kind!==SNAPSHOT_KIND || m.encoding!=='gzip-base64' || typeof m.sha256!=='string' || !/^[a-f0-9]{64}$/.test(m.sha256)) throw new Error('Messaggio dati non riconosciuto');
+export async function decodeGzipJSON(m,kind,maxBytes=MAX_SNAPSHOT_BYTES) {
+  if (m?.kind!==kind || m.encoding!=='gzip-base64' || typeof m.sha256!=='string' || !/^[a-f0-9]{64}$/.test(m.sha256)) throw new Error('Messaggio dati non riconosciuto');
   if (typeof DecompressionStream==='undefined') throw new Error('Aggiorna iOS: decompressione dei dati non supportata');
   const compressed=fromBase64(m.data);
   const reader=new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
   const chunks=[];let total=0;
-  try { for (;;) { const {value,done}=await reader.read();if(done)break;total+=value.length;if(total>MAX_SNAPSHOT_BYTES)throw new Error('Snapshot oltre il limite');chunks.push(value); } }
+  try { for (;;) { const {value,done}=await reader.read();if(done)break;total+=value.length;if(total>maxBytes)throw new Error('Snapshot oltre il limite');chunks.push(value); } }
   finally { reader.releaseLock(); }
   const bytes=new Uint8Array(total);let at=0;for(const x of chunks){bytes.set(x,at);at+=x.length;}
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
   if (digest!==m.sha256) throw new Error('Integrità snapshot non verificata');
-  return validateSnapshot(JSON.parse(new TextDecoder().decode(bytes)),now);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+export async function decodeSnapshotMessage(m,now=Date.now()){
+  return validateSnapshot(await decodeGzipJSON(m,SNAPSHOT_KIND),now);
+}
+
+export function reviewSourceLinks(element) {
+  const text = element.textContent;
+  const matches = [...text.matchAll(/https:\/\/[^\s<>"']+/g)];
+  if (!matches.length) return;
+  const fragment = element.ownerDocument.createDocumentFragment();
+  let cursor = 0;
+  for (const match of matches) {
+    let url;
+    try { url = new URL(match[0]); } catch { continue; }
+    if (url.protocol !== 'https:' || url.username || url.password) continue;
+    fragment.append(text.slice(cursor, match.index));
+    const link = element.ownerDocument.createElement('a');
+    link.href = url.href;
+    link.textContent = url.hostname;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    fragment.append(link);
+    cursor = match.index + match[0].length;
+  }
+  fragment.append(text.slice(cursor));
+  element.replaceChildren(fragment);
 }

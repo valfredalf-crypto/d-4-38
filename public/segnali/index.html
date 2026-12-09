@@ -131,7 +131,7 @@
 <script type="module">
   import {alternativeText,decorateObservedAlert} from './observed-action.mjs';
   import {getSnapshot} from './mobile/storage.mjs';
-  import {snapshotState} from './mobile/snapshot.mjs';
+  import {snapshotState,reviewSourceLinks} from './mobile/snapshot.mjs';
   const $ = (id) => document.getElementById(id);
   const status = (text, cls = '') => { $('status').textContent = text; $('status').className = cls; };
   const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -163,6 +163,9 @@
     const when = (at) => new Date(at).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' });
     $('tr-empty').hidden = trItems.length > 0;
     $('tr-list').innerHTML = trItems.length ? `<ul>${trItems.map((i, k) => `<li><details${k === 0 ? ' open' : ''}><summary><b>${esc(i.title)}</b><time>${when(i.at)}</time></summary><div class="body">${esc([i.body,alternativeText(i)].filter(Boolean).join('\n\n'))}</div><a class="tr-open" href="https://app.traderepublic.com/" data-tr>Apri Trade Republic</a></details></li>`).join('')}</ul>` : '';
+    $('tr-list').querySelectorAll('.body').forEach((body, index) => {
+      if(trItems[index]?.kind === 'portfolio_review')reviewSourceLinks(body);
+    });
     const groups = CATS.map(([key, icon, label, cls]) => ({ key, icon, label, cls, items: items.filter((i) => catOf(i) === key).sort((a, b) => b.at - a.at) })).filter((g) => g.items.length);
     $('list-index').innerHTML = groups.map((g) => `<button class="ghost" data-go="cat-${g.key}">${g.icon} ${esc(g.label)} (${g.items.length})<small>ultima: ${when(g.items[0].at)}</small></button>`).join('');
     $('list').innerHTML = groups.map((g) => `<h3 id="cat-${g.key}">${g.icon} ${esc(g.label)} (${g.items.length})</h3><ul>${g.items.map((i) => `<li class="${g.cls}"><details><summary><b>${esc(i.title)}</b><time>${when(i.at)}</time></summary><div class="body">${esc([i.body,alternativeText(i)].filter(Boolean).join('\n\n'))}</div><a class="tr-open" href="https://app.traderepublic.com/" data-tr>Apri Trade Republic</a></details></li>`).join('')}</ul>`).join('');

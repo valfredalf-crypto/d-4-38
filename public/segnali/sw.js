@@ -1,5 +1,5 @@
 import {decorateObservedAlert} from './observed-action.mjs';
-import {SNAPSHOT_KIND,decodeSnapshotMessage,safeNotification} from './mobile/snapshot.mjs';
+import {SNAPSHOT_KIND,decodeSnapshotMessage,decodeGzipJSON,safeNotification} from './mobile/snapshot.mjs';
 import {saveSnapshot,saveAlert} from './mobile/storage.mjs';
 // Scoped routing and signed account balance, 20261209.2.
 // Service worker dell'app «TR Segnali»: riceve le notifiche push spedite dal PC (scripts/segnali.js), le mostra e le
@@ -53,7 +53,7 @@ async function remember(item) {
   const cache = await caches.open(STORE);
   const old = await cache.match(KEY).then((r) => (r ? r.json() : [])).catch(() => []);
   const from = sessionStart();
-  const same = (i) => item.symbol && (i.symbol === item.symbol || (!i.symbol && item.isin && i.isin === item.isin));
+  const same = (i) => (item.kind==='portfolio_review' && i.tag===item.tag) || item.symbol && (i.symbol === item.symbol || (!i.symbol && item.isin && i.isin === item.isin));
   // le notifiche Trade Republic (src 'tr', sezione a parte nella pagina) restano 7 giorni
   const isTR = (i) => i.src === 'tr' || /^\S*\s*(Trade Republic|TR Screener|Portafoglio|Avvisi portafoglio|Telefono registrato)/.test(String(i.title || ''));
   const keep = (i) => (isTR(i) ? i.at >= Date.now() - 7 * 86400e3 : i.at >= from);
@@ -69,6 +69,26 @@ self.addEventListener('push', (e) => {
     m = e.data ? e.data.json() : {};
   } catch {
     m = { title: 'TR Segnali', body: e.data ? e.data.text() : '' };
+  }
+  if(m.kind==='tr-portfolio-review-v1'){
+    const now=Date.now(),slot=m.slotAt;
+    if(!Number.isSafeInteger(slot)||slot<1e12||slot%1800000!==0||!Number.isSafeInteger(m.at)||
+       m.at<slot||m.at>=slot+1800000||m.at>now+120000)return;
+    const tag='tr-review-'+slot,title='Revisione del portafoglio',body='Apri TR Segnali per leggere il rapporto.';
+    const store=(async()=>{
+      let text;
+      try{
+        const data=await decodeGzipJSON(m,m.kind,60000);
+        if(typeof data?.body!=='string' || !Number.isInteger(data.positionsTotal) || data.positionsTotal<0 ||
+           data.positionsTotal>500 || !Number.isInteger(data.positionsIncluded) || data.positionsIncluded<0 ||
+           data.positionsIncluded>data.positionsTotal)throw Error('Rapporto non valido');
+        text=data.body;
+      }catch{text='Revisione ricevuta senza dettaglio leggibile. Il rapporto completo è conservato sul PC.';}
+      const item={kind:'portfolio_review',src:'tr',tag,title,body:text,at:m.at};
+      await Promise.allSettled([queueArchive(item),saveAlert(item)]);
+    })();
+    const show=trackSystemNotification(title,{body,tag,icon:'icona-192.png',badge:'icona-192.png',data:{at:m.at}});
+    e.waitUntil(Promise.all([show,store]));return;
   }
   if(m.kind===SNAPSHOT_KIND){
     const notice={title:'TR Segnali · Sincronizzazione portafoglio',body:'Apri l’app per vedere l’ora dei dati ricevuti dal PC.',tag:'tr-mobile-sync',at:m.at || Date.now()};

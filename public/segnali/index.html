@@ -87,6 +87,13 @@
     </div>
   </section>
 
+  <section class="card">
+    <h2 style="margin-top:0">Portafoglio e riallocazioni</h2>
+    <p class="muted">Posizioni effettive dal PC e confronto tra mantenere e spostare capitale, con costi, fiscalità e rischio visibili. Nessun ordine automatico.</p>
+    <p id="mobile-state" class="muted">La sincronizzazione richiede il telefono identificato e dati recenti dal PC.</p>
+    <a href="mobile/">Apri il pannello del portafoglio</a>
+  </section>
+
   <nav>
     <button id="tab-live" class="on">📈 Suggerimenti live</button>
     <button id="tab-list">🔔 Notifiche ricevute</button>
@@ -120,7 +127,8 @@
   <p class="muted">Sono stime di un modello statistico, non una garanzia e non una consulenza finanziaria. L'app non compra e non vende nulla.</p>
   <p><a href="../">Apri TR Monte Carlo</a></p>
 </main>
-<script>
+<script type="module">
+  import {decorateObservedAlert} from './observed-action.mjs';
   const $ = (id) => document.getElementById(id);
   const status = (text, cls = '') => { $('status').textContent = text; $('status').className = cls; };
   const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -134,6 +142,9 @@
     try {
       const r = await (await caches.open('tr-segnali')).match('storico.json');
       all = r ? await r.json() : [];
+      const updated = all.map(i => ({...i,...decorateObservedAlert(i),at:i.at}));
+      if(JSON.stringify(updated)!==JSON.stringify(all))await (await caches.open('tr-segnali')).put('storico.json',new Response(JSON.stringify(updated),{headers:{'content-type':'application/json'}}));
+      all=updated;
     } catch { /* archivio non disponibile: elenco vuoto */ }
     const trItems = all.filter((i) => isTR(i) && i.at >= Date.now() - 7 * 86400e3).sort((a, b) => b.at - a.at);
     // restano le notifiche della seduta in corso (o dell'ultima, a borsa chiusa) e, per ogni strumento, solo la più recente
@@ -317,9 +328,10 @@
         : 'Questo browser non supporta le notifiche push. Prova con Chrome su Android o installa l\'app sulla schermata Home.';
       return;
     }
-    const reg = await navigator.serviceWorker.register('sw.js');
+    const reg = await navigator.serviceWorker.register('sw.js', { type: 'module', updateViaCache: 'none' });
     await navigator.serviceWorker.ready;
     navigator.serviceWorker.addEventListener('message', (e) => {
+      if(e.data?.type === 'snapshot') { $('mobile-state').textContent = 'Nuovo snapshot ricevuto. Apri il pannello per vedere data e copertura.'; return; }
       if (e.data?.type === 'apri' && e.data.item) { tab(isTR(e.data.item) ? 'tr' : 'list'); inApp(e.data.item); return; }
       if (e.data?.type !== 'segnale') return;
       showList();

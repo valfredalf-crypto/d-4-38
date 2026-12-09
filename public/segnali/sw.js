@@ -1,3 +1,6 @@
+import {decorateObservedAlert} from './observed-action.mjs';
+import {SNAPSHOT_KIND,decodeSnapshotMessage,safeNotification} from './mobile/snapshot.mjs';
+import {saveSnapshot,saveAlert} from './mobile/storage.mjs';
 // Scoped routing version 20261209.
 // Service worker dell'app «TR Segnali»: riceve le notifiche push spedite dal PC (scripts/segnali.js), le mostra e le
 // conserva in un piccolo archivio locale che la pagina legge per l'elenco dei segnali ricevuti.
@@ -39,8 +42,16 @@ self.addEventListener('push', (e) => {
   } catch {
     m = { title: 'TR Segnali', body: e.data ? e.data.text() : '' };
   }
-  const title = m.title || 'TR Segnali';
-  const item = { kind: m.kind || 'info', cat: m.cat || null, symbol: m.symbol || null, title, body: m.body || '', isin: m.isin || null, at: m.at || Date.now(), tag: m.tag || null, src: m.src || (/^tr-/.test(String(m.tag || '')) ? 'tr' : null) };
+  if(m.kind===SNAPSHOT_KIND){
+    const notice={title:'TR Segnali: portafoglio aggiornato',body:'Apri l’app per consultare i dati e i confronti disponibili.',tag:'tr-mobile-sync',at:m.at || Date.now()};
+    const show=self.registration.showNotification(notice.title,{body:notice.body,tag:notice.tag,icon:'icona-192.png',badge:'icona-192.png',data:{kind:'portfolio_snapshot',at:notice.at}});
+    const store=(async()=>{try{const changed=await saveSnapshot(await decodeSnapshotMessage(m));for(const c of await self.clients.matchAll({type:'window',includeUncontrolled:true}))if(c.url.startsWith(self.registration.scope))c.postMessage({type:'snapshot',updated:changed});}catch(error){await saveAlert({title:'Sincronizzazione non completata',body:String(error.message || error),at:Date.now()});}})();
+    e.waitUntil(Promise.all([show,store]));return;
+  }
+  const original = m.detail && typeof m.detail.title==='string' && typeof m.detail.body==='string' ? {...m,title:m.detail.title,body:m.detail.body,action:m.detail.action,actionVersion:m.detail.actionVersion} : m;
+  const notice=decorateObservedAlert(original);
+  const title = notice.title || 'TR Segnali';
+  const item = { kind: m.kind || 'info', cat: m.cat || null, symbol: m.symbol || null, title, body: notice.body || '', action:notice.action || null, actionReason:notice.actionReason || null, actionVersion:notice.actionVersion || null, isin: m.isin || null, at: m.at || Date.now(), tag: m.tag || null, src: m.src || (/^tr-/.test(String(m.tag || '')) ? 'tr' : null) };
   // sul telefono: stessa etichetta per lo stesso strumento (la nuova sostituisce la vecchia); quelle delle sedute passate si chiudono
   const closeOld = async () => {
     try {
@@ -51,8 +62,9 @@ self.addEventListener('push', (e) => {
   e.waitUntil(
     Promise.all([
       remember(item),
+      saveAlert(item),
       closeOld(),
-      self.registration.showNotification(title, { body: item.body, tag: m.tag || undefined, icon: 'icona-192.png', badge: 'icona-192.png', vibrate: [200, 100, 200], requireInteraction: m.kind === 'buy' || m.kind === 'sell', data: { url: new URL('./', self.registration.scope).href, at: item.at } }),
+      self.registration.showNotification(item.src === 'tr' && !String(item.tag || '').startsWith('tr-notifiche-test') ? (notice.lockscreenTitle || 'TR Segnali · Nuovo avviso') : title, { body: item.src === 'tr' && !String(item.tag || '').startsWith('tr-notifiche-test') ? (notice.lockscreenBody || 'Apri TR Segnali per leggere i dettagli.') : item.body, tag: m.tag || undefined, icon: 'icona-192.png', badge: 'icona-192.png', vibrate: [200, 100, 200], requireInteraction: m.kind === 'buy' || m.kind === 'sell', data: { url: new URL('./', self.registration.scope).href, at: item.at } }),
     ]),
   );
 });
@@ -60,10 +72,12 @@ self.addEventListener('push', (e) => {
 // Tocco sulla notifica: apre TR Segnali e la mostra anche dentro l'app (riquadro in alto con «Apri Trade Republic»)
 self.addEventListener('notificationclick', (e) => {
   const n = e.notification;
-  const item = { title: n.title, body: n.body, at: n.data?.at || Date.now() };
+  if(n.data?.kind==='portfolio_snapshot'){n.close();e.waitUntil((async()=>{const target=new URL('mobile/',self.registration.scope).href,clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});const c=clients.find(c=>c.url.startsWith(target));if(c){await c.focus();c.postMessage({type:'apri',tab:'portfolio'});}else await self.clients.openWindow(target);})());return;}
+  let item = { title: n.title, body: n.body, at: n.data?.at || Date.now() };
   n.close();
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (list) => {
+      try { const r = await (await caches.open(STORE)).match(KEY); const saved = r ? await r.json() : []; item = saved.find(x => x.at === item.at) || item; } catch { /* Notification remains usable if local cache is unavailable. */ }
       // Solo finestre appartenenti a TR Segnali; mai altre app dello stesso dominio.
       const c = list.find((x) => x.url.startsWith(self.registration.scope) && 'focus' in x);
       if (c) {
@@ -76,3 +90,10 @@ self.addEventListener('notificationclick', (e) => {
   );
 });
 
+
+const SHELL='tr-segnali-shell-20261209-mobile1';
+const ASSETS=['./','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/app.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs'];
+self.addEventListener('install',e=>e.waitUntil((async()=>{await (await caches.open(SHELL)).addAll(ASSETS);})()));
+self.addEventListener('fetch',e=>{const url=new URL(e.request.url),scope=new URL(self.registration.scope);if(e.request.method!=='GET'||url.origin!==scope.origin||!url.pathname.startsWith(scope.pathname))return;const relative=url.pathname.slice(scope.pathname.length);if(!['','index.html','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/index.html','mobile/app.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs'].includes(relative))return;e.respondWith((async()=>{const c=await caches.open(SHELL);try{const r=await fetch(e.request);if(r.ok&&!url.search)await c.put(e.request,r.clone());return r;}catch{return await c.match(e.request,{ignoreSearch:true}) || new Response('Pagina non disponibile offline',{status:503});}})());});
+
+self.addEventListener('activate',e=>e.waitUntil((async()=>{try{const c=await caches.open(STORE),r=await c.match(KEY);if(!r)return;const items=await r.json();const updated=items.map(i=>({...i,...decorateObservedAlert(i),at:i.at}));if(JSON.stringify(items)!==JSON.stringify(updated))await c.put(KEY,new Response(JSON.stringify(updated),{headers:{'content-type':'application/json'}}));}catch{/* Preserve the existing archive if storage is unavailable. */}})()));

@@ -43,11 +43,12 @@ export function selectCandidates(ref,now) {
   const picks=[],routes={},scopeCounts={etf2:null,stock2:null},routedCounts={etf2:0,stock2:0},screenCoverage=[];
   for(const type of ['etf','stock']){
     const label=labels[type],key=screenKey[type];
-    const screens=(ref?.screens||[]).filter(s=>String(s?.kind).toLowerCase()===type && String(s.name).trim().toUpperCase()===label && s.verified===true && (typeof s.id==='string'||s.source==='authenticated_rendered_screen') && validTime(s.membershipAsOf,now,DAY));
+    const screens=(ref?.screens||[]).filter(s=>String(s?.kind).toLowerCase()===type && String(s.name).trim().toUpperCase()===label && s.verified===true && (typeof s.id==='string'||(s.source==='authenticated_rendered_screen' && s.uiEvidence?.at===s.membershipAsOf)) && validTime(s.membershipAsOf,now,DAY));
     if(screens.length!==1)continue;
     const screen=screens[0],unique=new Map();
+    const observed=screen.id==null?new Set((screen.uiEvidence?.rows||[]).map(r=>r.isin)):null;
     for(const row of screen.rows||[]){
-      if(!validId(row.isin) || unique.has(row.isin))continue;
+      if(!validId(row.isin) || unique.has(row.isin) || (observed && !observed.has(row.isin)))continue;
       unique.set(row.isin,row);
     }
     scopeCounts[key]=unique.size;const eligible=[];
@@ -66,7 +67,7 @@ export function selectCandidates(ref,now) {
     const priorities=['netEUR','priceGrowthPct'].flatMap(metric=>['1w','1y'].map(h=>ordered(h,metric))).filter(list=>list.length);
     for(let rank=0;rank<8 && selected.size<8;rank++)for(const list of priorities){if(list[rank] && selected.size<8)add(list[rank]);}
     const rest=eligible.filter(x=>!selected.has(x.item.isin)).sort((a,b)=>a.item.isin.localeCompare(b.item.isin));
-    if(rest.length){const start=(Math.floor(now/60000)*4)%rest.length;for(let n=0;n<Math.min(12-selected.size,rest.length);n++)add(rest[(start+n)%rest.length]);}
+    if(rest.length){const start=(Math.floor(now/60000)*4)%rest.length,count=Math.min(12-selected.size,rest.length);for(let n=0;n<count;n++)add(rest[(start+n)%rest.length]);}
     picks.push(...selected.values());screenCoverage.push({name:label,id:screen.id,membershipAsOf:screen.membershipAsOf,expected:screen.expected??null,received:unique.size,
       withAccountRoute:eligible.length,selectedLive:selected.size});
   }

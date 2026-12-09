@@ -7,7 +7,7 @@ import {selectCandidates,getBalancedCandidates,riskForWeekly} from '../autorun/b
 const now=Date.UTC(2026,11,9,19,45), etf='IE00BK5BQT80', stock='US29084Q1004';
 const screen=(kind,isin,name,extra={})=>({kind,id:kind,name,verified:true,membershipAsOf:now-3000,rows:[{isin,name:isin,quoteAt:now-5000,quoteVenue:'TIB',quoteRouteVerified:true,netEUR:200,capitalEUR:5000,horizonDays:365}],...extra});
 test('only attested memberships, account-routed ISIN and two exact screen names are considered',()=>{
- const source={screens:[screen('etf',etf,'ETF Selezione 2'),screen('STOCK',stock,'Azioni selezione 2',{id:null,source:'authenticated_rendered_screen'})]};
+ const source={screens:[screen('etf',etf,'ETF Selezione 2'),screen('STOCK',stock,'Azioni selezione 2',{id:null,source:'authenticated_rendered_screen',uiEvidence:{at:now-3000,rows:[{isin:stock}]}})]};
  const good=selectCandidates(source,now);
  assert.deepEqual(good.scopeCounts,{etf2:1,stock2:1});assert.equal(good.picks.length,2);assert.equal(good.picks[1].assetType,'stock');
  assert.equal(selectCandidates({screens:[screen('etf',etf,'ETF Generici'),screen('stock',stock,'Azioni selezione 2',{verified:false})]},now).picks.length,0);

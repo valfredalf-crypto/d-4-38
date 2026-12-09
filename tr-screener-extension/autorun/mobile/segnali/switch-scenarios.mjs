@@ -170,9 +170,17 @@ function evaluate(from,to,held,target,sellQty,buyQty,source,nav,cache,existing){
 function compareNet(a,b){
  return b.switchNetEUR-a.switchNetEUR||b.incrementalEUR-a.incrementalEUR||b.prudentDeltaEUR-a.prudentDeltaEUR||a.toId.localeCompare(b.toId);
 }
+const quoteClock=new Intl.DateTimeFormat('it-IT',{timeZone:'Europe/Rome',dateStyle:'short',timeStyle:'medium'});
+function expiredQuoteReason(quote,now){
+ const times=[quote?.bidAt,quote?.askAt].filter(Number.isSafeInteger);
+ if(!times.length || times.some(at=>at>now) || !times.some(at=>now-at>120000))return null;
+ const oldest=Math.min(...times);
+ return 'Quotazioni da aggiornare: almeno un prezzo bid/ask è del '+quoteClock.format(oldest)+' (Roma), oltre 2 minuti. Per un confronto corrente occorrono nuovi prezzi.';
+}
 export function calculateSwitchScenarios({source,report,heldData,heldTargetData,candidateData,targetData,now}){
  const reason='Dati insufficienti per confrontare i due strumenti sulla medesima scadenza.';
- const byPosition=(Array.isArray(source?.positions)?source.positions:[]).map(p=>({fromId:p.id,fromName:p.name,horizons:DAYS.map(horizonDays=>({horizonDays,scenarios:[],decision:'keep',reason}))}));
+ const byPosition=(Array.isArray(source?.positions)?source.positions:[]).map(p=>({fromId:p.id,fromName:p.name,horizons:DAYS.map(horizonDays=>({horizonDays,scenarios:[],decision:'keep',
+  reason:expiredQuoteReason(heldData?.rows?.[p.id]?.scenarios?.[horizonDays]?.book??heldData?.coverage?.[p.id],now)??reason}))}));
  const output={scenarios:[],byPosition,scenarioCoverage:{asOf:report?.asOf??null,examined:report?.examined??null,totalPositions:source?.positions?.length??0,qualifiedPairs:0,unavailableHorizons:[...DAYS],reason:'Dati del portafoglio, del book o del modello insufficienti.'}};
  if(!['trade-republic-session','trade-republic-export'].includes(source?.source?.kind)||!(source.source.portfolioWidgetComplete||source.source.portfolioComplete)||!age(source?.source?.collectedAt,now,900000)||!age(report?.asOf,now,120000)||!age(report?.held?.asOf,now,120000)||heldData?.asOf!==report.held.asOf||report.held.asOf>report.asOf||!Array.isArray(report.rows)||
     !Array.isArray(source.positions)||!source.positions.length||!finite(source.cashEUR)||source.positions.some(x=>!isId(x.id)||!finite(x.marketValueEUR)||x.marketValueEUR<0))return output;
@@ -198,7 +206,7 @@ export function calculateSwitchScenarios({source,report,heldData,heldTargetData,
   group.coverage=coverage;group.objective='max_switch_net_same_sale';
   if(!checkLeg(held,now,false)||held.isin!==position.id||held.horizonDays!==days||!labels[held.assetType]){
    const diagnostic=heldData?.coverage?.[position.id],term=diagnostic?.terms?.[days];
-   const reason=term?.reason??diagnostic?.reason??(held?'Il book o la curva del titolo detenuto non sono più validi per questo confronto.':'Book e curva del titolo detenuto assenti in questo ciclo.');
+   const reason=expiredQuoteReason(held?.book??diagnostic,now)??term?.reason??diagnostic?.reason??(held?'Il book o la curva del titolo detenuto non sono più validi per questo confronto.':'Book e curva del titolo detenuto assenti in questo ciclo.');
    coverage.sourceIssue={code:term?.code??(diagnostic?.status==='unavailable'?diagnostic.code:null)??'held_curve_unavailable',reason,stage:diagnostic?.stage??null,attempts:diagnostic?.attempts??null,checkedAt:diagnostic?.checkedAt??null};
    group.reason=reason;continue;
   }
@@ -266,6 +274,7 @@ export function calculateSwitchScenarios({source,report,heldData,heldTargetData,
  return output;
 }
 const dayInRome=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Rome',dateStyle:'short'});
+const ARCHIVE_MAX_AGE=7*86400000;
 function expiresAt(sampledAt){
  const day=dayInRome.format(sampledAt);let lo=sampledAt,hi=sampledAt+26*3600000;
  while(hi-lo>1){const mid=Math.floor((lo+hi)/2);if(dayInRome.format(mid)===day)lo=mid;else hi=mid;}
@@ -281,27 +290,49 @@ function portfolioKey(s){
 }
 function recentTriple(record,id,days,now){
  const rows=record?.scenarios,at=record?.sampledAt;
- return age(at,now,86400000)&&now<record.validUntil&&dayInRome.format(at)===dayInRome.format(now)&&Array.isArray(rows)&&rows.length===3&&new Set(rows.map(s=>s.toId)).size===3&&
+ const expiry=record?.archiveUntil;
+ const archiveCurrent=expiry!==undefined?
+  Number.isSafeInteger(expiry)&&expiry<=at+ARCHIVE_MAX_AGE&&expiry>at&&age(at,now,ARCHIVE_MAX_AGE)&&now<expiry:
+  age(at,now,86400000)&&now<record?.validUntil&&dayInRome.format(at)===dayInRome.format(now);
+ return archiveCurrent&&Array.isArray(rows)&&rows.length===3&&new Set(rows.map(s=>s.toId)).size===3&&
   rows.every(s=>s.fromId===id&&s.horizonDays===days&&isId(s.toId)&&s.portfolioAt===record.portfolioAt&&age(s.quoteAt,at,120000)&&s.executable===false);
 }
 export function collectSwitchHistory(snapshot,inputs,now){
- const signature=portfolioKey(snapshot),groups={};
- if(!signature)return {schema:1,signature:null,groups};
+ const signature=portfolioKey(snapshot),groups={},portfolios={};
+ if(!signature)return {schema:2,signature:null,groups,portfolios};
+ // A temporary acquisition with missing quantities has a different fingerprint.
+ // Keep each dated analysis separately so it can reappear only after an exact
+ // match of every portfolioKey input. Never fill quantities or cash from history.
+ const retain=(key,entries)=>{
+  if(!/^[a-f0-9]{64}$/.test(key||'') || !entries || typeof entries!=='object')return;
+  const saved=portfolios[key]?.groups??{};
+  for(const [groupKey,record] of Object.entries(entries)){
+   const [id,day,...extra]=groupKey.split('|'),days=Number(day);
+   if(extra.length || !isId(id) || !DAYS.includes(days) || !recentTriple(record,id,days,now))continue;
+   if(!saved[groupKey] || saved[groupKey].sampledAt<record.sampledAt)saved[groupKey]={...record,archiveUntil:record.archiveUntil??record.sampledAt+ARCHIVE_MAX_AGE};
+  }
+  if(Object.keys(saved).length)portfolios[key]={groups:saved};
+ };
+ const old=inputs?.history;
+ if(old?.schema===2)for(const [key,entry] of Object.entries(old.portfolios||{}))retain(key,entry?.groups);
+ if(old?.schema===1 || old?.schema===2)retain(old.signature,old.groups);
  const ids=new Set(snapshot.positions.map(p=>p.id));
  const add=(id,days,record)=>{const key=id+'|'+days;
   if(ids.has(id)&&DAYS.includes(days)&&recentTriple(record,id,days,now)&&(!groups[key]||groups[key].sampledAt<record.sampledAt))groups[key]=record;
  };
- const old=inputs?.history;
- if(old?.schema===1&&old.signature===signature)for(const [key,entry] of Object.entries(old.groups||{})){const [id,h]=key.split('|');add(id,Number(h),entry);}
+ for(const [key,entry] of Object.entries(portfolios[signature]?.groups||{})){const [id,h]=key.split('|');add(id,Number(h),entry);}
  for(const candidate of [inputs?.priorSnapshot,snapshot]){
-  if(!candidate||portfolioKey(candidate)!==signature||!age(candidate.generatedAt,now,86400000))continue;
+  if(!candidate||portfolioKey(candidate)!==signature||!age(candidate.generatedAt,now,ARCHIVE_MAX_AGE))continue;
   const until=expiresAt(candidate.generatedAt);
   for(const pos of candidate.reallocation?.byPosition||[])for(const group of pos.horizons||[]){
    if(group.scenarios?.length!==3)continue;
-   add(pos.fromId,group.horizonDays,{sampledAt:candidate.generatedAt,portfolioAt:candidate.source.collectedAt,validUntil:until,scenarios:group.scenarios,...(group.objective==='max_switch_net_same_sale'?{objective:group.objective,saleBasis:group.saleBasis,coverage:group.coverage,reserveFallback:group.reserveFallback}: {})});
+   add(pos.fromId,group.horizonDays,{sampledAt:candidate.generatedAt,portfolioAt:candidate.source.collectedAt,validUntil:until,archiveUntil:candidate.generatedAt+ARCHIVE_MAX_AGE,scenarios:group.scenarios,...(group.objective==='max_switch_net_same_sale'?{objective:group.objective,saleBasis:group.saleBasis,coverage:group.coverage,reserveFallback:group.reserveFallback}: {})});
   }
  }
- return {schema:1,signature,groups};
+ retain(signature,groups);
+ const latest=entry=>Math.max(...Object.values(entry.groups).map(group=>group.sampledAt));
+ const retained=Object.fromEntries(Object.entries(portfolios).sort((a,b)=>latest(b[1])-latest(a[1])).slice(0,8));
+ return {schema:2,signature,groups,portfolios:retained};
 }
 function archivedPerformance(row){
  const reason='Lo snapshot storico non contiene questo confronto ai prezzi originari.';
@@ -315,8 +346,8 @@ export function includeLastComparisons(snapshot,inputs,now){
  for(const p of snapshot.reallocation?.byPosition||[])for(const group of p.horizons||[]){
   if(group.scenarios.length)continue;
   const entry=archive.groups[p.fromId+'|'+group.horizonDays];if(!entry)continue;
-  group.lastComparison={...(entry.objective==='max_switch_net_same_sale'?{objective:entry.objective,saleBasis:entry.saleBasis,coverage:entry.coverage,reserveFallback:entry.reserveFallback}:{}),status:'last_observed',sampledAt:entry.sampledAt,portfolioAt:entry.portfolioAt,validUntil:entry.validUntil,
-   reason:'Ultimo confronto verificato. Aggiorna le quotazioni prima di rivalutare un cambio.',scenarios:entry.scenarios.map(s=>({...s,decision:'keep',executable:false,targetPerformance:archivedPerformance(s)}))};
+  group.lastComparison={...(entry.objective==='max_switch_net_same_sale'?{objective:entry.objective,saleBasis:entry.saleBasis,coverage:entry.coverage,reserveFallback:entry.reserveFallback}:{}),status:'last_observed',sampledAt:entry.sampledAt,portfolioAt:entry.portfolioAt,validUntil:entry.validUntil,archiveUntil:entry.archiveUntil,
+   reason:'Ultime previsioni disponibili ai prezzi della rilevazione indicata. Aggiorna le quotazioni prima di rivalutare un cambio.',scenarios:entry.scenarios.map(s=>({...s,decision:'keep',executable:false,targetPerformance:archivedPerformance(s)}))};
  }
  return archive;
 }

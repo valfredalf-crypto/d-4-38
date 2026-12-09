@@ -42,7 +42,8 @@ test('historical groups keep original times, never fill a partial or live group 
  assert.ok(group.lastComparison.scenarios.every(s=>s.decision==='keep'&&s.quoteAt===at-20000));
  delete group.lastComparison;group.scenarios=original.reallocation.byPosition[0].horizons[0].scenarios.slice(0,1);includeLastComparisons(current,{history},current.generatedAt);assert.equal(group.lastComparison,undefined);
  group.scenarios=[];current.source.collectedAt++;includeLastComparisons(current,{history},current.generatedAt);assert.equal(group.lastComparison,undefined);
- current.source.collectedAt=observed;includeLastComparisons(current,{history},Date.UTC(2026,11,9,23));assert.equal(group.lastComparison,undefined);
+ current.source.collectedAt=observed;includeLastComparisons(current,{history},Date.UTC(2026,11,9,23));assert.equal(group.lastComparison.sampledAt,at);
+ delete group.lastComparison;includeLastComparisons(current,{history},at+7*86400000);assert.equal(group.lastComparison,undefined);
  const known=structuredClone(original);known.positions[0].quantity=82;const hKnown=collectSwitchHistory(known,{},at);const fresh=structuredClone(known);fresh.generatedAt+=180000;fresh.source.collectedAt+=180000;fresh.reallocation.byPosition[0].horizons[0].scenarios=[];
  includeLastComparisons(fresh,{history:hKnown},fresh.generatedAt);assert.equal(fresh.reallocation.byPosition[0].horizons[0].lastComparison.portfolioAt,observed);
  delete fresh.reallocation.byPosition[0].horizons[0].lastComparison;fresh.positions[0].quantity++;includeLastComparisons(fresh,{history:hKnown},fresh.generatedAt);assert.equal(fresh.reallocation.byPosition[0].horizons[0].lastComparison,undefined);
@@ -177,4 +178,92 @@ test('a missing holding quote reports the acquisition reason without generating 
   assert.equal(group.scenarios.length,0);assert.equal(group.saleBasis,undefined);
   assert.equal(group.coverage.sourceIssue.code,'quote_time');assert.equal(group.coverage.sourceIssue.attempts,2);assert.equal(group.reason,'Bid o ask scaduti.');
  }
+});
+
+function completeHistoryFixture(){
+ const at=Date.UTC(2026,11,9,21,47),observed=at-60000;
+ const terms=[['1m',30],['3m',91],['6m',183],['1y',365],['3y',1095]];
+ return {generatedAt:at,source:{kind:'trade-republic-session',scope:'brokerage_visible_panel',collectedAt:observed,portfolioWidgetComplete:true,portfolioComplete:false},
+  cashEUR:-.03,positions:sourceIds.map((id,i)=>({id,quantity:30+i+.125,costBasisKnown:false,unitCostBasisEUR:null,marketValueEUR:3000})),
+  reallocation:{byPosition:sourceIds.map((fromId,i)=>({fromId,horizons:days.map(horizonDays=>({horizonDays,objective:'max_switch_net_same_sale',
+   saleBasis:{sellQty:10,baseEUR:990,quantityKnown:true},scenarios:horizonDays===7?[]:targets.slice(0,3).map((toId,j)=>({
+    fromId,toId,horizonDays,portfolioAt:observed,quoteAt:at-20000,sellQty:10,decision:'conditional_review',executable:false,
+    targetPerformance:terms.map(([horizon,horizonDays],k)=>({horizon,horizonDays,status:'available',quoteAt:at-20000,
+     comparison:{status:'available',baseEUR:990,holdNetEUR:10+i+k,switchNetEUR:20+j+k,deltaEUR:10+j-i}}))
+   }))}))}))}};
+}
+function emptyHistoryRefresh(original,at){
+ const snapshot=structuredClone(original);snapshot.generatedAt=at;snapshot.source.collectedAt=at-1000;
+ for(const p of snapshot.reallocation.byPosition)for(const g of p.horizons){g.scenarios=[];delete g.lastComparison;}
+ return snapshot;
+}
+test('partial observations do not erase eight complete triples, and only the exact restored portfolio receives the dated archive',()=>{
+ const original=completeHistoryFixture(),at=original.generatedAt;
+ let history=collectSwitchHistory(original,{},at),priorSnapshot=original;
+ assert.equal(Object.keys(history.groups).length,8);
+ // Simulate the JSON written by the native host during two incomplete captures.
+ for(const known of [0,3]){
+  const current=emptyHistoryRefresh(original,at+(known+1)*60000);
+  current.positions.forEach((p,i)=>{if(i>=known)p.quantity=null;});
+  history=JSON.parse(JSON.stringify(includeLastComparisons(current,{history,priorSnapshot},current.generatedAt)));
+  assert.equal(Object.keys(history.groups).length,0);
+  assert.equal(Object.values(history.portfolios).reduce((n,p)=>n+Object.keys(p.groups).length,0),8);
+  assert.ok(current.reallocation.byPosition.every(p=>p.horizons.every(g=>!g.lastComparison)));
+  priorSnapshot=current;
+ }
+ const current=emptyHistoryRefresh(original,at+5*60000),sourceBefore=structuredClone({source:current.source,positions:current.positions,cashEUR:current.cashEUR});
+ includeLastComparisons(current,{history,priorSnapshot},current.generatedAt);
+ const groups=current.reallocation.byPosition.flatMap(p=>p.horizons).filter(g=>g.lastComparison);
+ assert.equal(groups.length,8);
+ assert.equal(groups.flatMap(g=>g.lastComparison.scenarios).length,24);
+ assert.equal(groups.flatMap(g=>g.lastComparison.scenarios.flatMap(r=>r.targetPerformance)).filter(t=>t.comparison.status==='available').length,120);
+ assert.deepEqual({source:current.source,positions:current.positions,cashEUR:current.cashEUR},sourceBefore);
+ for(const p of current.reallocation.byPosition)for(const g of p.horizons){
+  if(g.horizonDays===7)continue;
+  const old=original.reallocation.byPosition.find(v=>v.fromId===p.fromId).horizons.find(v=>v.horizonDays===g.horizonDays);
+  assert.equal(g.scenarios.length,0);assert.equal(g.lastComparison.sampledAt,at);
+  assert.equal(g.lastComparison.portfolioAt,original.source.collectedAt);
+  assert.equal(g.lastComparison.validUntil,Date.UTC(2026,11,9,23));
+  assert.equal(g.lastComparison.archiveUntil,at+7*86400000);
+  assert.deepEqual(g.lastComparison.saleBasis,old.saleBasis);
+  for(const [i,row] of g.lastComparison.scenarios.entries()){
+   assert.equal(row.decision,'keep');assert.equal(row.executable,false);assert.equal(row.quoteAt,at-20000);
+   assert.deepEqual(row.targetPerformance,old.scenarios[i].targetPerformance);
+  }
+ }
+ const mutations=[s=>s.positions[0].quantity++,s=>s.cashEUR=10,s=>{s.positions[0].costBasisKnown=true;s.positions[0].unitCostBasisEUR=80;},
+  s=>s.source.scope='different_scope',s=>s.source.kind='trade-republic-export',s=>s.source.portfolioWidgetComplete=false,s=>s.source.portfolioComplete=true];
+ for(const mutate of mutations){const other=emptyHistoryRefresh(original,at+6*60000);mutate(other);includeLastComparisons(other,{history},other.generatedAt);
+  assert.ok(other.reallocation.byPosition.every(p=>p.horizons.every(g=>!g.lastComparison)));}
+ const nextDay=emptyHistoryRefresh(original,Date.UTC(2026,11,9,23));
+ const acrossMidnight=includeLastComparisons(nextDay,{history},nextDay.generatedAt);
+ assert.equal(Object.keys(acrossMidnight.groups).length,8);
+ assert.equal(nextDay.reallocation.byPosition.flatMap(p=>p.horizons).filter(g=>g.lastComparison).length,8);
+ const sevenDays=emptyHistoryRefresh(original,at+7*86400000);
+ const expired=includeLastComparisons(sevenDays,{history},sevenDays.generatedAt);
+ assert.equal(Object.keys(expired.portfolios).length,0);
+ assert.ok(sevenDays.reallocation.byPosition.every(p=>p.horizons.every(g=>!g.lastComparison)));
+});
+test('legacy history and an explicitly supplied immutable snapshot recover only an exact portfolio fingerprint',()=>{
+ const original=completeHistoryFixture(),at=original.generatedAt,current=emptyHistoryRefresh(original,at+5*60000);
+ const collected=collectSwitchHistory(original,{},at),legacy={schema:1,signature:collected.signature,groups:collected.groups};
+ const migrated=collectSwitchHistory(current,{history:legacy},current.generatedAt);
+ assert.equal(migrated.schema,2);assert.equal(Object.keys(migrated.groups).length,8);
+ const recovered=collectSwitchHistory(current,{priorSnapshot:original},current.generatedAt);
+ assert.equal(Object.keys(recovered.groups).length,8);
+ current.positions[0].quantity++;
+ assert.equal(Object.keys(collectSwitchHistory(current,{priorSnapshot:original},current.generatedAt).groups).length,0);
+});
+test('observed old quote times give a concrete refresh reason without guessing market hours or weakening freshness',()=>{
+ const a=setup(),id=sourceIds[0];delete a.heldData.rows[id];
+ a.heldData.coverage={[id]:{status:'unavailable',code:'quote_time',reason:'Orari bid/ask non validi.',stage:'ticker',attempts:2,
+  checkedAt:now,bidAt:now-130000,askAt:now-125000}};
+ for(const group of calculateSwitchScenarios(a).byPosition[0].horizons){
+  assert.equal(group.scenarios.length,0);assert.equal(group.coverage.sourceIssue.code,'quote_time');
+  assert.match(group.reason,/Quotazioni da aggiornare:.*oltre 2 minuti/);assert.doesNotMatch(group.reason,/mercato chiuso/i);
+ }
+ a.report.asOf=now-121000;a.report.held.asOf=now-121000;
+ assert.ok(calculateSwitchScenarios(a).byPosition[0].horizons.every(g=>/oltre 2 minuti/.test(g.reason)));
+ a.heldData.coverage[id].askAt=now+1000;
+ assert.ok(calculateSwitchScenarios(a).byPosition[0].horizons.every(g=>!/oltre 2 minuti/.test(g.reason)));
 });

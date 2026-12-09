@@ -272,7 +272,7 @@ process.stdin.on('data', (d) => {
       const record={role,phase,at:Date.now()},raw=m.mobileCompanion.shape;
       if(role==='companion' && raw && typeof raw==='object'){
         const shape={};
-        for(const key of ['drawers','labelled','widgets','cashCards','views','rows','invest','cashHead','pending','details']){
+        for(const key of ['drawers','labelled','widgets','cashCards','views','rows','invest','cashHead','pending','details','stages','overlays','detailsShown','hidden','attempted']){
           const v=raw[key];if(Number.isSafeInteger(v) && v>=0 && v<=20)shape[key]=v;
         }
         if(Object.keys(shape).length)record.shape=shape;

@@ -161,7 +161,9 @@ function portfolioShape(){
   labelled:count('.widgetContainer__content[aria-label="Conto titoli"]'),widgets:count('.widgetContainer__content'),
   cashCards:count('.widgetContainer__content[aria-label="Saldo"]'),views:count('.brokeragePortfolioView'),
   rows:count('.portfolioPositionListItem'),invest:headerControl('Investimenti')?1:0,cashHead:headerCash()===null?0:1,
-  pending:pendingDetail?1:0,details:Math.min(20,details.size)};
+  pending:pendingDetail?1:0,details:Math.min(20,details.size),stages:count('.profileWidgetsDrawer__primaryZone .widgetStage'),
+  overlays:count('.profileWidgetsDrawer__overlay'),detailsShown:count('.portfolioPositionDetailPanel__headerBlock'),
+  hidden:document.hidden?1:0,attempted:Math.min(20,attemptedDetails.size)};
 }
 function companionPhase(phase){
  if(!syncMarker)return;
@@ -309,12 +311,10 @@ function observePositionDetail(now){
 function managedDetailStep(now,view){
  if(!managed || !lastPortfolio?.portfolioComplete || now-lastPortfolio.source.collectedAt>MAX_AGE)return;
  if(pendingDetail){
-  const drawer=document.querySelector('.profileWidgetsDrawer');
-  const scope=drawer?.querySelector('.profileWidgetsDrawer__primaryZone');
-  if(!scope)return;
+  const overlays=[...document.querySelectorAll('.profileWidgetsDrawer__overlay')].filter(visible);
   const complete=details.has(pendingDetail.id);
   if(!complete && now-pendingDetail.openedAt<10000)return;
-  const overlay=drawer.querySelector('.profileWidgetsDrawer__overlay');
+  const overlay=overlays.length===1?overlays[0]:null;
   // This closes only the owned passive tab's official read-only drawer.
   // The usual Investimenti > Conto titoli path then loads the next position.
   if(!overlay || !visible(overlay))return;
@@ -322,8 +322,8 @@ function managedDetailStep(now,view){
   overlay.click();return;
  }
  if(!view || !visible(view) || now-lastOpenedAt<1500 || !lastCash || lastCash.context!==contextId)return;
- const scope=view.closest('.profileWidgetsDrawer__primaryZone,.profileWidgetsDrawer');
- if(!scope)return;
+ // The broker can teleport this reconciled portfolio panel outside its drawer.
+ // Each permitted row is verified below against the panel's current holding.
  for(const holding of lastPortfolio.positions){
   const recent=details.get(holding.id);
   if(recent && now-recent.at<MAX_AGE-60000 || now-(attemptedDetails.get(holding.id) || 0)<60000)continue;
@@ -368,6 +368,7 @@ async function capture(){
    if(signature!==lastSignature){companionPhase('captured');next.accountContext=context;lastPortfolio=next;lastSignature=signature;}}
   observePositionDetail(now);
   managedDetailStep(now,views[0]);
+  if(managed)companionPhase(lastCompanionPhase || 'loaded');
   if(!views.length && !document.querySelector('.profileWidgetsDrawer__primaryZone .widgetStage,.portfolioPositionDetailPanel__headerBlock'))return;
   const source=currentSource(now);if(!source || now-source.source.collectedAt>MAX_AGE)return;
   const signature=JSON.stringify(source),quantityCount=source.positions.filter(p=>p.quantity!==null).length;

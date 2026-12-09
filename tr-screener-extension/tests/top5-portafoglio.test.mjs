@@ -47,3 +47,12 @@ test('dated executable scenarios retain timestamp and may never be described as 
  const stored=latestObservations({schema:1,rows:[x]},[x,{...x,isin:id('stock',2)}],members,now);
  assert.equal(stored.length,1);assert.deepEqual(stored[0],x);
 });
+test('the portfolio selection excludes verified ETCs even when the broker labels them as funds',async()=>{
+ const {selectCandidates}=await import('../autorun/balanced-candidates.mjs');
+ const {readFile}=await import('node:fs/promises');
+ const canonical=await readFile(new URL('../algsto-tools/confirmed-non-funds.json',import.meta.url),'utf8');
+ assert.equal(await readFile(new URL('../autorun/confirmed-non-funds.json',import.meta.url),'utf8'),canonical);
+ const rows=['IE00B43VDT70','IE00B94QLR02','IE00B3XXRP09'].map(isin=>({isin,name:isin,quoteRouteVerified:true,quoteVenue:'TIB',quoteAt:now-5000}));
+ const s=selectCandidates({screens:[{kind:'etf',id:'named-funds',name:'ETF selezione 2',verified:true,membershipAsOf:memberAt,rows}]},now);
+ assert.deepEqual(s.picks.map(x=>x.isin),['IE00B3XXRP09']);assert.equal(s.scopeCounts.etf2,1);
+});

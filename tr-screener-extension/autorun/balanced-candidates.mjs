@@ -8,6 +8,7 @@ import {Wire, accountRoute, listedVenue, sessionForQuote, quoteRow} from './coll
 import {refreshHeldScenarios, heldWeeklyFit} from './balanced-holdings.mjs';
 import {privatePathScenario} from './balanced-paths.mjs';
 import {rankedSourceGroups, latestObservations} from './rank-observations.mjs';
+import confirmedNonFunds from './confirmed-non-funds.json' with {type:'json'};
 
 const dir=path.dirname(fileURLToPath(import.meta.url)), req=createRequire(import.meta.url);
 const clock=Date.now, DAY=86400000, BOOK=120000, CAPITAL=5000;
@@ -51,6 +52,7 @@ export function selectCandidates(ref,now) {
     const observed=screen.id==null?new Set((screen.uiEvidence?.rows||[]).map(r=>r.isin)):null;
     for(const row of screen.rows||[]){
       if(!validId(row.isin) || unique.has(row.isin) || (observed && !observed.has(row.isin)))continue;
+      if (type==='etf' && Object.hasOwn(confirmedNonFunds,row.isin))continue;
       unique.set(row.isin,row);
     }
     scopeCounts[key]=unique.size;const eligible=[];

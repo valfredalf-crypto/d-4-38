@@ -55,7 +55,14 @@ export function formatPortfolioReport(snapshot,review){
       for(const [key,duration] of targetPeriods){
        const row=r.targetPerformance.find(x=>x.horizon===key);
        if(row?.status==='available' && [row.netEUR,row.netPct,row.capitalEUR].every(Number.isFinite)){
-        add('   '+duration+' · '+eur(row.netEUR)+' ('+pct(row.netPct/100)+') su '+eur(row.capitalEUR)+', decimo percentile '+eur(row.p10EUR)+'.');
+        let note='';
+        if(key==='3y'){
+         const checks=[];
+         if(Number.isSafeInteger(row.nonOverlappingOutcomes) && row.nonOverlappingOutcomes>=0)checks.push('finestre storiche disgiunte '+row.nonOverlappingOutcomes);
+         if(Number.isSafeInteger(row.walkForwardCount) && row.walkForwardCount>=0)checks.push('verifiche fuori campione '+row.walkForwardCount);
+         note=' Stima esplorativa'+(checks.length?' ('+checks.join(', ')+')':'')+'.';
+        }
+        add('   '+duration+' · '+eur(row.netEUR)+' ('+pct(row.netPct/100)+') su '+eur(row.capitalEUR)+', decimo percentile '+eur(row.p10EUR)+'.'+note);
        }else{
         add('   '+duration+' · stima indisponibile. '+clean(row?.reason||'Storico o prezzi insufficienti per questo orizzonte.'));
        }

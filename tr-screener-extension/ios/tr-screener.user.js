@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612090100
+// @version      5.1.202612090117
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -1464,7 +1464,7 @@
       if (y) {
         // 9/12: % sul valore piu grande fra stima vecchia e nuova; con una perdita attesa la % non conta (resta il saldo degli analisti)
         const pc = (a, b) => (estN(b) !== null && Math.max(Math.abs(a), Math.abs(b)) > 1e-6 ? clamp((a - b) / Math.max(Math.abs(a), Math.abs(b)) * 100, -60, 60) : null);
-        o.perdita = y.now <= 0;
+        o.perdita = y.now <= 0 || y.d90 <= 0; // in perdita adesso o 90 giorni fa: la % non misura nulla
         o.r90 = o.perdita ? null : pc(y.now, y.d90);
         o.r30 = o.perdita ? null : pc(y.now, y.d30);
         o.up30 = y.up30 || 0; o.dn30 = y.dn30 || 0;
@@ -1551,7 +1551,7 @@
     });
   }
   function estDesc(k, s) {
-    if (k === 'rev') return (s.r90 === null ? 'in perdita' : fmtN(s.r90) + '% in 90 g') + ', ' + s.up30 + ' su / ' + s.dn30 + ' giu in 30 g' + (s.nAn ? ', ' + s.nAn + ' analisti' : '');
+    if (k === 'rev') return (s.r90 === null ? 'stima in perdita (o lo era 90 g fa)' : fmtN(s.r90) + '% in 90 g') + ', ' + s.up30 + ' su / ' + s.dn30 + ' giu in 30 g' + (s.nAn ? ', ' + s.nAn + ' analisti' : '');
     if (k === 'mom') return fmtN(s.mom) + '%';
     if (k === 'rec') return (s.rec >= 0 ? '+' : '') + virg(r2(s.rec)) + ' in ' + s.recMesi + ' mesi (scala -2..+2)';
     if (k === 'tp') return s.tpi.valido ? fmtN(s.tpi.up) + '% (' + s.tpi.fonti.length + ' fonti)' : s.tpi.fonti.map((f) => (f[0] === 'Trade Republic' ? 'TR' : f[0]) + ' ' + fmtN(f[1]) + '%').join(', ');

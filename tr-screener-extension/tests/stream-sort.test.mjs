@@ -79,3 +79,47 @@ test('Stock Selection 2 maintains quotes while sorted by another indicator, with
  c.now+=60000;pendingTimers.shift()();pendingTimers.shift()();assert.equal(ranks,1);assert.equal(paint,2);
  visible=false;c.now+=1000;c.pgSyncStreams(c.now);assert.equal(c.window.__trsortLiveRanking().subscriptions,0);
 });
+test('ETF and stock Selection 2 share visible ticker slots, rotate off-screen ETF price rankings and release hidden tables',()=>{
+ const {c, ast:stock, wsFrames,pendingTimers}=fixture();
+ const funds={props:{rows:[],screener:{name:'ETF selezione 2'}}}, states=new Map([[stock,{key:'pgP103y'}],[funds,{key:'pgProb1y'}]]);
+ const lists=[stock,funds].map((ast,i)=>{
+   const ids=Array.from({length:40},(_,j)=>(i?'IE':'DE')+String(1000+j).padStart(10,'0'));
+   ast.props.rows=ids.map(isin=>({isin}));
+   const owner=i===0?(ast._dt={}):ast;
+   owner.subTree={el:{nodeType:1,getClientRects:()=>[{}],querySelectorAll:()=>ids.map(id=>({getClientRects:()=>[{}],closest:()=>({getAttribute:()=>id})}))}};
+   return ids;
+ });
+ c.state=states;c.isSelStockAst=a=>a===stock;c.isSelEtf=a=>a===funds;
+ for(let j=0;j<10;j++){c.now=now+j*800;c.pgSyncStreams(c.now);}
+ const subscriptions=wsFrames.filter(f=>f.startsWith('sub '));
+ assert.equal(subscriptions.length,24);
+ for (const ids of lists) for (const id of ids.slice(0,12)) assert.ok(subscriptions.some(f=>f.includes(id+'.TIB')));
+ c.state.set(funds,{key:'pglPrice1w'});let refreshed=null;c.applyView=a=>{refreshed=a;};
+ c.clearTimeout=()=>{}; c.trackObservedExpiry(c.now+60000);c.now+=60000;pendingTimers.shift()();pendingTimers.shift()();
+ assert.equal(refreshed,funds);
+ c.pgSyncStreams(c.now);assert.ok(c.window.__trsortLiveRanking().subscriptions<=36);
+ stock._dt.subTree.el.getClientRects=()=>[];funds.subTree.el.getClientRects=()=>[];
+ c.now+=1000;c.pgSyncStreams(c.now);assert.equal(c.window.__trsortLiveRanking().subscriptions,0);
+});
+test('all observed Selection 2 intervals subscribe, refresh on last-trade-only ticks and expire when sorted or filtered',async()=>{
+ const {c,ast:stock,pendingTimers,wsFrames}=fixture(),fund={props:{rows:[{isin:idB}]}};
+ const sorted=[], selectors=[],seen=[];
+ c.isSelStockAst=a=>a===stock;c.isSelEtf=a=>a===fund;c.activeFilters=st=>Object.entries(st.filters||{});
+ for(const [a,owner] of [[stock,stock._dt={}],[fund,fund]]){
+   const cell={getClientRects:()=>[{}],closest:()=>({getAttribute:()=>a.props.rows[0].isin})};
+   owner.subTree={el:{nodeType:1,getClientRects:()=>[{}],querySelectorAll:s=>(selectors.push(s),s.includes('pgObsRet')?[cell]:[])}};
+ }
+ c.applyView=a=>sorted.push(a);
+ c.recordObservedTick=(id,ticker)=>{seen.push([id,ticker.last.price]);c.observedColumnsChanged();};
+ for (const n of [15,30,60,120,720]){
+   c.state.set(stock,{key:'pgObsRet'+n});
+   c.state.set(fund,{key:'name',filters:{['pgObsRet'+n]:{min:0}}});
+   assert.deepEqual([...c.selection2LiveTables()].map(x=>x.usesRank),[true,true]);
+ }
+ c.pgSyncStreams(now);assert.ok(selectors.every(s=>s.includes('pgObsRet')));assert.equal(wsFrames.length,2);
+ c.pgStreamMessage(c.ws,60,'A',JSON.stringify({last:{price:31,time:now},currency:'EUR'}));
+ await new Promise(setImmediate);pendingTimers.shift()();
+ assert.deepEqual(seen,[[idA,31]]);assert.deepEqual(new Set(sorted),new Set([stock,fund]));
+ sorted.length=0;c.clearTimeout=()=>{};c.trackObservedExpiry(now+120001);c.now=now+120001;
+ pendingTimers.shift()();pendingTimers.shift()();assert.deepEqual(new Set(sorted),new Set([stock,fund]));
+});

@@ -95,3 +95,11 @@ test('stock cells retain native source fields for the current ISIN when another 
  const checked=f.api.renderedRowIdentity(el.r);assert.equal(checked.ok,true);assert.equal(checked.row,raw);
  el.n.textContent='Altro emittente';assert.equal(f.api.renderedRowIdentity(el.r).ok,false);
 });
+test('a native ETF row keeps its own name and fresher fundamentals when another widget cached the same ISIN',()=>{
+ const f=fixture(),fund={isin:f.A.isin,name:'Core MSCI World USD (Acc)',peRatio:19.1,ter:.001,yield:.025,value:19.1};
+ f.ctx.etfCompleta=(native,cache)=>({...cache,...native});
+ const cell=f.row(fund);f.data.set(fund.isin,{...fund,name:'Previous widget',value:null,peRatio:null,distribution:'Distribution'});
+ const result=f.api.renderedRowIdentity(cell.r);
+ assert.equal(result.ok,true);assert.equal(result.row.value,19.1);assert.equal(result.row.distribution,'Distribution');assert.equal(result.name,fund.name);
+ cell.n.__vueParentComponent.props.row.original={...fund,isin:f.B.isin};assert.equal(f.api.renderedRowIdentity(cell.r).ok,false);
+});

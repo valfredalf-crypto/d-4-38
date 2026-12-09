@@ -1,5 +1,9 @@
 # Note di rilascio
 
+## 5.3.8 — Azioni selezione 2 ed ETF selezione 2
+
+Le due schede mostrano fianco a fianco i netti attesi a 1 anno, 3 anni e 5 anni. In entrambe trovi anche le stime a 7 giorni e 1 mese, la probabilità di utile e il decimo percentile per ciascun periodo. Le variazioni osservate a 15, 30, 60 e 120 minuti e a 12 ore confrontano due prezzi dello strumento con riferimento temporale verificabile. Le preferenze di visualizzazione si salvano separatamente per azioni ed ETF.
+
 ## 5.3.7 — Azioni selezione 2
 
 La vista azionaria riunisce i cinque orizzonti di netto atteso, le probabilità di utile e gli scenari sfavorevoli. Il P10 è la soglia al di sotto della quale cade il 10% degli esiti simulati. Il margine netto al prezzo attuale usa il capitale e il periodo scelti, il prezzo lettera in euro e lo spread osservato. Le colonne di performance stimata misurano la variazione cumulata del solo prezzo. La capacità predittiva rimane da misurare su esiti effettivi a scadenza.

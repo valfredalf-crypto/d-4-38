@@ -44,10 +44,22 @@ test('current ETF endpoint count mismatch invalidates a superficially complete c
 });
 test('rowByIsin enrichment cannot overwrite newly received raw fields; original variants remain', () => {
   const start = source.indexOf('      const add = (r, source) => {'), end = source.indexOf('      for (const s of sourceRows)', start);
-  const ctx = { byIsin: new Map(), exportSnapshot: x => JSON.parse(JSON.stringify(x)) };
+  const ctx = { etfSourceIds: new Set(), ISIN_RE:/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/, byIsin: new Map(), exportSnapshot: x => JSON.parse(JSON.stringify(x)) };
   vm.createContext(ctx); vm.runInContext(source.slice(start, end) + '\nglobalThis.addRow=add;', ctx);
   ctx.addRow({isin:'ETF1',peRatio:7}, {name:'etfC.rows',type:'ETF',t:1});
   ctx.addRow({isin:'ETF1',peRatio:20}, {name:'ETF.receivedRaw',type:'ETF',t:2});
   ctx.addRow({isin:'ETF1',peRatio:7,name:'ETF'}, {name:'rowByIsin',type:'ETF',enrichOnly:true});
   const row=ctx.byIsin.get('ETF1'); assert.equal(row.raw.peRatio,20); assert.equal(row.raw.name,'ETF'); assert.equal(row.variants.length,3);
+});
+test('source identity classifies a sparse ETF for the model without inferring a fund from its name or filling fundamentals',()=>{
+  const marker=source.indexOf('      const add = (r, source) => {'), end=source.indexOf('      for (const s of sourceRows)',marker);
+  const a=source.indexOf('  const isEtfR ='),b=source.indexOf('  const VAD_BANK',a);
+  const ctx=vm.createContext({etfSourceIds:new Set(),byIsin:new Map(),exportSnapshot:x=>JSON.parse(JSON.stringify(x)),ISIN_RE:/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/});
+  vm.runInContext(source.slice(a,b)+source.slice(marker,end)+';this.add=add;this.classify=isEtfR;',ctx);
+  const raw={id:'IE0002VV7CV3',name:'JPM EUR 1-5 yr IG Corporate Bond Active UCITS ETF',currency:'EUR'};
+  assert.equal(ctx.classify(raw),false);
+  ctx.add(raw,{type:'ETF',name:'ETF.receivedRaw:board'});
+  const fund=ctx.byIsin.get(raw.id);assert.equal(fund.type,'ETF');assert.equal(fund.isin,raw.id);
+  assert.equal(ctx.classify({...fund.raw}),true);assert.equal(fund.raw.ter,undefined);assert.equal(fund.raw.name,raw.name);
+  ctx.add({id:'invalid',name:'Some ETF'},{type:'ETF',name:'ETF.receivedRaw:board'});assert.equal(ctx.byIsin.size,1);
 });

@@ -14,7 +14,12 @@ const ids = ['1w', '1m', '1y', '3y', '5y'];
 const pg = ids.map(id => 'pg' + id);
 const prices = ['1w', '1m', '3m', '1y', '3y'].map(id => 'pglPrice' + id);
 const quality = ['pgObservedVol', 'pgObservedMdd', 'pgDataQuality'];
-const expected = ['pgLiveMargin', ...ids.flatMap(id => ['pg' + id, 'pgProb' + id, 'pgP10' + id]), ...prices, ...quality];
+const observed = [15,30,60,120,720].map(min => 'pgObsRet' + min);
+const orderedIds = ['1y','3y','5y','1w','1m'];
+const expected = ['pg1y','pg3y','pg5y','pgLiveMargin','pg1w','pg1m', ...observed,
+  ...orderedIds.flatMap(id => ['pgProb' + id, 'pgP10' + id]), ...prices, ...quality];
+const observedCatalog = section('    ...[15, 30, 60, 120, 720].map(min =>', '    ...RIA_H.map(');
+const netCatalog = section('    ...PG_H.map(([h, lbl], i)', '    ...PG_H.flatMap(');
 const riskCatalog = section('    ...PG_H.flatMap(', '    ...[2, 3, 5].map(');
 function fixture(saved = {}) {
   const store = new Map(Object.entries(saved));
@@ -27,35 +32,39 @@ function fixture(saved = {}) {
     refreshProp: t => refresh.push(t.scope), findDT: () => null, requestPerfPaint() {}, save() {}, applyView() {},
     isSelStockAst: t => t.scope === 4, isSelEtf: t => t.scope === 2, getState: t => states.get(t), selVar: () => 2,
     restore: t => t.saved, sid: t => t.id, etfHistRun() {}, loadSelList() {}, selBar() {}, isEtfR: r => r.etf === true,
-    probGuad: (row, h) => row.scenarios?.[h], fmtN: Number.prototype.toString.call.bind(Number.prototype.toString),
-    tpEur: v => v + ' €', entro: s => s, perfDirty: false });
+    probGuad: (row, h) => row.scenarios?.[h], fmtN: value => String(value),
+    tpEur: v => v + ' €', entro: s => s, perfDirty: false, RIA_OBSERVED: new Set([15, 30, 60, 120, 720]),
+    riaVal: (r, min) => r.observations?.[min]?.v ?? null, observedIntraday: (r, min) => r.observations?.[min] || { v: null, why: 'Storico insufficiente' } });
   // Use real metric definitions alongside the neighboring, existing columns from the freeze fixture.
-  const samples = [...pg, ...prices, ...quality, 'pgLiveMargin', 'raPma'].map(id => ({ id, ...(id === prices[0] ? { stock2Only: true, sel: 2 } : {}) }));
-  vm.runInContext(`const PERF_COLS=[...${JSON.stringify(samples)},${riskCatalog}];\nconst PERF_BY_ID=Object.fromEntries(PERF_COLS.map(p=>[p.id,p]));\n` +
+  const samples = [...prices, ...quality, 'pgLiveMargin', 'raPma'].map(id => ({ id, label: id, fmt: pg.includes(id) ? 'pg' : 'other', ...(id === prices[0] ? { sel: 2 } : {}) }));
+  vm.runInContext(`const PERF_COLS=[...${JSON.stringify(samples)},${netCatalog}${riskCatalog}${observedCatalog}];\nconst PERF_IDS=new Set(PERF_COLS.map(p=>p.id));const PERF_BY_ID=Object.fromEntries(PERF_COLS.map(p=>[p.id,p]));\n` +
     section('  let colVis = {};','  // colonne di Trade Republic con la variazione del giorno:') +
     section('  function showPgSortColumns() {','  function setPgSort(') + section('  function selTick() {','  // barra «Rialzi recenti»') +
+    section('  const SEL2_LEADING_IDS =','  const patched =') +
     section('  function paintInd(','  // RIALZO ULTIMI ') + section('  function exportIndicatorRecord(', '\n  async function ') +
-    'globalThis.api={colsFor,setSel2View,visibleColFor,chiaveOk,selTick,paintInd,exportIndicatorRecord,column:id=>PERF_BY_ID[id]};',ctx);
+    'globalThis.api={colsFor,setSel2View,visibleColFor,chiaveOk,selTick,paintInd,exportIndicatorRecord,fixOrder,fixColumns,column:id=>PERF_BY_ID[id]};',ctx);
   return { api: ctx.api, store, tables, states, refresh, list: scope => [...ctx.api.colsFor(scope)].map(c => c.id) };
 }
 
-test('stock full view groups all five model scenarios and preserves the ETF default', () => {
+test('the two complete views show identical ordered defaults without leaking new metrics into RIA or other tables', () => {
   const f = fixture();
   assert.deepEqual(f.list(4), expected);
-  assert.deepEqual(f.list(2), ['pgLiveMargin', ...prices.slice(1), ...quality, 'pg1y']);
-  for (const scope of [0, 1, 2, 3]) for (const id of ['pgProb1w','pgP103y','pglPrice1w']) assert.ok(!f.list(scope).includes(id));
+  assert.deepEqual(f.list(2), expected); assert.equal(expected.length,29);
+  for (const scope of [0, 1, 3]) for (const id of ['pgProb1w','pgP103y','pglPrice1w',...observed]) assert.ok(!f.list(scope).includes(id));
   assert.equal(f.api.chiaveOk('pgP103y',4),'pgP103y');
-  assert.equal(f.api.chiaveOk('pgP103y',2),null);
+  assert.equal(f.api.chiaveOk('pgP103y',2),'pgP103y');
 });
 
 test('one-time migration retains explicit manual choices and subsequent stock/ETF profiles do not overwrite each other', () => {
-  const old = JSON.stringify({ allHorizons: false, visibility: { raPma: true, pgObservedVol: false } });
+  const old = JSON.stringify({ allHorizons: false, visibility: { raPma: true, pgObservedVol: false, pg5y: false, pg3y: false } });
   const f = fixture({ 'trsort.sel2View.v1': old });
+  for (const scope of [2,4]) assert.ok(['pg1y','pg3y','pg5y'].every(id => f.list(scope).includes(id)));
   assert.ok(f.list(4).includes('raPma') && f.list(4).includes('pg5y') && !f.list(4).includes('pgObservedVol'));
-  f.api.setSel2View({ visibility: { pgProb3y: false, pgLiveMargin: false, pgObservedVol: true } },true,4);
+  f.api.setSel2View({ visibility: { pg5y: false, pgProb3y: false, pgLiveMargin: false, pgObservedVol: true } },true,4);
   assert.equal(f.store.get('trsort.sel2View.v1'),old);
   assert.deepEqual([...new Set(f.refresh)],[4]);
   const loaded = fixture(Object.fromEntries(f.store));
+  assert.ok(!loaded.list(4).includes('pg5y') && loaded.list(2).includes('pg5y'));
   assert.deepEqual(loaded.list(4),f.list(4));
   assert.ok(!loaded.list(4).includes('pgProb3y') && loaded.list(2).includes('raPma'));
   loaded.api.setSel2View(null,true,4);
@@ -81,10 +90,61 @@ test('probabilities and signed percentiles agree across sort, cell and export, i
       f.api.paintInd(cell,c,row); assert.equal(span.textContent,value + '%'); assert.match(cell.title,/modello/);
       const exported = f.api.exportIndicatorRecord(c,row,100);
       assert.equal(exported.value,value); assert.equal(exported.status,'conditional_uncalibrated'); assert.equal(exported.details.calibrated,false);
-      assert.equal(f.api.exportIndicatorRecord(c,{etf:true},100).status,'not_applicable');
+      assert.equal(f.api.exportIndicatorRecord(c,{...row,etf:true},100).value,value);
+      assert.equal(f.api.exportIndicatorRecord(c,{etf:true},100).status,'missing');
       const missing = { scenarios: { [c.h]: { v: null, why: 'Storico insufficiente' } } };
       assert.equal(c.calc(missing),null); f.api.paintInd(cell,c,missing); assert.equal(span.textContent,'n.d.'); assert.match(cell.title,/Storico insufficiente/);
       assert.equal(f.api.exportIndicatorRecord(c,missing,100).value,null);
     }
+  }
+});
+
+test('native column arrays and saved partial/old order are reassembled with adjacent compact net fields', () => {
+  const f = fixture();
+  for (const scope of [2,4]) {
+    const native = scope === 4 ? ['core.shortName','fundamental.peRatio','technical.quoteLastPriceToday'] : ['name','ter','price'];
+    const raw = [...native, ...expected.toReversed()].map(id => ({id,header:id,size:390}));
+    const desired = [native[0],native[2],...expected,native[1]];
+    const columns = f.api.fixColumns(raw,scope);
+    assert.deepEqual([...columns].map(c=>c.id),desired);
+    for (const id of pg) assert.equal(columns.find(c=>c.id===id).size,154);
+    assert.deepEqual([...f.api.fixOrder(raw.map(c=>c.id),scope)],desired);
+    assert.deepEqual([...f.api.fixOrder([native[1],...expected],scope,columns)],desired);
+    assert.equal(f.api.fixOrder(desired,scope),desired);
+    assert.equal(f.api.fixColumns(columns,scope),columns);
+  }
+});
+
+test('all five observed columns use the same signed price return in sort and export for stocks and ETFs',()=>{
+  const f=fixture();
+  for (const min of [15,30,60,120,720]) {
+    const c=f.api.column('pgObsRet'+min);
+    assert.equal(c.fmt,'ria'); assert.equal(c.min,min); assert.equal(c.unit,'percent_price_return');
+    for (const etf of [true,false]) {
+      const row={etf,observations:{[min]:{v:-2,pThen:100,pNow:98,tThen:10000,tNow:10000+min*60000,source:'TR',ex:'XETRA',currency:'EUR'}}};
+      assert.equal(c.calc(row),-2);
+      const exported=f.api.exportIndicatorRecord(c,row,10000+min*60000);
+      assert.equal(exported.value,-2); assert.equal(exported.status,'available');
+      assert.equal(exported.details.minutes,min); assert.equal(exported.details.currency,'EUR');
+      assert.equal(c.calc({etf}),null); assert.equal(f.api.exportIndicatorRecord(c,{etf},0).status,'missing');
+    }
+  }
+});
+
+
+test('only selection2 uses compact net captions, including recycled columns and custom profiles',()=>{
+  const f=fixture(), native=[{id:'name',header:'Nome'},{id:'price',header:'Prezzo'}];
+  const heading=(cols,id)=>cols.find(c=>c.id===id).header;
+  for(const scope of [2,4]) {
+    const compact=f.api.fixColumns(native,scope);
+    for(const id of ['pg1y','pg3y','pg5y']) {
+      const p=f.api.column(id);
+      assert.equal(heading(compact,id),'Netto atteso '+p.lbl+' (modello)');
+      for(const other of [0,1,3]) assert.equal(heading(f.api.fixColumns(compact,other),id),'Stima netta modello '+p.lbl+' (% · € · probabilità · mediana)');
+    }
+    f.api.setSel2View({essential:false},true,scope);
+    const custom=f.api.fixColumns(native,scope);
+    assert.equal(heading(custom,'pg3y'),'Netto atteso 3 anni (modello)');
+    assert.equal(custom.find(c=>c.id==='pg3y').size,154);
   }
 });

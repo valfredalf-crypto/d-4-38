@@ -7,6 +7,7 @@ const source=fs.readFileSync(file,'utf8');
 const part=(a,b)=>{const x=source.indexOf(a),y=source.indexOf(b,x+a.length);assert.ok(x>=0&&y>x);return source.slice(x,y);};
 const CORE=['pgLiveMargin','pglPrice1m','pglPrice3m','pglPrice1y','pglPrice3y','pgObservedVol','pgObservedMdd','pgDataQuality'];
 const PG=['pg1w','pg1m','pg1y','pg3y','pg5y'];
+const FULL=['pg1y','pg3y','pg5y','pgLiveMargin','pg1w','pg1m',...CORE.slice(1)];
 function fixture(saved={}){
  const store=new Map(Object.entries(saved)),refreshes=[],states=new Map();
  const cols=[...CORE.map(id=>({id,label:id,no3:true})),...PG.map(id=>({id,label:id})),{id:'m2score',label:'Score',sel:2},{id:'raPma',label:'PMA'},{id:'rz15',label:'Rialzo15',sel:3},{id:'exp3m',label:'Legacy',no2:true},{id:'trend1y',label:'Trend',hide:true}];
@@ -19,9 +20,9 @@ function fixture(saved={}){
  vm.runInContext(part('  let colVis = {};','  // colonne di Trade Republic con la variazione del giorno:')+part('  function showPgSortColumns() {','  function selTip(')+part('  function selTick() {','  // barra «Rialzi recenti»')+'\nglobalThis.api={colsFor,visibleColFor,notFor,setSel2View,setPgSort,selTick,chiaveOk,view:()=>sel2View,global:()=>colVis};',ctx);
  return{ctx,api:ctx.api,store,asts,states,refreshes,ids:sel=>[...ctx.api.colsFor(sel)].map(p=>p.id)};
 }
-test('essential selection2 defaults are eight core columns plus current standard PG',()=>{
+test('selection2 preset leads with the three adjacent annual net returns',()=>{
  const f=fixture({'trsort.colVis':JSON.stringify({raPma:true,m2score:true,pg1y:false})});
- assert.deepEqual(f.ids(2),[...CORE,'pg1y']);
+ assert.deepEqual(f.ids(2),FULL);
  assert.ok(!f.api.notFor('name',2));assert.ok(!f.api.notFor('isin',2));assert.ok(!f.api.notFor('price',2));
 });
 test('local preset and reenabled legacy columns never alter RIA or general choices',()=>{
@@ -32,9 +33,9 @@ test('local preset and reenabled legacy columns never alter RIA or general choic
  assert.ok(f.refreshes.every(([id])=>id==='etf2'));
 });
 test('all five standard horizons are optional and selected one remains when others are disabled',()=>{
- const f=fixture();f.api.setSel2View({allHorizons:true});assert.deepEqual(f.ids(2),[...CORE,...PG]);
+ const f=fixture();f.api.setSel2View({allHorizons:true});assert.deepEqual(f.ids(2),FULL);
  f.api.setSel2View({visibility:Object.fromEntries(PG.map(id=>[id,false]))});
- assert.deepEqual(f.ids(2),[...CORE,'pg1y']);
+ assert.deepEqual(f.ids(2),['pg1y',...CORE]);
 });
 test('new price columns are default visible in normal and selection1 tables and absent from RIA',()=>{
  const f=fixture();for(const id of CORE.filter(x=>x.startsWith('pglPrice'))){assert.ok(f.ids(0).includes(id));assert.ok(f.ids(1).includes(id));assert.ok(!f.ids(3).includes(id));}
@@ -43,11 +44,11 @@ test('period selector retains horizon key but sorts selection2 on live margin on
  const f=fixture();assert.equal(f.api.setPgSort('pg3y'),true);
  assert.equal(f.ctx.pgSortKey,'pg3y');assert.equal(f.store.get('trsort.pg.h'),'pg3y');
  assert.equal(f.states.get(f.asts[0]).key,'pgLiveMargin');assert.equal(f.states.get(f.asts[1]).key,'rz15');
- assert.deepEqual(f.ids(2),[...CORE,'pg3y']);assert.equal(f.store.has('trsort.colVis'),false);
+ assert.deepEqual(f.ids(2),FULL);assert.equal(f.store.has('trsort.colVis'),false);
 });
 test('selecting another period reopens live margin without enabling unrelated columns',()=>{
  const f=fixture();f.api.setSel2View({visibility:{pgLiveMargin:false,raPma:true}});f.api.setPgSort('pg1m');
- assert.deepEqual(f.ids(2),[...CORE,'pg1m','raPma']);
+ assert.deepEqual(f.ids(2),[...FULL,'raPma']);
 });
 test('initial migration preserves a saved per-table horizon when no shared horizon exists',()=>{
  const f=fixture();f.asts[0].saved={key:'pg5y'};f.states.get(f.asts[0]).key='pg5y';f.api.selTick();
@@ -55,7 +56,7 @@ test('initial migration preserves a saved per-table horizon when no shared horiz
 });
 test('shared selected horizon wins over an older per-table choice during migration',()=>{
  const f=fixture({'trsort.pg.h':'pg1m'});f.asts[0].saved={key:'pg5y'};f.states.get(f.asts[0]).key='pg5y';f.api.selTick();
- assert.equal(f.ctx.pgSortKey,'pg1m');assert.equal(f.states.get(f.asts[0]).key,'pgLiveMargin');assert.deepEqual(f.ids(2),[...CORE,'pg1m']);
+ assert.equal(f.ctx.pgSortKey,'pg1m');assert.equal(f.states.get(f.asts[0]).key,'pgLiveMargin');assert.deepEqual(f.ids(2),FULL);
 });
 test('migration does not replace a later user sort on a visible optional column',()=>{
  const f=fixture({'trsort.liveMargin.v1.etf2':'1','trsort.sel2View.v1':JSON.stringify({visibility:{raPma:true}})});f.states.get(f.asts[0]).key='raPma';f.api.selTick();assert.equal(f.states.get(f.asts[0]).key,'raPma');

@@ -13,7 +13,7 @@ function fixture() {
   vm.runInContext(read('  const regCerca =', '\n') + '\n' +
     read('  function cryptoCurrencyEvidence(', '  async function cryptoFetchRow(') +
     read('  const observedTicks =', '  // Prezzo attuale e prezzo di N minuti prima vengono') +
-    "const berGiorno=t=>Math.floor((t+3600000)/86400000);globalThis.result=(m,t)=>observedIntraday({isin:'"+id+"'},m,t);",api);
+    "const berGiorno=t=>Math.floor((t+3600000)/86400000); const regAperto=t=>(t+3600000)%86400000>=450*60000 && (t+3600000)%86400000<1380*60000;globalThis.result=(m,t)=>observedIntraday({isin:'"+id+"'},m,t);",api);
   return api;
 }
 function tick(api,t,p,ex='TIB',currency='EUR',received=t) {
@@ -65,7 +65,7 @@ test('never mix last trades with chart closes even on the same quoted venue; a c
     assert.equal(api.result(15,now).v,null);
   }
   const api=fixture();graph(api,[{x:now-16*minute,c:50},{x:now-minute,c:100}],minute,null);
-  assert.equal(api.result(15,now).v,100);assert.equal(api.result(15,now).currency,null);
+  assert.equal(api.result(15,now).v,null);
   assert.equal(api.observedBarSeries([{x:now-minute,c:100}],minute,now,'TIB',{conflict:true}),null);
 });
 test('metadata must match venue; explicit quote currency conflict blocks a tick',()=>{
@@ -98,5 +98,41 @@ test('RIA collection discovers new candidates with zero ranked rows and rotates 
 test('existing ticker and native 1-day chart intake feed RIA prices and exclude unrelated selector IDs',()=>{
   assert.match(source,/data-column-id\^="rz"/);
   assert.match(source,/recordObservedTick\(sub\.isin, ticker, sub\.exchange, observed\)/);
-  assert.match(source,/observedBarSeries\(D, observedStep, fetched, A\.ex, A\.observedUnit\)/);
+  assert.match(source,/observedBarSeries\(A, observedStep, fetched, A\.ex, A\.observedUnit\)/);
+});
+
+
+test('30 minutes, 12 elapsed hours across a closure and zero return when two real prices agree',()=>{
+  const api=fixture(), at=Date.parse('2026-12-10T07:10:00Z');
+  tick(api,at-721*minute,90); tick(api,at-30*minute,100); tick(api,at,100);
+  assert.equal(api.result(30,at).v,0);
+  const z=api.result(720,at); assert.ok(Math.abs(z.v-(100/90-1)*100)<1e-12);assert.equal(z.tThen,at-721*minute);
+  assert.equal(api.result(720,at+120001).v,null);
+  const gone=fixture(); tick(gone,at-723*minute,80);tick(gone,at,100);assert.equal(gone.result(720,at).v,null);
+  const gap=fixture(); tick(gap,at-550*minute,100);tick(gap,at,110);assert.equal(gap.result(720,at).v,null);
+});
+test('historical chart backfill needs matching quote units, venue and completed non-empty bars',()=>{
+  const api=fixture(), at=Date.parse('2026-12-10T07:10:00Z');
+  vm.runInContext(read('  function observedNativeBars(', '  // grafico 1 giorno; la borsa usata'),api);
+  function old(ex,ccy,volume,extra={}) {api.storeObservedHistory(id,ex,{exchangeId:ex,currency:ccy,resolution:minute,aggregates:[{time:at-721*minute,close:'50',volume,...extra}]},at);}
+  const current=api.observedBarSeries([{x:at-minute,c:100}],minute,at,'TIB',{currency:'EUR'});api.intraG.set(id,{observed:current});
+  old('TIB','EUR',0);assert.equal(api.result(720,at).v,null);
+  old('TIB','EUR',12,{isCarryForward:true});assert.equal(api.result(720,at).v,null);
+  old('LSX','EUR',12);assert.equal(api.result(720,at).v,null);
+  old('TIB','USD',12);assert.equal(api.result(720,at).v,null);
+  old('TIB','EUR',12);assert.equal(api.result(720,at).v,100);
+  assert.match(source,/observedBarSeries\(A, observedStep/);assert.match(source,/storeObservedHistory\(i, ex, a/);
+});
+test('a chart carry-forward during a closed TIB session is excluded',()=>{
+  const api=fixture(),at=Date.parse('2026-12-10T14:00:00Z');
+  const bars=[{x:at-721*minute,c:100},{x:at-minute,c:103}];
+  const s=api.observedBarSeries(bars,minute,at,'TIB',{currency:'EUR'});api.intraG.set(id,{observed:s});
+  assert.equal(api.result(720,at).v,null);
+});
+
+test('12 hours is elapsed UTC time across a change of offset, never twelve wall-clock labels',()=>{
+  const api=fixture(), at=Date.parse('2026-10-25T10:00:00+01:00');
+  const reference=Date.parse('2026-10-24T23:00:00+02:00');
+  tick(api,reference,80,'LSX');tick(api,at,100,'LSX');
+  const z=api.result(720,at);assert.equal(z.tThen,reference);assert.equal(z.tNow-z.tThen,720*minute);assert.equal(z.v,25);
 });

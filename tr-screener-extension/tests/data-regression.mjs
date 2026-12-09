@@ -58,7 +58,7 @@ assert.equal(saved.complete,true); assert.equal(saved.rows.length,1); assert.equ
 assert.equal(saved.allRows.length,2,'raw cache retains the whole source universe');
 assert.equal(saved.allRows.find(r=>r.isin==='B').lev,true,'raw leveraged instrument retained separately from selectable rows');
 console.log('PASS ETF100% completeness, legacy raw-cache migration, allRows2 vs selectable1 and unchanged leverage exclusion');
-const mergeCtx=context({etfC:{rows:[{isin:'A'}]},etfCompleta:(r,c)=>Object.assign({},c||{},r)});
+const mergeCtx=context({etfSourceIds:new Set(),etfC:{rows:[{isin:'A'}]},etfCompleta:(r,c)=>Object.assign({},c||{},r)});
 vm.runInContext(section(content,'  function etfMerged','  const SEL_Y'),mergeCtx);
 let merged=mergeCtx.etfMerged([{isin:'A',price:10},{isin:'B',lev:true}]);
 assert.equal(merged.length,2,'legacy filtered cache must not discard newly received leverage rows');

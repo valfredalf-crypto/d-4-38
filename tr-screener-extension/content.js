@@ -211,6 +211,17 @@
     })();
     return selList.p;
   }
+  function documentedSelection(ast, displayName) {
+    if (!/^(ETF|Azioni) selezione 2$/i.test(displayName)) return {};
+    const screener = ast.props.screener || {};
+    const id = isServer(ast) ? screenerIdOf(ast) : sid(ast);
+    const directory = id && selList.map.get(String(id));
+    const nativeName = directory ? directory.name : String(screener.id) === String(id) ? screener.name : null;
+    if (!id || String(nativeName || '').trim().toLowerCase() !== displayName.trim().toLowerCase()) return {};
+    const members = [...new Set(ast.props.rows.map((row) => String(row.isin || row.id || ''))
+      .filter((isin) => /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(isin)))];
+    return { screenerId: String(id), nativeName, members };
+  }
   function isSelStockId(id) { const x = selList.map.get(String(id)); return !!(x && x.type === 'SCREENER' && SEL_RE.test(x.name)); }
   function selMaybe(id) { return !selList.t || isSelStockId(id); }
   async function isSelStock(id) {
@@ -8787,7 +8798,12 @@
       try { x = controlloTabella(ast); } catch (e) { add('Filtri e ordine ' + nome, 'err', 'errore: ' + String((e && e.message) || e).slice(0, 200)); continue; }
       if (!x) continue;
       if (C.length < 34) add('Filtri e ordine ' + nome, x.errori.length ? 'err' : 'ok', x.errori.length ? x.errori.join('; ') : x.n + ' righe' + (x.st.key ? ', ordine per ' + x.st.key + ' verificato su tutte' : ', nessun ordinamento scelto'));
-      if (!sel || !ast.props.rows.length) continue;
+      if (!sel) continue;
+      if (!ast.props.rows.length) {
+        const evidence = documentedSelection(ast, nome);
+        if (evidence.screenerId) classifica.push({ scheda: nome, ...evidence, righe: 0, prime: [] });
+        continue;
+      }
       const h = SEL_Y[selH];
       // richiesta utente 8/12: in cima non devono esserci solo gli strumenti meno volatili (1, 3 e 5 anni)
       try {
@@ -8807,7 +8823,7 @@
           add('Classifica e volatilita ' + nome, allarme ? 'warn' : 'ok', 'primi per netto nel terzo meno volatile - ' + voci5.join('; '));
         }
       } catch (e) { add('Classifica e volatilita ' + nome, 'err', String((e && e.message) || e).slice(0, 150)); }
-      classifica.push({ scheda: nome, orizzonte: SEL_H[selH].label, colonna: x.st.key, righe: ast.props.rows.length,
+      classifica.push({ scheda: nome, ...documentedSelection(ast, nome), orizzonte: SEL_H[selH].label, colonna: x.st.key, righe: ast.props.rows.length,
         prime: ast.props.rows.slice(0, 30).map((r) => { const e = perf[String(r.isin || r.id)] || {}, cs = convScore(r);
           const es = raStima(r) || {};
           return [String(r.isin || r.id), String(r.name || r['core.shortName'] || '').slice(0, 40), raVal(r, 1), m2Val(r, h), e.w, e.m, e.m3, e.y, cs ? convTxt(cs) : '-', es.A === undefined ? null : r2(es.A), Math.round(m2In(r).sig * 100), tsVal(r, 'rec'), tsVal(r, 'int'), tsVal(r, 'lun')]; }) });

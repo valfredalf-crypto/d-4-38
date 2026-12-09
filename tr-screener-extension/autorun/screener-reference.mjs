@@ -53,7 +53,7 @@ function collectUI(audit,kind,now){
   const items=Array.isArray(hit.members)?hit.members:hit.prime;
   if(!Array.isArray(items))return null;
   const rows=[];
-  for(const item of items){const [isin,name]=Array.isArray(item)?item:[item?.isin,item?.name];if(isinPattern.test(isin))rows.push({isin,name});}
+  for(const item of items){const [isin,name]=Array.isArray(item)?item:typeof item==='string'?[item,item]:[item?.isin,item?.name];if(isinPattern.test(isin))rows.push({isin,name});}
   return {at:audit.t,id:hit.screenerId??null,rows,expected:hit.righe};
 }
 export async function readScreenReferences({nativeRoot,now=Date.now()}){
@@ -67,7 +67,8 @@ export async function readScreenReferences({nativeRoot,now=Date.now()}){
   for(const [kind,name] of Object.entries(names)){
     const ui=collectUI(audit,kind,now), previous=saved?.screens?.find(s=>s.kind===kind);
     const prior=previous?.uiEvidence;
-    const proof=ui??(prior&&stamp(prior.at,now)&&now-prior.at<=day?prior:null);
+    const oldProof=prior&&stamp(prior.at,now)&&now-prior.at<=day?prior:null;
+    const proof=ui&&(!oldProof||ui.at>=oldProof.at)?ui:oldProof;
     uiByKind[kind]=proof;ids[kind]=new Set((proof?.rows||[]).map(r=>r.isin));
     const mapping=exp.metadata.selectionState?.find(s=>exact(s.name,name));
     const id=proof?.id??mapping?.id??null;

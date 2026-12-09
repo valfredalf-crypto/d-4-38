@@ -23,3 +23,14 @@ test('binds to the exact tab, excludes catalog-only observations, and retains mi
  await put(path.join(root,'ultima-verifica.json'),{t:now,classifica:[{scheda:'Portafoglio',prime:[[unrelated,'Other']]}]});
  assert.equal((await readScreenReferences({nativeRoot:root,now})).screens[1].rows[0].isin,stock);
 });
+
+test('browser records the authenticated screen and every visible unique ISIN only',async()=>{
+ const source=await fs.readFile(new URL('../content.js',import.meta.url),'utf8');
+ const helper=source.slice(source.indexOf('  function documentedSelection('),source.indexOf('  function isSelStockId('));
+ const isServer=()=>true,nativeId=()=> 'testUuid',dir={map:new Map([['testUuid',{name:'Azioni selezione 2'}]])};
+ const get=new Function('isServer','screenerIdOf','sid','selList',helper+'\nreturn documentedSelection;')(isServer,nativeId,nativeId,dir);
+ const rows=[{isin:'US29084Q1004'},{isin:'US9581021055'},{isin:'US29084Q1004'},{id:'other'}];
+ assert.deepEqual(get({props:{rows}},'Azioni selezione 2').members,['US29084Q1004','US9581021055']);
+ assert.deepEqual(get({props:{rows}},'ETF selezione 2'),{});assert.deepEqual(get({props:{rows}},'Portafoglio'),{});
+ assert.deepEqual(get({props:{rows:[]}},'Azioni selezione 2').members,[]);
+});

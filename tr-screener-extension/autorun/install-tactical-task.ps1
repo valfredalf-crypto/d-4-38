@@ -26,7 +26,7 @@ if ($Mode -eq 'Install') {
     $parent = Split-Path -Parent (Split-Path -Parent $NativeDirectory)
     $localProfile = @(Get-CimInstance Win32_UserProfile | Where-Object { !$_.Special -and $_.LocalPath -eq $parent })
     if ($localProfile.Count -ne 1) { throw 'Profilo del proprietario non identificabile' }
-    $principal = New-ScheduledTaskPrincipal -UserId $localProfile[0].SID -LogonType S4U -RunLevel Limited
+    $principal = New-ScheduledTaskPrincipal -UserId $localProfile[0].SID -LogonType Interactive -RunLevel Limited
     $action = New-ScheduledTaskAction -Execute $node -Argument $arguments -WorkingDirectory $NativeDirectory
     $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -36,7 +36,7 @@ if ($Mode -eq 'Install') {
     } elseif ($task.Triggers[0].Repetition.Interval -ne 'PT1M' -or
               [string]$task.Settings.MultipleInstances -ne 'IgnoreNew' -or
               [string]$task.Principal.RunLevel -ne 'Limited' -or
-              [string]$task.Principal.LogonType -ne 'S4U' -or
+              [string]$task.Principal.LogonType -ne 'Interactive' -or
               !$task.Settings.Enabled -or !$task.Triggers[0].Enabled) {
         Register-ScheduledTask -TaskName $taskName -TaskPath '\' -InputObject $definition -Force | Out-Null
     }

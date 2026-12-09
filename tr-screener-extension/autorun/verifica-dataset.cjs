@@ -48,6 +48,8 @@ const crypto = require('node:crypto');
       assumptions: 'Lognormal distribution conditional on existing median forecast; predictive skill not established' };
   }
 const base=process.argv[2] || __dirname;
+const execution=require('./dataset-slot.cjs').beginDatasetSlot(base);
+if(execution.status!=='claimed'){console.log(JSON.stringify(execution.existing?{...execution.existing,runStatus:execution.status,slotAt:execution.slotAt}:{runStatus:execution.status,slotAt:execution.slotAt}));process.exit(0);}
 const dir=path.join(base,'esportazioni');
 const ids=fs.readdirSync(dir).filter(n=>/^trade-republic-exp-\d+-[a-z0-9]+\.json$/.test(n)).map(n=>n.slice(15,-5)).filter(id=>fs.existsSync(path.join(dir,'.partial-'+id,'receipt.json'))).sort((a,b)=>Number(b.split('-')[1])-Number(a.split('-')[1]));
 if(!ids.length) throw Error('Nessuna esportazione conclusa.');
@@ -55,7 +57,7 @@ const id=ids[0],root=path.join(dir,'.partial-'+id);
 const receipt=JSON.parse(fs.readFileSync(path.join(root,'receipt.json')));
 const input=fs.readFileSync(path.join(dir,'trade-republic-'+id+'.json'));
 const {metadata:m,righe}=JSON.parse(input);
-const at=Date.now(), seen=new Set(), byType={}, forecast={}, anomalies={},examples={};
+const at=execution.at, seen=new Set(), byType={}, forecast={}, anomalies={},examples={};
 function issue(k,i){anomalies[k]=(anomalies[k]||0)+1; (examples[k]||=[]);if(examples[k].length<3)examples[k].push(i);}
 if(!receipt.ok||receipt.righe!==righe.length||input.length!==receipt.jsonBytes)issue('ricevuta_incoerente',id);
 if(!fs.existsSync(receipt.csvPath)||fs.statSync(receipt.csvPath).size!==receipt.csvBytes)issue('csv_assente_o_incompleto',id);
@@ -106,7 +108,7 @@ const live = {
   }return counters;}),
  external:liveFile('esterni.json',data=>{const market=Object.values(data.dati);return {records:market.length,sourceErrors:market.filter(x=>x.err).length,missingSourceTime:market.filter(x=>!Number.isFinite(x.t)).length,futureDated:market.filter(x=>x.t>at+60000).length};})
 };
-const report={live,checkedAt:new Date(at).toISOString(),exportId:id,exportAsOf:new Date(m.snapshotFinishedAt).toISOString(),ageMinutes:Math.round((at-m.snapshotFinishedAt)/60000),sha256:crypto.createHash('sha256').update(input).digest('hex'),rows:righe.length,distinct:seen.size,byType,availableEndpointsComplete:m.completeAvailableEndpoints,globalCatalogComplete:m.completeGlobalBrokerCatalog,sourceErrors:m.errors,cryptoCoverage:byType.crypto||0,replays,liveReplays,comparisons,anomalies,examples,forecast,quoteTimeMissing,quoteAgeAbove15m,spreadAssumedForecasts:spreadAssumed,predictiveValidation:'non dimostrata',scope:'Controllo dello snapshot esportato. Età di quotazione cronologica da interpretare rispetto alla sessione e alla fonte. Nessuna verifica esterna in questo script.'};
+const report={live,slotAt:execution.slotAt,checkedAt:new Date(at).toISOString(),exportId:id,exportAsOf:new Date(m.snapshotFinishedAt).toISOString(),ageMinutes:Math.round((at-m.snapshotFinishedAt)/60000),sha256:crypto.createHash('sha256').update(input).digest('hex'),rows:righe.length,distinct:seen.size,byType,availableEndpointsComplete:m.completeAvailableEndpoints,globalCatalogComplete:m.completeGlobalBrokerCatalog,sourceErrors:m.errors,cryptoCoverage:byType.crypto||0,replays,liveReplays,comparisons,anomalies,examples,forecast,quoteTimeMissing,quoteAgeAbove15m,spreadAssumedForecasts:spreadAssumed,predictiveValidation:'non dimostrata',scope:'Controllo dello snapshot esportato. Età di quotazione cronologica da interpretare rispetto alla sessione e alla fonte. Nessuna verifica esterna in questo script.'};
 const logs=path.join(base,'verifiche-codex');fs.mkdirSync(logs,{recursive:true});fs.writeFileSync(path.join(logs,'verifica-'+at+'.json'),JSON.stringify(report,null,2),{flag:'wx'});console.log(JSON.stringify(report));
 
 // Public official-source context only. Optional child never delays or changes the core verifier.

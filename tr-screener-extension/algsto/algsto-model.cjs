@@ -3,7 +3,8 @@ const ALGSTO_ENGINE = (() => {
   'use strict';
   const modelId = 'algsto-whs-eur-1.0.0';
   const DAY = 86400000, YEAR = DAY * 365.25, bins = 48;
-  const horizon = { '1w':[5,1,7/365.25], '3m':[63,13,.25], '6m':[126,26,.5], '1y':[252,52,1] };
+  const screenHorizons = ['1w','3m','6m','1y'];
+  const horizon = { '1w':[5,1,7/365.25], '1m':[21,4,1/12], '3m':[63,13,.25], '6m':[126,26,.5], '1y':[252,52,1], '3y':[756,156,3] };
   const windows = [[1,.25],[3,.35],[5,.4]];
   const finite = Number.isFinite;
   const no = (code, reason) => ({status:'unavailable',modelId,code,reason});
@@ -17,6 +18,18 @@ const ALGSTO_ENGINE = (() => {
   function terminalIndex(hist,origin,key,limit=hist.times.length-1) {
     const {times,cadence}=hist;
     if(!horizon[key] || !Number.isInteger(origin) || origin<0 || origin>=limit || limit>=times.length)return -1;
+    if(key==='1m'||key==='3y'){
+      // One/36 calendar months. Clamp month-end, then use the closest actually
+      // observed close. An outcome is never counted before contractual maturity.
+      const d=new Date(times[origin]),day=d.getUTCDate();
+      d.setUTCDate(1);d.setUTCMonth(d.getUTCMonth()+(key==='1m'?1:36));
+      const lastDay=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).getUTCDate();
+      d.setUTCDate(Math.min(day,lastDay));const maturity=d.getTime();
+      if(maturity>times[limit])return -1;
+      const before=lastAt(times,maturity,limit),after=before+1;
+      const near=after<=limit&&times[after]-maturity<maturity-times[before]?after:before;
+      return near>origin && Math.abs(times[near]-maturity)<=4*DAY?near:-1;
+    }
     if(cadence==='daily'){
       const index=origin+horizon[key][0], targetDays=horizon[key][2]*365.25;
       if(index>limit || Math.abs((times[index]-times[origin])/DAY-targetDays)>Math.max(4,.08*targetDays))return -1;
@@ -116,7 +129,7 @@ const ALGSTO_ENGINE = (() => {
     const today=times[end], totalYears=(today-times[first])/YEAR;
     const pools=[],windowCoverage=[];
     for(const [years,prior] of windows) {
-      const covered=totalYears>=years*.95;
+      const covered=totalYears>=years*.95 || (key==='3y' && years===5 && totalYears>3);
       if(!covered){windowCoverage.push({years,used:false,origins:0});continue;}
       const start=Math.max(first+feature,lastAt(times,today-years*YEAR-1)+1);
       const pool=[];
@@ -128,7 +141,7 @@ const ALGSTO_ENGINE = (() => {
         const distance=Math.abs(Math.log((vol[origin]+.0001)/(vol[end]+.0001)))+
           .25*Math.abs(momentum[origin]-momentum[end]);
         const age=(today-times[t])/YEAR;
-        pool.push({origin,r,w:Math.pow(.5,age/2)*(.35+.65/(1+distance))});
+        pool.push({origin,terminal:t,r,w:Math.pow(.5,age/2)*(.35+.65/(1+distance))});
       }
       const used=pool.length>=8;
       windowCoverage.push({years,used,origins:pool.length});
@@ -141,9 +154,13 @@ const ALGSTO_ENGINE = (() => {
     const normalized=sum(pools.map(p=>p.prior)), weights=new Map();
     for(const p of pools)for(const e of p.pool){
       const w=e.w/p.mass*p.prior/normalized, prior=weights.get(e.origin);
-      if(prior)prior.w+=w;else weights.set(e.origin,{r:e.r,w});
+      if(prior)prior.w+=w;else weights.set(e.origin,{origin:e.origin,terminal:e.terminal,r:e.r,w});
     }
     const scenarios=[...weights.values()];
+    let independent=0,until=-1;
+    for(const s of [...scenarios].sort((a,b)=>a.terminal-b.terminal||a.origin-b.origin)){
+      if(s.origin>=until){independent++;until=s.terminal;}
+    }
     const eff=1/(sum(scenarios.map(s=>s.w*s.w))*h);
     const rawMean=sum(scenarios.map(s=>s.r*s.w)), shrink=eff/(eff+8);
     const target=1+shrink*(rawMean-1);
@@ -172,6 +189,7 @@ const ALGSTO_ENGINE = (() => {
     if(factors.length!==bins||factors.some(r=>!(r>0)||!finite(r)))return no('distribution','Distribuzione non disponibile');
     return {status:'available',modelId,isin:hist.isin,key,horizonId:key,cadence,stepCount:h,horizonSessions:cadence==='daily'?h:null,
       yearsUsed:pools.map(p=>p.years),windowCoverage,historyAt:today,historyCount:end+1,fitAt:asOf,
+      historySpanYears:+totalYears.toFixed(3),outcomeCount:scenarios.length,nonOverlappingOutcomes:independent,
       referenceCloseEUR:reference[end],priceBasis:hist.priceBasis,historyExchange:hist.exchange,segmentStartAt:times[first],historySource:hist.historySource,assetType:opts.assetType||null,
       effectiveBlocks:+eff.toFixed(2),quality:['native_price_observed','provider_price_observed'].includes(hist.priceBasis)?'native_adjustments_unverified':eff<4?'limited':'historical_uncalibrated',factors,dividendYield,
       dividendCoverage:incomeCoverage,incomeBasis:incomeCoverage==='unknown'?'price_only':'price_plus_cash_dividends'};
@@ -247,6 +265,6 @@ const ALGSTO_ENGINE = (() => {
   }
   const estimate=(history,key,options)=>price(fit(history,key,options),options);
   const priceAtClose=(f,opts)=>price(f,{...opts,mode:'last_close'});
-  return Object.freeze({modelId,horizons:Object.freeze(Object.keys(horizon)),prepare,terminalIndex,fit,price,priceAtClose,baseline,estimate,realized});
+  return Object.freeze({modelId,horizons:Object.freeze(screenHorizons),portfolioHorizons:Object.freeze(['1m','6m','1y','3y']),prepare,terminalIndex,fit,price,priceAtClose,baseline,estimate,realized});
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = ALGSTO_ENGINE;

@@ -5,7 +5,8 @@ import {createRequire} from 'node:module';
 import {createHash, randomUUID} from 'node:crypto';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {Wire, accountRoute, listedVenue, sessionForQuote, quoteRow} from './collect-market.mjs';
-import {refreshHeldScenarios, heldWeeklyFit} from './balanced-holdings.mjs';
+import {refreshHeldScenarios} from './balanced-holdings.mjs';
+import {candidateTermFits, targetTerms, targetLeg} from './target-term-fits.mjs';
 import {privatePathScenario} from './balanced-paths.mjs';
 import {rankedSourceGroups, latestObservations} from './rank-observations.mjs';
 import confirmedNonFunds from './confirmed-non-funds.json' with {type:'json'};
@@ -29,7 +30,7 @@ async function write(file,record){
 async function modelApi(){
   for(const f of [path.join(dir,'algsto-model.cjs'),path.join(dir,'../algsto/algsto-model.cjs')]){
     let bytes;try{bytes=await fs.readFile(f);}catch(e){if(e.code==='ENOENT')continue;throw e;}
-    if(createHash('sha256').update(bytes).digest('hex')!=='0c0c6904b3622a16fdc300343d5580b1470fc5b6ca37b8afe7e85cd4eb42d978')throw Error('invalid_model');
+    if(createHash('sha256').update(bytes).digest('hex')!=='8c16f6d5275f0293d7160455aa65a9ea8c72d1f1a5db3362ac80781589573b12')throw Error('invalid_model');
     return req(f);
   }
   throw Error('missing_model');
@@ -105,28 +106,40 @@ async function readReference(root,now){
   }
   return ref;
 }
-async function one(item,{wire,model,routes,stored,today,privateRows}){
-  const {isin,assetType}=item, id=isin+'.TIB',old=stored[isin]?.assetType===assetType&&stored[isin]?.date===today&&stored[isin]?.fits?stored[isin]:null;
+async function one(item,{wire,model,routes,stored,today,privateRows,targetRows}){
+  const {isin,assetType}=item, id=isin+'.TIB',old=stored[isin]?.assetType===assetType&&stored[isin]?.date===today&&stored[isin]?.curveVersion===1&&stored[isin]?.fits?stored[isin]:null;
   const [identity,intraday,tick,chart]=await Promise.all([old?old.identity:wire.get({type:'instrument',id:isin,jurisdiction:'IT'}),
     wire.get({type:'aggregateHistoryLight',id,range:'1d'}),wire.get({type:'ticker',id}),old?null:wire.get({type:'aggregateHistoryLight',id,range:'5y'})]);
   if(identity?.isin!==isin || (assetType==='stock' ? identity.typeId!=='stock' || identity.derivativeInfo :
       identity.typeId!=='fund' || identity.legalTypeId!=='FUND' || identity.fundInfo?.category!=='etf'))return null;
   const balancedInstrument=checkInstrument(identity,item);
   const now=clock(),proof=accountRoute(isin,routes[isin],now),listing=listedVenue(isin,proof,identity);
-  const fits=old?.fits||Object.fromEntries(horizons.map(([days,key])=>[days,heldWeeklyFit(model,isin,chart,now,assetType,key)]));
+  const fits=old?.fits||candidateTermFits(model,isin,chart,now,assetType);
   const risk=old?.risk??riskForWeekly(chart);
-  if(!Object.values(fits).some(Boolean))return [];
+  if(!Object.values(fits).some(f=>f?.status==='available'))return [];
   if(!old){
     const {typeId,legalTypeId,jurisdictions,tradable,sanctioned,listings,fundInfo,riskIndicator,shortName,name}=identity;
-    stored[isin]={date:today,assetType,fits,risk,identity:{isin,typeId,legalTypeId,jurisdictions,tradable,sanctioned,listings,fundInfo,riskIndicator,shortName,name}};
+    stored[isin]={date:today,assetType,curveVersion:1,fits,risk,identity:{isin,typeId,legalTypeId,jurisdictions,tradable,sanctioned,listings,fundInfo,riskIndicator,shortName,name}};
   }
   const quote=quoteRow(isin,sessionForQuote(listing,intraday,tick,now),tick,now);
   const depthOK=(CAPITAL-1)/quote.ask<=quote.askSize && (CAPITAL-1)/quote.ask<=quote.bidSize;
   const spreadBps=10000*(quote.ask-quote.bid)/((quote.ask+quote.bid)/2);
-  const values=[];
+  const values=[], availablePrices=new Map();
+  targetRows[isin]={};
+  for(const [days] of targetTerms){
+    const fit=fits[days];
+    let result=null;
+    if(fit?.status==='available'){
+      const relative=(quote.bid+quote.ask)/(2*fit.referenceCloseEUR);
+      result=Math.abs(relative-1)<=.15 ? model.price(fit,{asOf:now,assetType,capital:CAPITAL,marketOpen:true,quote}) :
+        {status:'unavailable',code:'price_scale',reason:'Scarto tra book e chiusura storica superiore al 15%.'};
+      availablePrices.set(days,result);
+    }
+    targetRows[isin][days]=targetLeg(fit,quote,result);
+  }
   for(const [days] of horizons){
-    const fit=fits[days];if(!fit||Math.abs((quote.bid+quote.ask)/2/fit.referenceCloseEUR-1)>.15)continue;
-    const z=model.price(fit,{asOf:now,assetType,capital:CAPITAL,marketOpen:true,quote});
+    const fit=fits[days];if(fit?.status!=='available'||Math.abs((quote.bid+quote.ask)/2/fit.referenceCloseEUR-1)>.15)continue;
+    const z=availablePrices.get(days)??model.price(fit,{asOf:now,assetType,capital:CAPITAL,marketOpen:true,quote});
     if(z.status!=='available'||!number(z.meanNetEUR)||!number(z.p10NetEUR)||z.p10NetEUR< -CAPITAL||!number(z.probabilityProfitPct)||z.probabilityProfitPct<0||z.probabilityProfitPct>100)continue;
     const paths=privatePathScenario(fit,quote,z,true);
     if(paths){privateRows[isin]??={};privateRows[isin][days]=paths;}
@@ -144,7 +157,7 @@ export async function refreshBalancedCandidates({root=nativeRoot()}={}){
   await fs.mkdir(d,{recursive:true,mode:0o700});
   const [ref,model,previous,priorObservations]=await Promise.all([readReference(root,at),modelApi(),read(file).catch(()=>null),read(path.join(d,'rank-observations.json')).catch(()=>null)]);
   const {picks,routes,scopeCounts,routedCounts,screenCoverage,sourceGroups,members}=selectCandidates(ref,at), stored=previous?.date===today?previous.rows:{};
-  const wire=new Wire(),observed=[],errors={},privateRows={},context={wire,model,routes,stored,today,privateRows};let index=0,examined=0,held=null;
+  const wire=new Wire(),observed=[],errors={},privateRows={},targetRows={},context={wire,model,routes,stored,today,privateRows,targetRows};let index=0,examined=0,held=null;
   const examinedByType={stock:0,etf:0};
   try{
     await wire.ready();
@@ -158,6 +171,7 @@ export async function refreshBalancedCandidates({root=nativeRoot()}={}){
   const report={schema:1,rankSchema:2,asOf,scopeCounts,routedCounts,screenCoverage,examined,examinedByType,rows,rankingRows,sourceGroups,eligible:rows.length,errors,held,
     reason:rows.length?'live_price_scenarios':!ref?'balanced_cache_unavailable':'no_eligible_alternative'};
   await write(file,{date:today,rows:stored});await write(path.join(d,'rank-observations.json'),{schema:1,asOf,rows:rankingRows});
+  await write(path.join(d,'screen-target-horizons.json'),{schema:1,asOf,rows:targetRows});
   await write(path.join(d,'screen-gross.json'),{schema:1,asOf,rows:privateRows});
   await write(path.join(d,'screen-live.json'),report);
   let mobile;

@@ -24,7 +24,7 @@ function observedInstruments(source,at) {
 }
 
 /** Same completed-bar convention as algBars in the desktop app. */
-function prepareWeekly(model,isin,chart,at){
+export function prepareWeekly(model,isin,chart,at){
  const bars=chart?.aggregates;
  if(!isid(isin)||!Array.isArray(bars)||bars.length<22 || chart.resolution!==7*DAY)return null;
  const metadata=chart.metadata||chart;

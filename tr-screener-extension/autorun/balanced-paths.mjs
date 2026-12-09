@@ -1,5 +1,5 @@
 // The pinned ALGSTO engine compresses its return distribution into 48 equally weighted terminal mid-price ratios.
-const horizon = new Map([['1w',[7,7/365.25]],['3m',[91,.25]],['1y',[365,1]]]);
+const horizon = new Map([['1w',[7,7/365.25]],['1m',[30,1/12]],['3m',[91,.25]],['6m',[183,.5]],['1y',[365,1]],['3y',[1095,3]]]);
 export function privatePathScenario(fit, quote, result, venueVerified) {
   const term=horizon.get(fit?.key);
   if(!term || fit.status!=='available' || result?.status!=='available' || fit.isin!==quote?.isin ||

@@ -4,6 +4,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import {decorateObservedAlert} from './observed-action.mjs';
+import {resolveRivaluta} from './rivaluta-alternative.mjs';
 const SITE='https://valfredalf-crypto.github.io/d-4-38';
 export const fingerprint=endpoint=>createHash('sha256').update(endpoint).digest('hex');
 export function selectTarget(subscriptions,config){
@@ -64,6 +65,40 @@ export function tacticalNotice(e, now=Date.now()) {
   return {tag:'tr-tattico-'+e.side+'-'+e.isin,title,body,action,actionReason:null,actionVersion:'tr-tattico-v1',lockscreenTitle:'TR Segnali · '+action,lockscreenBody:'Apri TR Segnali per controllare i dettagli.'};
 }
 
+export async function prepareObservedNotice({title,body,tag,root},lookup=resolveRivaluta){
+ const notice=observedNotice(title,body,tag);
+ if(notice.action!=='Rivaluta')return notice;
+ let alternative;
+ try{alternative=await lookup({tag,body,root});}
+ catch{alternative={schema:1,kind:'none',horizonDays:365,asOf:Date.now(),examined:0,eligible:0,
+   reason:'Confronto a un anno indisponibile perché le fonti non sono leggibili.'};}
+ return {...decorateObservedAlert({title,body,tag,alternative}),alternative};
+}
+export function buildSignalPayload({notice,tag,at=Date.now()}){
+ const financial=!tag.startsWith('tr-notifiche-test'),url=SITE+'/segnali/';
+ const detailTitle=String(notice.title||'').slice(0,120),body=String(notice.body||'');
+ const payload={kind:'info',src:'tr',cat:'info',tag,title:financial?(notice.lockscreenTitle || 'TR Segnali · Monitoraggio'):detailTitle,
+   body:financial?(notice.lockscreenBody || 'Apri TR Segnali per leggere i dettagli.'):body,at,url};
+ if(financial){
+   payload.detail={title:detailTitle,body,action:notice.action||null,actionReason:notice.actionReason||null,actionVersion:notice.actionVersion||null};
+   if(notice.action==='Rivaluta'&&notice.alternative)payload.detail.alternative=notice.alternative;
+   if(Buffer.byteLength(JSON.stringify(payload))>3000){
+     const rows=body.split('\n').filter(line=>/dal massimo\s*\(/i.test(line)||/^ISIN /.test(line));
+     const kept=[];
+     for(let i=0;i<rows.length;i++){
+       const omitted=rows.length-i-1;
+       const next=[...kept,rows[i],...(omitted?['Altre rilevazioni omesse per spazio: '+omitted+'.']:[])].join('\n');
+       const trial={...payload,detail:{...payload.detail,body:next}};
+       if(Buffer.byteLength(JSON.stringify(trial))>3000)break;
+       kept.push(rows[i]);
+     }
+     payload.detail.body=kept.join('\n')+(kept.length<rows.length?'\nAltre rilevazioni omesse per spazio: '+(rows.length-kept.length)+'.':'');
+     if(!payload.detail.body.trim())payload.detail.body=body.split('\n')[0].slice(0,220);
+   }
+ }
+ if(Buffer.byteLength(JSON.stringify(payload))>3000)throw Error('Avviso oltre il limite; nessun invio');
+ return payload;
+}
 export async function sendSignal({title,body='',tag='tr-screener',evidence,ttl=900,root=process.env.TR_LIVE || 'C:/Users/utente/Documents/TR-Screener-Autorun/push'}={}){
  let notice;
  if(evidence!==undefined) {
@@ -75,7 +110,7 @@ export async function sendSignal({title,body='',tag='tr-screener',evidence,ttl=9
  } else {
    if(!title)throw Error('Titolo mancante');
    if(!allowedTag(tag))return {status:'suspended_unvalidated_signal',sent:0,failed:0,channel:'segnali'};
-   notice=observedNotice(title,body,tag);
+   notice=await prepareObservedNotice({title,body,tag,root});
  }
  title=notice.title;body=notice.body;
  const read=name=>JSON.parse(fs.readFileSync(path.join(root,'data','cache',name),'utf8'));
@@ -83,14 +118,8 @@ export async function sendSignal({title,body='',tag='tr-screener',evidence,ttl=9
  const selection=selectTarget(read('push-iscritti.json'),config);
  if(!selection.targets.length)return {status:selection.status,sent:0,failed:0,registered:selection.registered,channel:'segnali'};
  const keys=read('push-vapid.json'),{sendPush}=await import(pathToFileURL(path.join(root,'lib','webpush.js')).href);
- const topic=createHash('sha256').update(tag).digest('base64url').slice(0,24),url=SITE+'/segnali/';
- let text=String(body),sent=0,failed=0,lastHttp=null;
- while(Buffer.byteLength(JSON.stringify({title,body:text,tag,url}))>2750 && text.includes('\n'))text=text.slice(0,text.lastIndexOf('\n'));
- if(Buffer.byteLength(JSON.stringify({title,body:text,tag,url}))>2750)throw Error('Avviso troppo grande, nessun invio');
- const financial=!tag.startsWith('tr-notifiche-test');
- const payload={kind:'info',src:'tr',cat:'info',tag,title:financial?(notice.lockscreenTitle || 'TR Segnali · Monitoraggio'):String(title).slice(0,120),body:financial?(notice.lockscreenBody || 'Apri TR Segnali per leggere i dettagli.'):text,at:Date.now(),url};
- if(financial)payload.detail={title:String(title).slice(0,120),body:text,action:notice.action || null,actionReason:notice.actionReason || null,actionVersion:notice.actionVersion || null};
- if(Buffer.byteLength(JSON.stringify(payload))>3000)throw Error('Avviso oltre il limite; nessun invio');
+ const topic=createHash('sha256').update(tag).digest('base64url').slice(0,24);
+ const payload=buildSignalPayload({notice,tag});let sent=0,failed=0,lastHttp=null;
  for(const sub of selection.targets){const r=await sendPush(sub,payload,keys,{subject:SITE+'/',ttl:evidence ? ttl : Math.min(3600,Math.max(60,Number(ttl)||900)),topic});lastHttp=r.status;if(r.ok===true && lastHttp>=200 && lastHttp<300)sent++;else failed++;}
  return {status:sent?'accepted_by_push_service':'failed',sent,failed,lastHttp,channel:'segnali',deviceReceiptVerified:false};
 }

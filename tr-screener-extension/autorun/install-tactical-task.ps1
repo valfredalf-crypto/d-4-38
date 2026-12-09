@@ -2,13 +2,27 @@
 param(
     [ValidateSet('Status','Install')]
     [string]$Mode = 'Status',
+    [ValidateSet('Tactical','Balanced')]
+    [string]$Workload = 'Tactical',
     [string]$NativeDirectory = 'C:\Users\utente\Documents\TR-Screener-Autorun'
 )
 $ErrorActionPreference = 'Stop'
-$taskName = 'TR-Segnali-Tattici-1min'
 $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-$entry = Join-Path $NativeDirectory 'tactical-cycle.mjs'
-$arguments = '"' + $entry + '" --notify'
+if ($Workload -eq 'Balanced') {
+    $taskName = 'TR-Segnali-Candidati-Bilanciati-1min'
+    $entry = Join-Path $NativeDirectory 'balanced-candidates.mjs'
+    $arguments = '"' + $entry + '" --refresh'
+    $dependencies = @('collect-market.mjs', 'tactical-account-venues.mjs', 'balanced-products.json', 'algsto-model.cjs')
+    $deadline = New-TimeSpan -Seconds 55
+    $description = 'TR Segnali. Aggiorna i prezzi e le stime degli ETF per le proposte bilanciate.'
+} else {
+    $taskName = 'TR-Segnali-Tattici-1min'
+    $entry = Join-Path $NativeDirectory 'tactical-cycle.mjs'
+    $arguments = '"' + $entry + '" --notify'
+    $dependencies = @('collect-market.mjs', 'tactical-account-venues.mjs', 'tactical-model.mjs', 'tactical-monitor.mjs', 'tactical-products.json', 'tr-push.mjs')
+    $deadline = New-TimeSpan -Minutes 2
+    $description = 'TR Segnali. Raccoglie prezzi Trade Republic di ETF a leva e verifica i segnali a 1-3 sedute.'
+}
 $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
 if ($task) {
     $actions = @($task.Actions)
@@ -17,9 +31,8 @@ if ($task) {
     }
 }
 if ($Mode -eq 'Install') {
-    foreach ($file in @($node, $entry, (Join-Path $NativeDirectory 'collect-market.mjs'),
-                (Join-Path $NativeDirectory 'tactical-account-venues.mjs'), (Join-Path $NativeDirectory 'tactical-model.mjs'), (Join-Path $NativeDirectory 'tactical-monitor.mjs'),
-                (Join-Path $NativeDirectory 'tactical-products.json'), (Join-Path $NativeDirectory 'tr-push.mjs'))) {
+    $requiredFiles = @($node, $entry) + @($dependencies | ForEach-Object { Join-Path $NativeDirectory $_ })
+    foreach ($file in $requiredFiles) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "File richiesto assente: $file" }
     }
     # Run user-owned application code with the account that owns the app's profile.
@@ -29,8 +42,8 @@ if ($Mode -eq 'Install') {
     $principal = New-ScheduledTaskPrincipal -UserId $localProfile[0].SID -LogonType Interactive -RunLevel Limited
     $action = New-ScheduledTaskAction -Execute $node -Argument $arguments -WorkingDirectory $NativeDirectory
     $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
-    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    $definition = New-ScheduledTask -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'TR Segnali. Raccoglie prezzi Trade Republic di ETF a leva e verifica i segnali a 1–3 sedute.'
+    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit $deadline -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $definition = New-ScheduledTask -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description $description
     if (!$task) {
         Register-ScheduledTask -TaskName $taskName -TaskPath '\' -InputObject $definition | Out-Null
     } elseif ($task.Triggers[0].Repetition.Interval -ne 'PT1M' -or
@@ -51,6 +64,7 @@ if ($task) {
     $result.runLevel = [string]$task.Principal.RunLevel
     $result.interval = $task.Triggers[0].Repetition.Interval
     $result.multipleInstances = [string]$task.Settings.MultipleInstances
+    $result.timeout = $task.Settings.ExecutionTimeLimit
     $result.lastResult = $info.LastTaskResult
     $result.lastRunUtc = if($info.LastRunTime.Year -gt 2000) { $info.LastRunTime.ToUniversalTime().ToString('o') } else { $null }
     $result.nextRunUtc = if($info.NextRunTime.Year -gt 2000) { $info.NextRunTime.ToUniversalTime().ToString('o') } else { $null }

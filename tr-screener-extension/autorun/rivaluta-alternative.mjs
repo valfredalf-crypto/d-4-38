@@ -1,0 +1,95 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+const HORIZON=365, CAPITAL=5000, BOOK_AGE=120000;
+const finite=Number.isFinite;
+const recent=(at,now,age)=>Number.isSafeInteger(at)&&at>0&&at<=now&&now-at<=age;
+const round=n=>Math.round(n*100)/100;
+const clean=(value,n)=>String(value??'').replace(/[\x00-\x1f\x7f]/g,' ').slice(0,n).trim();
+const isinOK=id=>typeof id==='string' && /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(id);
+const clock=t=>typeof t==='number'?t:Date.parse(t);
+const nameKey=s=>String(s||'').normalize('NFKC').trim().toLocaleLowerCase('it-IT');
+
+function sourceRows(source,asOf) {
+  const meta=source?.source;
+  if(!['trade-republic-session','trade-republic-export'].includes(meta?.kind) ||
+     !recent(meta.collectedAt,asOf,900000) || !Array.isArray(source.positions) || source.positions.length>500 ||
+     (meta.portfolioComplete!==true && !(meta.method==='passive_visible_dom' && meta.portfolioWidgetComplete===true)))return [];
+  return source.positions.filter(p=>isinOK(p?.id)&&finite(p.marketValueEUR)&&p.marketValueEUR>0);
+}
+function alertIsins(tag,body,positions) {
+  const single=/^tr-portafoglio-calo-([A-Z]{2}[A-Z0-9]{9}\d)$/.exec(tag);
+  if(single)return [single[1]];
+  const names=String(body).split('\n').map(l=>/^(.+?):\s*[+−-]?[\d.,]+\s*%\s+dal massimo/i.exec(l)?.[1]).filter(Boolean);
+  return [...new Set(names.flatMap(name=>{
+    const candidates=positions.filter(p=>nameKey(p.name)===nameKey(name)||nameKey(p.name?.slice(0,40))===nameKey(name));
+    return candidates.length===1?[candidates[0].id]:[];
+  }))];
+}
+function newMoneyRows(market,excluded,now) {
+  const normalized=(Array.isArray(market?.rows)?market.rows:[]).filter(r=>r && isinOK(r.isin) && !excluded.has(r.isin) &&
+    clean(r.name,75) && r.capitalEUR===CAPITAL && r.exchange==='TIB' && recent(r.quoteAt,now,BOOK_AGE) &&
+    finite(r.netEUR)&&r.netEUR>0 && finite(r.p10EUR) && r.p10EUR>=-CAPITAL && r.p10EUR<=r.netEUR &&
+    finite(r.probability) && r.probability>.5 && r.probability<=1 &&
+    recent(r.fitAt,now,14*86400000) && ['scenario_only','validated'].includes(r.validation));
+  const counts=new Map();
+  for(const r of normalized)counts.set(r.isin,(counts.get(r.isin)||0)+1);
+  return normalized.filter(r=>counts.get(r.isin)===1).sort((a,b)=>b.netEUR-a.netEUR||b.p10EUR-a.p10EUR||a.isin.localeCompare(b.isin));
+}
+function observedCost(asset,asOf) {
+  return asset?.costs?.source==='observed' && recent(clock(asset.costs.asOf),asOf,BOOK_AGE) &&
+    asset.forecasts?.some(f=>f.horizonDays===HORIZON && f.validated===true && recent(clock(f.asOf),asOf,14*86400000));
+}
+
+async function replacement(source,held,rows,asOf) {
+  if(source.source.portfolioComplete!==true || !finite(source.cashEUR) || source.cashEUR<0 || !held?.costBasisKnown ||
+     !(finite(held.unitCostBasisEUR)&&held.unitCostBasisEUR>=0&&finite(held.quantity)&&held.quantity>0) ||
+     !observedCost(held,asOf) || !Array.isArray(source.candidates))return null;
+  const comparable=new Map(rows.filter(r=>r.validation==='validated').map(r=>[r.isin,r]));
+  const candidates=source.candidates.filter(c=>comparable.has(c.id) && c.type==='etf' && observedCost(c,asOf));
+  if(!candidates.length)return null;
+  const {planBalancedReallocation}=await import('./mobile/reallocation.mjs');
+  const plan=planBalancedReallocation({positions:source.positions,candidates,cashEUR:source.cashEUR,horizonDays:HORIZON,asOf,
+    constraints:source.constraints,cashAnnualRatePct:source.cashAnnualRatePct??0,cashTaxRate:source.cashTaxRate??0});
+  const p=plan.proposals?.find(p=>p.fromId===held.id && p.status==='conditional_proposal' && p.costsAlreadyIncluded===true &&
+    p.expectedIncrementalNetEUR>0 && p.downsideIncrementalEUR>0 && finite(p.holdNetExpectedEUR)&&finite(p.reallocateNetExpectedEUR));
+  if(!p)return null;
+  const target=comparable.get(p.toId);
+  return {kind:'switch',quality:'validated',toIsin:target.isin,name:clean(target.name,75),capitalEUR:round(p.amountEUR),
+    netEUR:round(p.reallocateNetExpectedEUR),holdNetEUR:round(p.holdNetExpectedEUR),p10EUR:round(p.risk.newLowerNetEUR),
+    probability:p.risk.newProbabilityProfit,incrementalEUR:round(p.expectedIncrementalNetEUR),saleTaxEUR:round(p.saleTaxEUR),
+    costsEUR:round(p.immediateExecutionCostsEUR),quoteAt:Math.min(target.quoteAt,clock(held.costs.asOf)),fitAt:target.fitAt,
+    reason:'Vantaggio rispetto al mantenimento dopo commissioni, spread e imposte. Anche il confronto prudente supera il margine di incertezza.'};
+}
+async function defaultSource(root) {
+  const p=path.join(root,'..','mobile','private','portfolio-source.json');
+  try{return JSON.parse(await fs.readFile(p,'utf8'));}catch{return null;}
+}
+async function defaultMarket(params){
+  const {getBalancedCandidates}=await import('./balanced-candidates.mjs');
+  return getBalancedCandidates(params);
+}
+
+/** Generate the comparison privately on the PC. Never submit an order or send a notification. */
+export async function resolveRivaluta({tag,body='',root,now=Date.now,readPortfolio=defaultSource,readMarket=defaultMarket,timeoutMs=6500}={}) {
+  const start=now(),source=await readPortfolio(root).catch(()=>null),positions=sourceRows(source,start);
+  const ids=alertIsins(tag,body,positions),single=ids.length===1&&!/^tr-portafoglio-calo-g/.test(tag),held=single?positions.find(p=>p.id===ids[0]):null;
+  const exclude=new Set([...ids,...positions.map(p=>p.id)]);
+  let timer,market;
+  try {
+    market=await Promise.race([readMarket({root,asOf:start,excludeIsins:[...exclude],capitalEUR:CAPITAL,deadlineMs:timeoutMs}),
+      new Promise(resolve=>{timer=setTimeout(()=>resolve({reason:'Il confronto di mercato non è arrivato entro il tempo disponibile.'}),timeoutMs);})]);
+  }catch{market={reason:'Fonti di mercato per il confronto momentaneamente indisponibili.'};}
+  finally{clearTimeout(timer);}
+  const asOf=now(),rows=newMoneyRows(market,exclude,asOf),meta={schema:1,horizonDays:HORIZON,asOf,sourceIsin:single?ids[0]:null,
+    examined:Number.isSafeInteger(market?.examined)&&market.examined>=0?market.examined:0,eligible:rows.length};
+  const motive=!single?'L’avviso raggruppa più posizioni.':!held?'Posizione interessata non confermata da una lettura recente.':
+    !held.costBasisKnown?'Costo fiscale della posizione sconosciuto.':source?.source?.portfolioComplete!==true?'Copertura del portafoglio incompleta.':
+    'Nessun vantaggio robusto rispetto al mantenimento dopo costi e imposte.';
+  if(!rows.length)return {...meta,kind:'none',reason:clean(motive+' '+(market?.reason||'Nessun ETF bilanciato con stima e book aggiornati supera i controlli.'),180)};
+  const proposal=held?await replacement(source,held,rows,asOf).catch(()=>null):null;
+  if(proposal)return {...meta,...proposal};
+  const r=rows[0];
+  return {...meta,kind:'new_money',quality:r.validation,toIsin:r.isin,name:clean(r.name,75),capitalEUR:CAPITAL,netEUR:round(r.netEUR),p10EUR:round(r.p10EUR),
+    probability:r.probability,quoteAt:r.quoteAt,fitAt:r.fitAt,reason:clean(motive+' Confronto per nuova liquidità, senza vendere la posizione.',180)};
+}

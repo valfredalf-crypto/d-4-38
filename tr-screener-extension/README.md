@@ -1,4 +1,4 @@
-# Trade Republic Screener Sort — 5.3.0
+# Trade Republic Screener Sort — 5.3.1
 
 Estensione Chrome per gli Screener di `app.traderepublic.com` e per la relativa PWA desktop. Aggiunge ordinamento, filtri, indicatori e scenari di rendimento; utilizza la sessione dell'utente per leggere i dati disponibili.
 

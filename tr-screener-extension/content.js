@@ -5733,15 +5733,76 @@
   const PAINT_SEL = '[role="gridcell"][data-column-id^="rz"], [role="gridcell"][data-column-id^="perf"], [role="gridcell"][data-column-id^="exp"], [role="gridcell"][data-column-id="pxNav"], [role="gridcell"][data-column-id^="trend"], [role="gridcell"][data-column-id^="m2"], [role="gridcell"][data-column-id^="ra"], [role="gridcell"][data-column-id^="dIn"], [role="gridcell"][data-column-id^="pg"], [role="gridcell"][data-column-id^="tsRec"], [role="gridcell"][data-column-id^="tsInt"], [role="gridcell"][data-column-id^="tsLun"], [role="gridcell"][data-column-id="tsTR"], [role="gridcell"][data-column-id="tsTL"]';
   const paintMancanti = () => typeof document.createElement('div').matches !== 'function' ? [] : Object.keys(PERF_BY_ID).filter((id) => { const d = document.createElement('div'); d.setAttribute('role', 'gridcell'); d.setAttribute('data-column-id', id); return !d.matches(PAINT_SEL) && !d.matches(GIORNO_SEL); });
   let paintErr = ''; // ultimo errore di disegno: lo riporta la verifica automatica
+  let rowIdentityAudit = [];
+  // Il DOM virtualizzato puo riutilizzare i nodi: identita e celle devono appartenere
+  // allo stesso strumento anche durante il rendering successivo a un ordinamento.
+  const rowIdentityString = (r) => r && typeof r === 'object' ? String(r.isin || r.id || '') : '';
+  function renderedRowIdentity(el) {
+    const rid = String(el.getAttribute('data-row-id') || ''), row = rowByIsin.get(rid);
+    const out = { rid, row, ok: false, name: row && row.name || '', nativeName: '', nativeId: '', why: '' };
+    if (!rid || !row) { out.why = 'Dati della riga non ancora disponibili; attendo lo stesso ISIN.'; return out; }
+    if (rowIdentityString(row) !== rid) { out.why = 'Identita incoerente fra riga e dati del modello.'; return out; }
+    const nameCell = el.querySelector('[data-column-id="name"]');
+    const isinCell = el.querySelector('[data-column-id="isin"]');
+    out.nativeName = nameCell ? String(nameCell.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    const explicitIsin = isinCell && String(isinCell.textContent || '').trim();
+    if (explicitIsin && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(explicitIsin)) out.nativeId = explicitIsin;
+    // Legge solo il contesto della cella nativa, mai un indice della vista ordinata.
+    let vm = (nameCell && nameCell.__vueParentComponent) || (isinCell && isinCell.__vueParentComponent) || el.__vueParentComponent;
+    for (let depth = 0; vm && depth < 8; depth++, vm = vm.parent) {
+      const p = vm.props || {}, candidate = (p.cell && p.cell.row && p.cell.row.original) || (p.row && p.row.original) ||
+        (p.row && p.row.isin ? p.row : null) || (p.item && p.item.isin ? p.item : null);
+      if (!candidate) continue;
+      const nativeId = rowIdentityString(candidate);
+      if (nativeId && ((out.nativeId && nativeId !== out.nativeId) || nativeId !== rid)) {
+        out.nativeId = nativeId; out.why = 'La cella nativa e gli indicatori si riferiscono a ISIN diversi; attendo il rendering coerente.'; return out;
+      }
+      if (nativeId) out.nativeId = nativeId;
+      break;
+    }
+    if (out.nativeId && out.nativeId !== rid) { out.why = 'ISIN visibile diverso dalla riga del modello; indicatori sospesi.'; return out; }
+    // Il nome e un controllo aggiuntivo, quando e presente per intero. I nomi
+    // abbreviati con ellissi e le colonne non renderizzate non diventano falsi errori.
+    const norm = (v) => String(v || '').normalize('NFKC').toLocaleLowerCase('it-IT').replace(/\s+/g, ' ').trim();
+    const actual = norm(out.nativeName), expected = norm(row.name);
+    if (actual && expected && !/[.]{3}|…/.test(actual) && !actual.includes(expected) && !expected.includes(actual)) {
+      out.why = 'Nome nativo non coerente con l’ISIN del modello; indicatori sospesi durante il riordino.'; return out;
+    }
+    out.ok = true;
+    return out;
+  }
+  function clearIdentityCell(c, info) {
+    if (c.textContent !== 'n.d.') c.textContent = 'n.d.';
+    const title = 'Identita riga non verificata: ' + info.why;
+    if (c.title !== title) c.title = title;
+    c.trK = null;
+    if (c.getAttribute('data-trsort-instrument')) c.removeAttribute('data-trsort-instrument');
+    if (c.getAttribute('data-trsort-identity') !== 'blocked') c.setAttribute('data-trsort-identity', 'blocked');
+  }
+  window.__trsortRowIdentity = () => rowIdentityAudit.map((x) => Object.assign({}, x));
   function paintPerf() {
+    const identities = new Map();
     document.querySelectorAll(PAINT_SEL).forEach((c) => {
       const pc = PERF_BY_ID[c.getAttribute('data-column-id')];
       if (!pc) return;
       const r = c.closest('[data-row-id]');
       if (!r) return;
-      const rid = r.getAttribute('data-row-id');
-      try { paintCell(c, pc, rid, rowByIsin.get(rid)); } catch (e) { paintErr = pc.id + ' ' + rid + ': ' + String((e && e.message) || e).slice(0, 120); }
+      let info = identities.get(r);
+      if (!info) { info = renderedRowIdentity(r); identities.set(r, info); }
+      if (!info.ok) { clearIdentityCell(c, info); return; }
+      const rid = info.rid;
+      if (c.getAttribute('data-trsort-identity') === 'blocked') {
+        c.textContent = ''; c.title = ''; c.trK = null; c.removeAttribute('data-trsort-identity');
+      }
+      try {
+        paintCell(c, pc, rid, info.row);
+        if (c.getAttribute('data-trsort-instrument') !== rid) c.setAttribute('data-trsort-instrument', rid);
+      } catch (e) {
+        clearIdentityCell(c, { why: 'Calcolo della riga non disponibile; nessun valore precedente riutilizzato.' });
+        paintErr = pc.id + ' ' + rid + ': ' + String((e && e.message) || e).slice(0, 120);
+      }
     });
+    rowIdentityAudit = [...identities.values()].slice(0, 100).map(({ rid, ok, name, nativeName, nativeId, why }) => ({ rid, ok, name, nativeName, nativeId, why }));
     document.querySelectorAll(GIORNO_SEL).forEach((c) => {
       const r = c.closest('[data-row-id]');
       if (!r) return;
@@ -5751,7 +5812,7 @@
   function paintCell(c, pc, rid, row) {
     const e = perf[rid];
     const rejectedHistory = !pc.calc && historyQuarantine(row, pc.key, e, trC[dataQualityId(row)]);
-    if (rejectedHistory) { c.textContent = 'n.d.'; c.title = rejectedHistory; c.trK = null; return; }
+    if (rejectedHistory) { if (c.textContent !== 'n.d.') c.textContent = 'n.d.'; if (c.title !== rejectedHistory) c.title = rejectedHistory; c.trK = null; return; }
     const v = pc.calc ? pc.calc(row) : perfVal(row, pc.key);
     const sc = pc.fmt === 'score', nv = pc.fmt === 'nav', cv = pc.fmt === 'conv';
     if (pc.fmt === 'm2' || pc.fmt === 'm2s') { paintM2(c, pc, row); return; }
@@ -5915,11 +5976,24 @@
     }
   }
   let paintQueued = false, lastPaint = 0;
-  new MutationObserver(() => {
+  function requestPerfPaint() {
     if (paintQueued) return;
     paintQueued = true;
     setTimeout(() => requestAnimationFrame(() => { paintQueued = false; lastPaint = Date.now(); paintPerf(); }), Math.max(0, 150 - (Date.now() - lastPaint)));
-  }).observe(document.documentElement, { childList: true, subtree: true });
+  }
+  function nativePaintMutation(m) {
+    if (m.type === 'attributes') return m.attributeName === 'data-row-id';
+    const el = m.target && (m.target.nodeType === 1 ? m.target : m.target.parentElement);
+    if (!el || !el.closest) return false;
+    // Le nostre scritte possono cambiare ad ogni quotazione: non devono innescare
+    // altre pitture. Le celle native e l'identita della riga restano osservate.
+    if (el.closest(PAINT_SEL) || el.closest('.trsort-eur')) return false;
+    if (m.type === 'characterData') return !!el.closest('[data-row-id]');
+    return m.type === 'childList';
+  }
+  new MutationObserver((records) => {
+    if (records.some(nativePaintMutation)) requestPerfPaint();
+  }).observe(document.documentElement, { childList: true, characterData: true, attributes: true, attributeFilter: ['data-row-id'], subtree: true });
 
   const state = new Map();
   const live = new Map();
@@ -6224,7 +6298,12 @@
     }
     if (cur === st.view && sameRows(cur, arr)) return;
     st.view = arr;
-    if (cur !== arr) ast.props.rows = arr;
+    if (cur !== arr) {
+      ast.props.rows = arr;
+      // I dati nuovi devono essere disponibili prima del frame che disegna le celle.
+      for (const r of arr) { const id = rowIdentityString(r); if (id) rowByIsin.set(id, r); }
+      requestPerfPaint(); // dopo il flush microtask di Vue, non sulla vecchia riga DOM
+    }
   }
   function sameRows(a, b) {
     if (!a || !b || a.length !== b.length) return false;
@@ -6997,6 +7076,7 @@
       const quanti = (d, w) => have.filter((i) => trC[i].d.v >= d && trC[i].w.v >= w).length;
       add('Andamenti 1 giorno e 1 settimana', fresh.length / n >= 0.7 ? 'ok' : 'warn', have.length + ' calcolati su ' + n + ', ' + fresh.length + ' aggiornati; con 1G>=1 e 1S>=0: ' + quanti(1, 0) + '; con 1G>=0 e 1S>=0: ' + quanti(0, 0));
     }
+    { const bad = rowIdentityAudit.filter((x) => !x.ok); add('Identita delle righe visibili', bad.length ? 'err' : rowIdentityAudit.length ? 'ok' : 'warn', bad.length ? bad.length + ' righe sospese: ' + bad.slice(0, 3).map((x) => x.rid + ' ' + x.why).join(' · ') : rowIdentityAudit.length + ' righe controllate per ISIN e contesto nativo'); }
     if (paintErr) { add('Disegno delle celle a schermo', 'err', paintErr); paintErr = ''; }
     if (marketOpen(Date.now())) {
       const hs = [...hot].filter((i) => tutti.has(i)), now = Date.now();

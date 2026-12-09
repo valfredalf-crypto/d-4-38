@@ -13,3 +13,9 @@ La quarantena documentata mantiene i dati grezzi, escludendo dai calcoli alias d
 Validazione portabile: `npm test` esegue 54 test e 17 gruppi di regressione dati/quarantena; `npm run check` verifica la sintassi dei quattro file JavaScript. Le fixture sono sintetiche o frammenti di codice, senza dati dell'account. Questi test verificano aritmetica, gestione dei dati e interfaccia: **la capacità predittiva PG non è dimostrata**.
 
 Questo commit conserva i sorgenti. Non avvia installazioni, ordini o caricamenti dei dati locali. Un commento personale nel vecchio host nativo è stato sostituito con una descrizione tecnica, senza modificare il comportamento.
+
+## 5.3.1 — identità durante il riordino
+
+Le righe virtuali possono riutilizzare i nodi aggiornando solo attributi e testo. Gli indicatori si ridisegnano dopo il render, controllano ISIN e contesto nativo e mostrano n.d. se l’identità è incoerente. Il nuovo observer ignora le scritte degli indicatori per evitare cicli. Nessuna modifica alle previsioni o ai dati finanziari.
+
+Dieci test aggiuntivi e una prova Chromium verificano riuso nodi, conflitti, recupero e assenza di cicli; il controllo sul PC resta distinto.

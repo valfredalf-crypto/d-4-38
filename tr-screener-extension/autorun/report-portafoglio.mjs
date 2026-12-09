@@ -38,9 +38,9 @@ export function formatProposalTerms(scenario,{compact=false}={}){
    line+=' · confronto con il titolo attuale indisponibile';
    if(!compact)line+=' · '+clean(c?.reason||row?.reason||'La revisione non contiene una stima confrontabile per questa durata.');
   }
-  if(key==='3y' && (hasTarget||hasPair)){
+  if(key==='3y' && (hasTarget||hasPair||c?.heldStatus==='available')){
    line+=' · stima esplorativa';
-   if(!compact && Number.isSafeInteger(row?.nonOverlappingOutcomes))line+=' ('+row.nonOverlappingOutcomes+' finestre storiche disgiunte)';
+   if(!compact && hasTarget && Number.isSafeInteger(row?.nonOverlappingOutcomes))line+=' ('+row.nonOverlappingOutcomes+' finestre storiche disgiunte)';
   }
   return line;
  });

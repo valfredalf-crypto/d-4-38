@@ -12,7 +12,7 @@ function chart(count){
  return {exchangeId:'TIB',currencyId:'EUR',resolution:7*day,aggregates:Array.from({length:count},(_,i)=>({
   time:old+i*7*day,close:100*Math.exp(i*.001+.022*Math.sin(i/10)+.012*Math.cos(i/6))}))};
 }
-test('all four investment terms use matured close-to-close EUR observations and exactly one executable book',()=>{
+test('all five investment terms use matured close-to-close EUR observations and exactly one executable book',()=>{
  const c=chart(261),fits=candidateTermFits(engine,id,c,now,'etf');
  const old=heldWeeklyFit(engine,id,c,now,'etf','1y');
  assert.deepEqual(fits[365].factors,old.factors);
@@ -37,5 +37,5 @@ test('the installed collector pins the exact extended engine and preserves the d
  assert.deepEqual(canonical,fs.readFileSync(new URL('../algsto-tools/algsto-model.cjs',import.meta.url)));
  const digest=createHash('sha256').update(canonical).digest('hex');
  assert.ok(fs.readFileSync(new URL('../autorun/balanced-candidates.mjs',import.meta.url),'utf8').includes(digest));
- assert.deepEqual(engine.horizons,['1w','3m','6m','1y']);assert.deepEqual(engine.portfolioHorizons,['1m','6m','1y','3y']);
+ assert.deepEqual(engine.horizons,['1w','3m','6m','1y']);assert.deepEqual(engine.portfolioHorizons,['1m','3m','6m','1y','3y']);
 });

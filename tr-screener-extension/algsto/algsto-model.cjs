@@ -265,6 +265,6 @@ const ALGSTO_ENGINE = (() => {
   }
   const estimate=(history,key,options)=>price(fit(history,key,options),options);
   const priceAtClose=(f,opts)=>price(f,{...opts,mode:'last_close'});
-  return Object.freeze({modelId,horizons:Object.freeze(screenHorizons),portfolioHorizons:Object.freeze(['1m','6m','1y','3y']),prepare,terminalIndex,fit,price,priceAtClose,baseline,estimate,realized});
+  return Object.freeze({modelId,horizons:Object.freeze(screenHorizons),portfolioHorizons:Object.freeze(['1m','3m','6m','1y','3y']),prepare,terminalIndex,fit,price,priceAtClose,baseline,estimate,realized});
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = ALGSTO_ENGINE;

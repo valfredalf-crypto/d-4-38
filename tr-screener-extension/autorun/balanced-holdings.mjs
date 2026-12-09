@@ -3,9 +3,11 @@ import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import {accountRoute,listedVenue,sessionForQuote,quoteRow} from './collect-market.mjs';
 import {deriveAccountVenues} from './tactical-account-venues.mjs';
+import {candidateTermFits,prepareWeekly,targetLeg,targetTerms} from './target-term-fits.mjs';
+export {prepareWeekly} from './target-term-fits.mjs';
 import {privatePathScenario} from './balanced-paths.mjs';
 
-const DAY=86400000, CAPITAL=5000,VENUE='TIB';
+const DAY=86400000,CAPITAL=5000,VENUE='TIB';
 const periods=[[7,'1w'],[91,'3m'],[365,'1y']];
 const cacheDir=root=>path.join(root,'data','cache','balanced-candidates');
 const isid=s=>typeof s==='string' && /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(s);
@@ -23,26 +25,6 @@ function observedInstruments(source,at) {
  return [...new Set(source.positions.filter(p=>isid(p?.id)&&p.marketValueEUR>0 && ['etf','stock','unknown',null,undefined].includes(p.type)).map(p=>p.id))].sort();
 }
 
-/** Same completed-bar convention as algBars in the desktop app. */
-export function prepareWeekly(model,isin,chart,at){
- const bars=chart?.aggregates;
- if(!isid(isin)||!Array.isArray(bars)||bars.length<22 || chart.resolution!==7*DAY)return null;
- const metadata=chart.metadata||chart;
- if([chart.exchangeId,metadata.exchangeId].filter(Boolean).some(value=>value!==VENUE) ||
-    [chart.currencyId,metadata.currencyId].filter(Boolean).some(value=>value!=='EUR'))return null;
- const ts=bars.map(b=>b.time),gaps=ts.slice(1).map((t,i)=>t-ts[i]);
- if(ts.some(t=>!Number.isSafeInteger(t)) || gaps.some(g=>g<=0))return null;
- const median=gaps.sort((a,b)=>a-b)[Math.floor(gaps.length/2)];
- if(median<5*DAY||median>9*DAY)return null;
- const complete=bars.slice(1,-1).map((bar,i)=>({t:ts[i+2],close:Number(bar.close)})).filter(b=>b.t<=at);
- if(!complete.length||at-complete.at(-1).t>14*DAY || complete.some(b=>!(b.close>0) || !Number.isFinite(b.close)))return null;
- const priceBasis=metadata.priceBasis==='split_adjusted_price'?metadata.priceBasis:
-  metadata.priceBasis==='unadjusted_price'&&metadata.splitCoverage==='observed'&&Array.isArray(metadata.splits)?metadata.priceBasis:'native_price_observed';
- const modelInput={isin,currency:'EUR',exchange:VENUE,cadence:'weekly',priceBasis,bars:complete,splitCoverage:metadata.splitCoverage,
-  historySource:'Trade Republic aggregateHistoryLight',splits:metadata.splits,dividends:metadata.dividends,
-  dividendCoverage:priceBasis!=='native_price_observed'&&metadata.dividendCoverage==='observed'&&Array.isArray(metadata.dividends)?'observed':'unknown'};
- return model.prepare(modelInput);
-}
 function fitWeekly(model,prepared,isin,at,assetType,horizon){
  if(!prepared)return null;
  const fit=model.fit(prepared,horizon,{asOf:at,assetType});
@@ -57,8 +39,8 @@ export async function refreshHeldScenarios({root,wire,model,now=Date.now,account
  const at=now(),dir=cacheDir(root),liveFile=path.join(dir,'held-scenarios.json'),modelsFile=path.join(dir,'held-weekly-fits.json');
  await fs.mkdir(dir,{recursive:true});
  const source=await read(path.join(root,'..','mobile','private','portfolio-source.json')),ids=observedInstruments(source,at);
- const previous=await read(modelsFile),cached=previous?.schema===2&&previous.date===today(at)&&previous.modelId===model.modelId?previous.fits:{};
- const fits={},rows={};
+ const previous=await read(modelsFile),cached=previous?.schema===3&&previous.date===today(at)&&previous.modelId===model.modelId?previous.fits:{};
+ const fits={},rows={},termRows={};
  let extra={};
  if(ids.some(id=>!accountVenues?.rows?.[id])){
   try{
@@ -83,16 +65,27 @@ export async function refreshHeldScenarios({root,wire,model,now=Date.now,account
    const assetType=identity?.typeId==='stock'?'stock':identity?.typeId==='fund' && identity.legalTypeId==='FUND' && identity.fundInfo?.ucits===true?'etf':null;
    if(!assetType)return;
    const listing=listedVenue(isin,receipt??{exchange:VENUE,currency:'EUR'},identity),time=now();
-   const history=cached?.[isin]?null:prepareWeekly(model,isin,chart,time);
-   const termFits=cached?.[isin]||Object.fromEntries(periods.map(([days,key])=>[days,fitWeekly(model,history,isin,time,assetType,key)]));
+   const termFits=cached?.[isin]||candidateTermFits(model,isin,chart,time,assetType);
    if(!Object.values(termFits).some(f=>f?.modelId===model.modelId))return;
    fits[isin]=termFits;
    const book=quoteRow(isin,sessionForQuote(listing,session,ticker,time),ticker,time);
-   const scenarios={};
+   const scenarios={},allTerms={},prices=new Map();
+   for(const [days] of targetTerms){
+    const fit=termFits[days];
+    let result=null;
+    if(fit?.status==='available'){
+     const relative=(book.bid+book.ask)/(2*fit.referenceCloseEUR);
+     result=Math.abs(relative-1)<=.15 ? model.price(fit,{asOf:time,marketOpen:true,capital:CAPITAL,assetType,quote:book}) :
+      {status:'unavailable',code:'price_scale',reason:'Scarto tra book e chiusura storica superiore al 15%.'};
+     prices.set(days,result);
+    }
+    allTerms[days]=targetLeg(fit,book,result,verified);
+   }
+   termRows[isin]=allTerms;
    let annual=null;
    for(const [days] of periods){
     const fit=termFits[days];if(fit?.modelId!==model.modelId)continue;
-    const result=model.price(fit,{asOf:time,marketOpen:true,capital:CAPITAL,assetType,quote:book});
+    const result=prices.get(days)??model.price(fit,{asOf:time,marketOpen:true,capital:CAPITAL,assetType,quote:book});
     if(result?.status!=='available'||!Number.isFinite(result.meanNetEUR)||!Number.isFinite(result.p10NetEUR)||!Number.isFinite(result.probabilityProfitPct))continue;
     const scenario=privatePathScenario(fit,book,result,verified);if(scenario)scenarios[days]=scenario;
     const units=(CAPITAL-1)/book.ask;
@@ -105,9 +98,11 @@ export async function refreshHeldScenarios({root,wire,model,now=Date.now,account
  let cursor=0;
  const worker=async()=>{while(cursor<ids.length)await processHolding(ids[cursor++]);};
  await Promise.all(Array.from({length:Math.min(4,ids.length)},worker));
- await save(modelsFile,{schema:2,date:today(at),modelId:model.modelId,fits});
- await save(liveFile,{schema:2,asOf:now(),rows});
- return {requested:ids.length,qualified:Object.keys(rows).length};
+ await save(modelsFile,{schema:3,date:today(at),modelId:model.modelId,fits});
+ const asOf=now();
+ await save(path.join(dir,'held-target-horizons.json'),{schema:1,asOf,rows:termRows});
+ await save(liveFile,{schema:2,asOf,rows});
+ return {asOf,requested:ids.length,qualified:Object.keys(rows).length};
 }
 
 export async function readHeldScenario(root,id,at,sourceQuoteAt){

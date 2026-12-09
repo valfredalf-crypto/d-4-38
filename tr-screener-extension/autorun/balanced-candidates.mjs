@@ -30,7 +30,7 @@ async function write(file,record){
 async function modelApi(){
   for(const f of [path.join(dir,'algsto-model.cjs'),path.join(dir,'../algsto/algsto-model.cjs')]){
     let bytes;try{bytes=await fs.readFile(f);}catch(e){if(e.code==='ENOENT')continue;throw e;}
-    if(createHash('sha256').update(bytes).digest('hex')!=='8c16f6d5275f0293d7160455aa65a9ea8c72d1f1a5db3362ac80781589573b12')throw Error('invalid_model');
+    if(createHash('sha256').update(bytes).digest('hex')!=='78f86963e1a4a973d8e49289b17545c7d676e07d2102cbc454604197fca1eaa9')throw Error('invalid_model');
     return req(f);
   }
   throw Error('missing_model');
@@ -107,7 +107,7 @@ async function readReference(root,now){
   return ref;
 }
 async function one(item,{wire,model,routes,stored,today,privateRows,targetRows}){
-  const {isin,assetType}=item, id=isin+'.TIB',old=stored[isin]?.assetType===assetType&&stored[isin]?.date===today&&stored[isin]?.curveVersion===1&&stored[isin]?.fits?stored[isin]:null;
+  const {isin,assetType}=item, id=isin+'.TIB',old=stored[isin]?.assetType===assetType&&stored[isin]?.date===today&&stored[isin]?.curveVersion===2&&stored[isin]?.fits?stored[isin]:null;
   const [identity,intraday,tick,chart]=await Promise.all([old?old.identity:wire.get({type:'instrument',id:isin,jurisdiction:'IT'}),
     wire.get({type:'aggregateHistoryLight',id,range:'1d'}),wire.get({type:'ticker',id}),old?null:wire.get({type:'aggregateHistoryLight',id,range:'5y'})]);
   if(identity?.isin!==isin || (assetType==='stock' ? identity.typeId!=='stock' || identity.derivativeInfo :
@@ -119,7 +119,7 @@ async function one(item,{wire,model,routes,stored,today,privateRows,targetRows})
   if(!Object.values(fits).some(f=>f?.status==='available'))return [];
   if(!old){
     const {typeId,legalTypeId,jurisdictions,tradable,sanctioned,listings,fundInfo,riskIndicator,shortName,name}=identity;
-    stored[isin]={date:today,assetType,curveVersion:1,fits,risk,identity:{isin,typeId,legalTypeId,jurisdictions,tradable,sanctioned,listings,fundInfo,riskIndicator,shortName,name}};
+    stored[isin]={date:today,assetType,curveVersion:2,fits,risk,identity:{isin,typeId,legalTypeId,jurisdictions,tradable,sanctioned,listings,fundInfo,riskIndicator,shortName,name}};
   }
   const quote=quoteRow(isin,sessionForQuote(listing,intraday,tick,now),tick,now);
   const depthOK=(CAPITAL-1)/quote.ask<=quote.askSize && (CAPITAL-1)/quote.ask<=quote.bidSize;

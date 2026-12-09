@@ -10,10 +10,10 @@ const DAY=86400000, id='LU1829219390',now=Date.parse('2026-12-09T12:00Z');
 const bars=Array.from({length:260},(_,i)=>({time:now-(260-i)*7*DAY,close:100+i/10}));
 const chart={resolution:7*DAY,aggregates:bars};
 function model(){
- return {modelId:'fixture',prepare(x){return x;},fit(input,period,opts){
+ return {modelId:'fixture',prepare(x){return {...x,status:"prepared",times:x.bars.map(b=>b.t),feature:x.bars.length};},fit(input,period,opts){
    assert.equal(input.bars.length,258);assert.deepEqual(input.bars[0],{t:bars[2].time,close:bars[1].close});
    assert.deepEqual(input.bars.at(-1),{t:bars.at(-1).time,close:bars.at(-2).close});
-   return {modelId:this.modelId,isin:input.isin,status:'available',historyExchange:input.exchange,historyCount:input.bars.length,fitAt:opts.asOf,period};
+   return {modelId:this.modelId,isin:input.isin,status:'available',historyExchange:input.exchange,historyCount:input.bars.length,referenceCloseEUR:101,fitAt:opts.asOf,period};
  },price(f,{quote,capital}){return {status:'available',meanNetEUR:capital*.02,p10NetEUR:-120,probabilityProfitPct:62.5,quoteAt:Math.min(quote.askAt,quote.bidAt)};}};
 }
 test('holds only app-compatible weekly boundaries and rejects out-of-order data, stale bars and currency inconsistency',()=>{
@@ -56,6 +56,13 @@ test('private scenarios preserve the 48 exact paths of the pinned model across a
  assert.equal((await refreshHeldScenarios(options)).qualified,1);
  assert.equal(historyRequests,1);
  const data=JSON.parse(await fs.readFile(path.join(root,'data/cache/balanced-candidates/held-scenarios.json'),'utf8'));
+ const terms=JSON.parse(await fs.readFile(path.join(root,'data/cache/balanced-candidates/held-target-horizons.json'),'utf8'));
+ assert.equal(terms.asOf,data.asOf);
+ assert.deepEqual(Object.keys(terms.rows[id]),['30','91','183','365','1095']);
+ for(const [days,leg] of Object.entries(terms.rows[id])){
+  assert.equal(leg.status,'available');assert.equal(leg.venueVerified,true);assert.equal(leg.gross.factors.length,48);
+  assert.equal(leg.quoteAt,now-300);if(data.rows[id].scenarios[days])assert.deepEqual(leg.gross,data.rows[id].scenarios[days].gross);
+ }
  for(const [days,key] of [[7,'1w'],[91,'3m'],[365,'1y']]){
   const output=data.rows[id].scenarios[days],fit=heldWeeklyFit(engine,id,chart,now,'stock',key);
   assert.equal(output.venueVerified,true);assert.equal(output.book.bidSize,1000);

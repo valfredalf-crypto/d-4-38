@@ -17,7 +17,7 @@ $cfg=Get-Content (Join-Path $private 'email-settings.json') -Encoding UTF8 -Raw 
 if($cfg.enabled -ne $true -or $cfg.provider -ne 'gmail-web' -or $cfg.sender -notmatch '^[A-Z0-9._%+-]+@gmail\.com$' -or $cfg.recipient -ne $cfg.sender){throw 'Private Gmail configuration unavailable'}
 [IO.Directory]::CreateDirectory($out)|Out-Null
 $tick=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-if($ReportName -and $ReportName -match '^report(?:final)?-pc-(\d{13})\.txt$'){
+if($ReportName -and $ReportName -match '^report(?:-cinque-durate)?-pc-(\d{13})\.txt$'){
  $reportTick=[int64]$Matches[1]
  if($reportTick -gt $tick -or $tick-$reportTick -gt 1800000){throw 'Immediate report timestamp outside allowed interval'}
  $tick=$reportTick
@@ -111,7 +111,7 @@ function Compose($w){
 }
 function PickReport {
  if($ReportName){
-  if($ReportName -notmatch '^report(?:final)?-pc-(\d{13})\.txt$'){throw 'Unexpected explicit report name'}
+  if($ReportName -notmatch '^report(?:-cinque-durate)?-pc-(\d{13})\.txt$'){throw 'Unexpected explicit report name'}
   $t=[int64]$Matches[1]
   if($t -lt $slot -or $t -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()){throw 'Explicit report outside this period'}
   $snapPath=Join-Path $reports ('snapshot-pc-'+$t+'.json')

@@ -5,11 +5,14 @@ import {randomUUID} from 'node:crypto';
 const filename='screen-generation.json';
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const timestamp=v=>Number.isSafeInteger(v)&&v>0;
+function inputFailure(r){
+ return r?.reason==='balanced_cache_unavailable'||!!r?.errors?.market||(Array.isArray(r?.screenCoverage)&&!r.screenCoverage.length)||
+  (r?.examined>0&&Object.keys(r.errors||{}).length>=r.examined);
+}
 export function coherentMarket(g){
  const r=g?.screenReport,h=r?.held?.asOf;
  if(g?.schema!==1||!timestamp(r?.asOf)||g.asOf!==r.asOf||!timestamp(h)||h>r.asOf||!Array.isArray(r.rows))return false;
- if(r.reason==='balanced_cache_unavailable'||r.errors?.market||(Array.isArray(r.screenCoverage)&&!r.screenCoverage.length))return false;
- if(r.examined>0&&Object.keys(r.errors||{}).length>=r.examined)return false;
+ if(inputFailure(r))return false;
  return [[g.heldData,h],[g.heldTargetData,h],[g.candidateData,r.asOf],[g.targetData,r.asOf]].every(([x,t])=>x?.asOf===t&&object(x.rows));
 }
 async function read(file){
@@ -25,6 +28,7 @@ export async function readMarketGeneration(pushRoot){
  const [screenReport,heldData,heldTargetData,candidateData,targetData]=await Promise.all(
   ['screen-live.json','held-scenarios.json','held-target-horizons.json','screen-gross.json','screen-target-horizons.json'].map(name=>read(path.join(dir,name))));
  const legacy={schema:1,asOf:screenReport?.asOf,screenReport,heldData,heldTargetData,candidateData,targetData};
+ if(inputFailure(screenReport))return {...legacy,marketReady:false};
  if(screenReport?.held?.asOf)return {...legacy,marketReady:coherentMarket(legacy)};
  return {...legacy,marketReady:true}; // Legacy ranking-only reports or a first portfolio without a screener.
 }

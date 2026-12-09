@@ -45,4 +45,6 @@ test('during legacy transition a new signed portfolio is persisted while the pre
  const source=JSON.parse(await fs.readFile(path.join(e.mobile,'portfolio-source.json'),'utf8'));assert.equal(source.cashEUR,-.03);assert.equal(source.cashObservedAt,now-500);
  await e.save('held-scenarios.json',old.heldData);await e.save('held-target-horizons.json',old.heldTargetData);
  assert.equal((await readMarketGeneration(e.root)).marketReady,true);
+ await e.save('screen-live.json',{...old.screenReport,held:null,errors:{market:'market socket acknowledgement timeout'},examined:0});
+ assert.equal((await readMarketGeneration(e.root)).marketReady,false);
 });

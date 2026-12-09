@@ -38,8 +38,8 @@ function fields(line) {
   }
 }
 
-function evidence(get, stamp, now) {
-  if(get('assetType').toUpperCase()!=='ETF')return null;
+function evidence(get, stamp, now, acceptedTypes) {
+  if(!acceptedTypes.has(get('assetType').toUpperCase()))return null;
   const id=get('isin'),q=field=>get('liveExecutableQuote.'+field),venue=q('exchange');
   const times=['bidAt','askAt','retrievedAt'].map(key=>/^\d{13}$/.test(q(key))?Number(q(key)):NaN);
   const [bidAt,askAt,retrievedAt]=times;
@@ -54,9 +54,10 @@ function evidence(get, stamp, now) {
   return {exchange:venue,currency:'EUR',asOf,source:'authenticated_native_ticker_export',requestId:id+'.'+venue};
 }
 
-export async function deriveAccountVenues({exportsDirectory, destination, products, now=Date.now()}) {
+export async function deriveAccountVenues({exportsDirectory, destination, products, now=Date.now(), includeStocks=false}) {
   const ids=new Set(products.map(product=>product.isin));
-  const cohort=[...ids].sort().join(',');
+  const acceptedTypes=new Set(includeStocks?['ETF','STOCK']:['ETF']);
+  const cohort=(includeStocks?'ETF,STOCK:':'')+[...ids].sort().join(',');
   const candidates=(await fs.readdir(exportsDirectory)).map(file=>filename.exec(file)).filter(Boolean)
     .sort((a,b)=>Number(b[2])-Number(a[2]));
   let input;
@@ -113,7 +114,7 @@ export async function deriveAccountVenues({exportsDirectory, destination, produc
       const get=key=>row[positions.get(key)],id=get('isin');
       if(seen.has(id))throw Error('duplicate_broker_isin');
       seen.add(id);
-      const proof=evidence(get,input.stamp,now);
+      const proof=evidence(get,input.stamp,now,acceptedTypes);
       if(proof)record.rows[id]=proof;
     }
     const after=await fs.stat(input.source);

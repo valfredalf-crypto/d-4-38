@@ -21,7 +21,7 @@ async function scenario(changes = {}, extra = {}) {
     exchange:'TIB',bidCurrency:'EUR',askCurrency:'EUR','currencyEvidence.bid.currency':'EUR',
     'currencyEvidence.ask.currency':'EUR',source:'Trade Republic ticker',requestId:isin+'.TIB',...changes};
   const quote = value=>'"'+String(value).replaceAll('"','""')+'"';
-  const row = [isin,'ETF',...suffix.map(key=>base[key]),'note; "quoted"'].map(quote).join(';');
+  const row = [isin,extra.assetType||'ETF',...suffix.map(key=>base[key]),'note; "quoted"'].map(quote).join(';');
   const other = ['US0378331005','Stock',...suffix.map(()=>''),'embedded newline\n'+isin+';not a real row'].map(quote).join(';');
   const csv=[header.join(';'),other,row,...(extra.double?[row]:[])].join('\r\n')+'\r\n';
   await fs.writeFile(path.join(exportsDirectory,name),csv);
@@ -48,6 +48,13 @@ test('valute o identità diverse e orari futuri escludono lo strumento', async t
     const {temp,options}=await scenario(changes);t.after(()=>fs.rm(temp,{recursive:true,force:true}));
     assert.deepEqual((await deriveAccountVenues(options)).rows,{});
   }
+});
+
+test('il portafoglio può documentare la rotta di un’azione senza modificare il filtro ETF del monitor tattico',async t=>{
+  const {temp,options}=await scenario({},{assetType:'Stock'});t.after(()=>fs.rm(temp,{recursive:true,force:true}));
+  assert.deepEqual((await deriveAccountVenues(options)).rows,{});
+  assert.equal((await deriveAccountVenues({...options,includeStocks:true})).rows[isin].exchange,'TIB');
+  assert.deepEqual((await deriveAccountVenues(options)).rows,{});
 });
 
 test('ricevuta incoerente e ISIN duplicati non sostituiscono le prove',async t=>{

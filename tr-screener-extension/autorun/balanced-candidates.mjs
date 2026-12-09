@@ -43,7 +43,7 @@ export function selectCandidates(ref,now) {
   const picks=[],routes={},scopeCounts={etf2:null,stock2:null},routedCounts={etf2:0,stock2:0},screenCoverage=[];
   for(const type of ['etf','stock']){
     const label=labels[type],key=screenKey[type];
-    const screens=(ref?.screens||[]).filter(s=>s?.kind===type && String(s.name).trim().toUpperCase()===label && s.verified===true && typeof s.id==='string' && validTime(s.membershipAsOf,now,DAY));
+    const screens=(ref?.screens||[]).filter(s=>String(s?.kind).toLowerCase()===type && String(s.name).trim().toUpperCase()===label && s.verified===true && (typeof s.id==='string'||s.source==='authenticated_rendered_screen') && validTime(s.membershipAsOf,now,DAY));
     if(screens.length!==1)continue;
     const screen=screens[0],unique=new Map();
     for(const row of screen.rows||[]){
@@ -54,14 +54,21 @@ export function selectCandidates(ref,now) {
     for(const [isin,row] of unique){
       const proof=signedRoute(row,isin,now);if(!proof)continue;
       routes[isin]=proof;
-      eligible.push({isin,name:row.name||isin,assetType:type,sourceScreen:label,screenId:screen.id,membershipAsOf:screen.membershipAsOf,
-        seed:row.capitalEUR===CAPITAL && row.horizonDays===365 && number(row.netEUR)?row.netEUR:null});
+      const item={isin,name:row.name||isin,assetType:type,sourceScreen:label,screenId:screen.id??null,membershipAsOf:screen.membershipAsOf};
+      const forecasts=row.forecasts||{'1y':row};
+      eligible.push({item,forecasts});
     }
-    eligible.sort((a,b)=>(b.seed??-Infinity)-(a.seed??-Infinity)||a.isin.localeCompare(b.isin));routedCounts[key]=eligible.length;
-    const selected=eligible.slice(0,8),rest=eligible.slice(8);
-    if(rest.length){const start=(Math.floor(now/60000)*4)%rest.length;for(let n=0;n<Math.min(4,rest.length);n++)selected.push(rest[(start+n)%rest.length]);}
-    picks.push(...selected);screenCoverage.push({name:label,id:screen.id,membershipAsOf:screen.membershipAsOf,expected:screen.expected??null,received:unique.size,
-      withAccountRoute:eligible.length,selectedLive:selected.length});
+    routedCounts[key]=eligible.length;
+    const selected=new Map();
+    const add=(entry)=>selected.set(entry.item.isin,entry.item);
+    const ordered=(h,metric)=>eligible.filter(x=>x.forecasts?.[h]?.capitalEUR===CAPITAL && number(x.forecasts[h][metric]))
+      .sort((a,b)=>b.forecasts[h][metric]-a.forecasts[h][metric]||a.item.isin.localeCompare(b.item.isin));
+    const priorities=['netEUR','priceGrowthPct'].flatMap(metric=>['1w','1y'].map(h=>ordered(h,metric))).filter(list=>list.length);
+    for(let rank=0;rank<8 && selected.size<8;rank++)for(const list of priorities){if(list[rank] && selected.size<8)add(list[rank]);}
+    const rest=eligible.filter(x=>!selected.has(x.item.isin)).sort((a,b)=>a.item.isin.localeCompare(b.item.isin));
+    if(rest.length){const start=(Math.floor(now/60000)*4)%rest.length;for(let n=0;n<Math.min(12-selected.size,rest.length);n++)add(rest[(start+n)%rest.length]);}
+    picks.push(...selected.values());screenCoverage.push({name:label,id:screen.id,membershipAsOf:screen.membershipAsOf,expected:screen.expected??null,received:unique.size,
+      withAccountRoute:eligible.length,selectedLive:selected.size});
   }
   return {picks,routes,scopeCounts,routedCounts,screenCoverage};
 }
@@ -132,7 +139,7 @@ export async function refreshBalancedCandidates({root=nativeRoot()}={}){
   finally{wire.close();}
   const asOf=clock();rows.sort((a,b)=>b.netEUR-a.netEUR||a.isin.localeCompare(b.isin));
   const report={schema:1,asOf,scopeCounts,routedCounts,screenCoverage,examined,rows,eligible:rows.length,errors,held,
-    reason:rows.length?'annual_price_scenarios':!ref?'balanced_cache_unavailable':'no_eligible_alternative'};
+    reason:rows.length?'live_price_scenarios':!ref?'balanced_cache_unavailable':'no_eligible_alternative'};
   await write(file,{date:today,rows:stored});await write(path.join(d,'screen-live.json'),report);
   return {asOf,scopeCounts,routedCounts,examined,eligible:rows.length,held,errors:Object.keys(errors).length};
 }

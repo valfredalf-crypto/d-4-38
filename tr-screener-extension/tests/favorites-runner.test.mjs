@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {FAVORITES_SLOTS,favoritesSlot} from '../autorun/favorites-schedule.mjs';
-import {runFavoritesReview,mirrorFavoritesReport} from '../autorun/revisione-preferiti.mjs';
+import {runFavoritesReview,mirrorFavoritesReport,favoritesHistoryHealth,FAVORITES_HISTORY_MAX_BYTES} from '../autorun/revisione-preferiti.mjs';
 const at=Date.parse('2026-12-10T09:00:20Z');
 const id='IE00B4L5Y983';
 const sha=raw=>createHash('sha256').update(raw).digest('hex');
@@ -56,9 +56,16 @@ test('23:00 combines final report and two daily views; missing fresh close stays
  const f=await setup(t),eod=Date.parse('2026-12-10T22:00:10Z'),source=fixture(eod),historic=fixture(at);historic.instruments[0].daily.lastPrice=105;historic.instruments[0].daily.valuePct=5;
  await fs.writeFile(path.join(f.privateDir,'favorites-observed.json'),JSON.stringify(source));
  await fs.writeFile(path.join(f.privateDir,'favorites-observed-history-2026-12-10.json'),JSON.stringify([historic]));
- let sent=0;const r=await runFavoritesReview({...f,now:()=>eod,capture:async()=>({status:'panel_unavailable'}),send:async({report})=>{sent++;assert.equal(report.schedule.endOfDay,true);assert.equal(report.endOfDay.finalDaily.ETF[0].dailyPct,3);assert.equal(report.endOfDay.maximumObservedDaily.ETF[0].dailyPct,5);return {status:'accepted_by_push_service',sent:1};},mirror:async()=>({status:'mount_unverified'})});
- assert.equal(sent,1);const text=await fs.readFile(path.join(r.slotDirectory,'report.txt'),'utf8');assert.match(text,/RIEPILOGO DI FINE GIORNATA/);assert.match(text,/Massimo osservato nel campione/);
+ await fs.writeFile(path.join(f.privateDir,'favorites-history-health.json'),JSON.stringify({sampleDay:'2026-12-10',samplingMinutes:30,maxBytes:FAVORITES_HISTORY_MAX_BYTES,at:eod,missingCoverage:true,historyStatus:'daily_history_size_limit',lastRecordedAt:at}));
+ let sent=0;const r=await runFavoritesReview({...f,now:()=>eod,capture:async()=>({status:'panel_unavailable'}),send:async({report})=>{sent++;assert.equal(report.schedule.endOfDay,true);assert.equal(report.endOfDay.finalDaily.ETF[0].dailyPct,3);assert.equal(report.endOfDay.maximumObservedDaily.ETF[0].dailyPct,5);assert.equal(report.endOfDay.coverage.archiveMissingCoverage,true);assert.equal(report.inputEvidence.historyHealth.historyStatus,'daily_history_size_limit');return {status:'accepted_by_push_service',sent:1};},mirror:async()=>({status:'mount_unverified'})});
+ assert.equal(sent,1);const text=await fs.readFile(path.join(r.slotDirectory,'report.txt'),'utf8');assert.match(text,/RIEPILOGO DI FINE GIORNATA/);assert.match(text,/Massimo osservato nel campione/);assert.match(text,/campioni semiorari/);assert.match(text,/daily_history_size_limit/);
 });
 test('outside window performs no filesystem work or send',async t=>{
  const f=await setup(t);const result=await runFavoritesReview({...f,now:()=>Date.parse('2026-12-10T04:30:00Z'),send:()=>{throw Error('unexpected');}});assert.equal(result.status,'outside_schedule');await assert.rejects(fs.stat(path.join(f.privateDir,'revisioni-preferiti')),{code:'ENOENT'});
+});
+
+test('history diagnostics recognize the 96 MiB bridge cap and preserve missing coverage',()=>{
+ const slot=favoritesSlot(at),health={sampleDay:slot.day,samplingMinutes:30,maxBytes:96*1024*1024,at:at-1000,missingCoverage:true,retentionWarning:true,historyStatus:'daily_history_size_limit',lastRecordedAt:at-3600000};
+ const current=favoritesHistoryHealth(health,slot,at);assert.equal(current.status,'current');assert.equal(current.missingCoverage,true);assert.equal(current.retentionWarning,true);
+ assert.equal(favoritesHistoryHealth({...health,at:at-180000},slot,at).status,'stale');assert.equal(favoritesHistoryHealth({...health,sampleDay:'2026-12-09'},slot,at).status,'unverified');assert.equal(favoritesHistoryHealth(null,slot,at).missingCoverage,null);
 });

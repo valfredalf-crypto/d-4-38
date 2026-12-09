@@ -2,7 +2,10 @@
 
 Il runner legge `mobile/private/favorites-observed.json` e la cronologia compatta
 `favorites-observed-history-YYYY-MM-DD.json` (giorno Europe/Rome). Il bridge è
-responsabile di questi file; il browser è l'unico componente che modifica la
+responsabile di questi file: la fonte corrente arriva ogni minuto, la cronologia
+conserva un campione ogni 30 minuti per lista/slot (massimo 96 MiB al giorno).
+`favorites-history-health.json` espone ritardi, copertura mancante e avvisi di
+conservazione; il runner li include nel rapporto. Il browser è l'unico componente che modifica la
 lista ufficiale. Nessuna API del conto viene chiamata dal runner.
 
 ## Installazione e orari
@@ -37,7 +40,10 @@ Il riepilogo include solo veri Preferiti con variazione giornaliera >1%, prezzi
 con fonte/sede/valuta comparabili e due tempi a circa 30 minuti. Mancanza baseline,
 login scaduto, screenshot non verificabile e dati vecchi restano esiti espliciti.
 Una fonte bloccata non causa screenshot della pagina login. Il massimo giornaliero
-è solo quello osservato nei campioni acquisiti, non il massimo completo della seduta.
+è solo quello osservato nei campioni semiorari conservati e nella lettura corrente,
+non il massimo completo della seduta. Eventuali picchi tra i campioni non sono
+ricostruiti. Un archivio mancante, il limite di 96 MiB o un errore di scrittura
+restano visibili nel rapporto, anche quando il dato corrente è valido.
 
 ## Verifica della destinazione Drive
 

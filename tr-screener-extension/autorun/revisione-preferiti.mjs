@@ -10,13 +10,19 @@ import {favoritesSlot,FAVORITES_SLOT_MS} from './favorites-schedule.mjs';
 import {acquireCaptureLock} from './mobile/segnali/mobile-sync.mjs';
 import {sendFavoritesReport} from './favoriti-report-push.mjs';
 const nativeRoot=path.dirname(fileURLToPath(import.meta.url));
+export const FAVORITES_HISTORY_MAX_BYTES=96*1024*1024;
+const FAVORITES_SOURCE_MAX_BYTES=24*1024*1024;
 const execFileAsync=promisify(execFile),sha=value=>createHash('sha256').update(value).digest('hex');
 const readJSON=async file=>JSON.parse(await fs.readFile(file,'utf8'));
 const date=t=>Number.isSafeInteger(t)?new Intl.DateTimeFormat('it-IT',{timeZone:'Europe/Rome',dateStyle:'short',timeStyle:'medium'}).format(t)+' Roma':'non disponibile';
 const clean=value=>String(value??'').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,' ').slice(0,200);
 const pct=value=>Number.isFinite(value)?(value>0?'+':'')+value.toFixed(4).replace('.',',')+'%':'non disponibile';
 async function writeAtomic(file,value){const tmp=file+'.'+randomUUID()+'.tmp';try{await fs.writeFile(tmp,value,{mode:0o600,flag:'wx'});await fs.rename(tmp,file);}finally{await fs.unlink(tmp).catch(()=>{});}}
-async function limitedJSON(file,max=64*1024*1024){const stat=await fs.stat(file);if(stat.size>max)throw Object.assign(Error('Input troppo grande'),{code:'INPUT_SIZE_LIMIT'});const raw=await fs.readFile(file);return {value:JSON.parse(raw.toString('utf8')),raw,bytes:raw.length,sha256:sha(raw)};}
+async function limitedJSON(file,max=FAVORITES_SOURCE_MAX_BYTES){const stat=await fs.stat(file);if(stat.size>max)throw Object.assign(Error('Input troppo grande'),{code:'INPUT_SIZE_LIMIT'});const raw=await fs.readFile(file);return {value:JSON.parse(raw.toString('utf8')),raw,bytes:raw.length,sha256:sha(raw)};}
+export function favoritesHistoryHealth(raw,slot,asOf){
+ if(!raw||raw.sampleDay!==slot.day||raw.samplingMinutes!==30||raw.maxBytes!==FAVORITES_HISTORY_MAX_BYTES||!Number.isSafeInteger(raw.at)||raw.at>asOf+1000)return {status:'unverified',samplingMinutes:30,maxBytes:FAVORITES_HISTORY_MAX_BYTES,missingCoverage:null,retentionWarning:null};
+ return {status:asOf-raw.at<=120000?'current':'stale',sampleDay:raw.sampleDay,at:raw.at,samplingMinutes:30,maxBytes:raw.maxBytes,missingCoverage:raw.missingCoverage===true,retentionWarning:raw.retentionWarning===true,lastRecordedAt:Number.isSafeInteger(raw.lastRecordedAt)?raw.lastRecordedAt:null,historyStatus:clean(raw.historyStatus)};
+}
 export async function captureFavorites({directory,evidencePath,outputPath}){
  if(process.platform!=='win32')return {status:'capture_unavailable',reason:'windows_desktop_required'};
  try{
@@ -48,8 +54,10 @@ export function renderFavoritesReport(report){
  }
  if(report.schedule.endOfDay){
   lines.push('RIEPILOGO DI FINE GIORNATA');
+  lines.push('Massimi limitati ai campioni semiorari conservati e alla lettura corrente; non coprono i movimenti tra i campioni.');
+  lines.push('Stato archivio storico: '+JSON.stringify(report.inputEvidence?.historyHealth||{status:'unverified'}));
   lines.push(report.endOfDay?.disclaimer||'Nessun riepilogo verificato: fonte o appartenenza non disponibile.');
-  for(const [key,title] of [['finalDaily','Ultima variazione giornaliera con prezzo recente'],['maximumObservedDaily','Massimo rialzo giornaliero fra i campioni raccolti']])for(const [type,label] of [['ETF','ETF'],['stock','Azioni']]){
+  for(const [key,title] of [['finalDaily','Ultima variazione giornaliera con prezzo recente'],['maximumObservedDaily','Massimo rialzo giornaliero fra i campioni semiorari e la lettura corrente']])for(const [type,label] of [['ETF','ETF'],['stock','Azioni']]){
    const rows=report.endOfDay?.[key]?.[type]||[];lines.push(title+' · '+label+' ('+rows.length+'/10)');
    if(!rows.length)lines.push('Non disponibile: nessuna osservazione idonea.');
    rows.forEach((r,i)=>lines.push((i+1)+'. '+clean(r.name)+' · '+r.isin+' · '+pct(r.dailyPct)+' · '+date(r.peakAt??r.at)+' · '+(r.observationCount??0)+' campioni'+(key==='maximumObservedDaily'?' · ultima variazione osservata '+pct(r.latestObservedDailyPct)+' del '+date(r.latestObservedAt):'')));
@@ -114,13 +122,16 @@ export async function runFavoritesReview({directory=nativeRoot,preview=false,now
    const inputPath=path.join(privateDir,'favorites-observed.json'),historyPath=path.join(privateDir,'favorites-observed-history-'+slot.day+'.json');
    let input,history,sourceError=null,historyError=null;
    try{input=await limitedJSON(inputPath);}catch(error){sourceError=clean(error.code||'invalid_json');}
-   try{history=await limitedJSON(historyPath);}catch(error){historyError=clean(error.code||'invalid_json');}
+   try{history=await limitedJSON(historyPath,FAVORITES_HISTORY_MAX_BYTES);}catch(error){historyError=clean(error.code||'invalid_json');}
    let historical=Array.isArray(history?.value)?history.value:[];
    if(history?.value&&!Array.isArray(history.value))historyError='history_schema_invalid';
    const build=engine||(await import('./favorites-observed.mjs')).buildFavoritesReport;
    report=build({snapshot:input?.value??null,asOf,history:historical});
    report.slotAt=slot.slotAt;report.schedule={...report.schedule,...slot};
-   report.inputEvidence={capturedAt:input?.value?.capturedAt??null,membershipAt:input?.value?.favoritesSource?.checkedAt??null,sourceSha256:input?.sha256??null,sourceBytes:input?.bytes??0,historySha256:history?.sha256??null,historyBytes:history?.bytes??0,historySnapshots:historical.length,sourceError,historyError};
+   let rawHealth;try{rawHealth=await readJSON(path.join(privateDir,'favorites-history-health.json'));}catch{}
+   const historyHealth=favoritesHistoryHealth(rawHealth,slot,asOf);
+   report.inputEvidence={historyHealth,capturedAt:input?.value?.capturedAt??null,membershipAt:input?.value?.favoritesSource?.checkedAt??null,sourceSha256:input?.sha256??null,sourceBytes:input?.bytes??0,historySha256:history?.sha256??null,historyBytes:history?.bytes??0,historySnapshots:historical.length,sourceError,historyError};
+   if(report.endOfDay){report.endOfDay.coverage={...report.endOfDay.coverage,historySamplingMinutes:30,historyHealthStatus:historyHealth.status,archiveMissingCoverage:historyHealth.missingCoverage,retentionWarning:historyHealth.retentionWarning,historyReadError:historyError};}
    const reasonCounts={};for(const item of report.exclusions||[])reasonCounts[item.reason]=(reasonCounts[item.reason]||0)+1;
    report.baselineStatus=report.status==='blocked'?'fonte_non_verificata':(reasonCounts.baseline_30m_missing||reasonCounts.comparable_30m_baseline_missing)?'attesa_baseline':(report.coverage.comparable30m>0?'disponibile':'nessun_confronto_idoneo');
    const evidencePath=path.join(slotDirectory,'source.json');

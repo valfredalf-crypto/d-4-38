@@ -38,3 +38,8 @@ test('accepted slot is idempotent and ambiguous delivery cannot resend',async t=
 test('parallel send has only one service acceptance and expired slot is not sent',async t=>{
  const f=await setup(t),report=fixture();const results=await Promise.all([sendFavoritesReport({...f,report,now}),sendFavoritesReport({...f,report,now})]);assert.equal(results.filter(x=>x.sent===1).length,1);assert.equal((await sendFavoritesReport({...f,report,now:slot+1800001})).status,'expired_slot');assert.equal(await fs.readFile(path.join(f.directory,'calls'),'utf8'),'1');
 });
+
+test('EOD notification discloses semihour sampling and missing archive coverage',()=>{
+ const r=fixture(0,true);r.inputEvidence={historyHealth:{status:'current',missingCoverage:true}};
+ const result=fitFavoritesReport(r);assert.match(result.message.detail.body,/campioni semiorari/);assert.match(result.message.detail.body,/Archivio incompleto/);assert.ok(result.payloadBytes<=3000);
+});

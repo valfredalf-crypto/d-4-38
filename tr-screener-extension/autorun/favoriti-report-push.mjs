@@ -45,7 +45,12 @@ export function fitFavoritesReport(report,{drive=null}={}){
    if(!section.rows.length)lines.push(report.status==='blocked'?'Non disponibile.':'Nessun rialzo confrontabile; baseline o prezzi recenti mancanti, oppure rialzi non positivi.');
    else section.rows.forEach((row,i)=>lines.push((i+1)+'. '+(nameLength?clean(row.name,nameLength)+' ':'')+row.isin+' '+percent(row[section.key])));
   }
-  if(eod)lines.push('Massimo limitato ai campioni acquisiti oggi; non e il massimo intraday completo.');
+  if(eod){
+   lines.push('Massimo nei campioni semiorari e lettura corrente; non e il massimo intraday completo.');
+   const health=report.inputEvidence?.historyHealth;
+   if(health?.missingCoverage===true||report.inputEvidence?.historyError)lines.push('Archivio incompleto: alcune osservazioni non sono disponibili.');
+   else if(health?.status!=='current')lines.push('Stato archivio storico non aggiornato o non verificato.');
+  }
   lines.push(screenshot);
   if(Number.isSafeInteger(coverage.verifiedFavorites))lines.push('Preferiti verificati: '+coverage.verifiedFavorites+'.');
   if(driveUrl)lines.push('Cartella Drive verificata; nuovo upload da verificare: '+driveUrl);

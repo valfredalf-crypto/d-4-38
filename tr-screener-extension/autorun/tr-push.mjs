@@ -42,7 +42,7 @@ export function tacticalNotice(e, now=Date.now()) {
   if(![1,3].includes(e.horizonSessions) || !Number.isFinite(e.capitalEUR) || e.capitalEUR<=0 || !Number.isFinite(e.netEUR)) return null;
   if(!validTime(e.asOf,120000) || !validTime(e.quoteAt,120000) || e.quoteAt>e.asOf || !Number.isFinite(e.bid) || !Number.isFinite(e.ask) || e.bid<=0 || e.ask<e.bid || !/^[A-Z0-9._-]{1,20}$/i.test(e.exchange||'')) return null;
   if(e.side==='ingresso' ? (e.netEUR<=0 || e.held===true) : (e.netEUR>=0 || e.held!==true || !validTime(e.heldAt,15*60000))) return null;
-  if(v?.method!=='momentum-1d-5d-oos-v1' || !Number.isInteger(v.sampleSize) || v.sampleSize<20 || !Number.isInteger(v.trainSize) || v.trainSize<24 ||
+  if(v?.method!=='momentum-1d-5d-book-window-v1' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v.window||'') || !Number.isFinite(v.winLowerAdjusted) || v.winLowerAdjusted<=0.5 || v.winLowerAdjusted>v.winRate || !Number.isFinite(v.baselineNetEUR) || !Number.isInteger(v.sampleSize) || v.sampleSize<20 || !Number.isInteger(v.trainSize) || v.trainSize<24 ||
     !Number.isFinite(v.winLower95) || v.winLower95<=0.5 || !Number.isFinite(v.winRate) || v.winRate<v.winLower95 || v.winRate>1 ||
     !Number.isFinite(e.probability) || e.probability<=0.5 || e.probability>1 ||
     !Number.isFinite(v.meanNetEUR) || typeof v.source!=='string' || !v.source.trim() || !Number.isFinite(v.cutoff) || v.cutoff<1e12 || v.cutoff>e.asOf) return null;

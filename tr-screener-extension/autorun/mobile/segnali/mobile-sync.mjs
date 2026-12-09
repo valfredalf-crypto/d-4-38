@@ -7,7 +7,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
 import {planBalancedReallocation,rankNewInvestments,BALANCED_DEFAULTS} from '../reallocation.mjs';
 import {validateSnapshot,MAX_PUSH_BYTES,SNAPSHOT_KIND} from './mobile/snapshot.mjs';
@@ -75,18 +75,54 @@ export function selectSegnaliTarget(subscriptions,config){
   if(selected.length!==1)throw new Error('Destinatario TR Segnali assente o cambiato: nessun dato finanziario inviato');
   return selected[0];
 }
+/** The native host is one process per message. Serialize its complete private write/send transaction. */
+export async function acquireCaptureLock(privateDir,now=Date.now(),name='sync.lock'){
+ const lock=path.join(privateDir,name),recovery=lock+'.recovery';
+ const token=randomUUID();
+ const create=async()=>{const handle=await fs.open(lock,'wx',0o600);try{await handle.writeFile(JSON.stringify({pid:process.pid,at:now,token}));await handle.sync();}catch(e){await handle.close();await fs.unlink(lock).catch(()=>{});throw e;}return async()=>{await handle.close();let lease;try{lease=JSON.parse(await fs.readFile(lock,'utf8'));}catch{return;}if(lease.token===token)await fs.unlink(lock).catch(()=>{});};};
+ try{return await create();}catch(e){if(e.code!=='EEXIST')throw e;}
+ // One recovery process at a time; an active owner is never interrupted.
+ let guard;try{guard=await fs.open(recovery,'wx',0o600);}catch(e){if(e.code==='EEXIST')return null;throw e;}
+ try{
+  let lease,stat;try{stat=await fs.stat(lock);lease=JSON.parse(await fs.readFile(lock,'utf8'));}catch(e){if(e.code==='ENOENT'){try{return await create();}catch(x){if(x.code==='EEXIST')return null;throw x;}}return null;}
+  if(!Number.isInteger(lease.pid)||lease.pid<=0||!Number.isFinite(lease.at)||now-lease.at<60000)return null;
+  try{process.kill(lease.pid,0);return null;}catch(e){if(e.code!=='ESRCH')return null;} // Signal 0 checks existence; it does not terminate a process.
+  const stale=lock+'.stale-'+randomUUID();try{await fs.rename(lock,stale);}catch(e){if(e.code==='ENOENT')return null;throw e;}
+  await fs.unlink(stale);
+  try{return await create();}catch(e){if(e.code==='EEXIST')return null;throw e;}
+ }finally{await guard.close();await fs.unlink(recovery).catch(()=>{});}
+}
 export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now(),force=false}={}){
   const root=path.resolve(privatePushDirectory),cache=path.join(root,'data','cache');
   let config;try{config=JSON.parse(await fs.readFile(path.join(cache,'push-segnali-target.json'),'utf8'));}catch{throw new Error('Telefono TR Segnali da verificare: nessun dato finanziario inviato');}
+  // A direct sync and a native-host capture share the same delivery transaction.
+  const release=await acquireCaptureLock(cache,now,'snapshot-delivery.lock');
+  if(!release)return {status:'busy',sent:0,nextAt:now+60000,channel:'segnali',deviceReceiptVerified:false};
+  try {
   // Route validation precedes throttling, source processing and reading private keys.
   const sub=selectSegnaliTarget(JSON.parse(await fs.readFile(path.join(cache,'push-iscritti.json'),'utf8')),config);
   const endpointHash=sha(sub.endpoint),source=JSON.parse(await fs.readFile(sourceFile,'utf8'));
+  const sourceAt=source.source?.collectedAt;
+  if(!Number.isFinite(sourceAt) || sourceAt>now+120000 || now-sourceAt>15*60000)
+    return {status:'source_expired',sent:0,needsFreshCapture:true,channel:'segnali',deviceReceiptVerified:false};
   const summary=summarize(source,now),prepared=fitSinglePush(summary),stateFile=path.join(cache,'segnali-mobile-sync-state.json');
   let state={};try{state=JSON.parse(await fs.readFile(stateFile,'utf8'));}catch(e){if(e.code!=='ENOENT')throw new Error('Stato sincronizzazione TR Segnali non leggibile: nessun invio');}
-  const semantic={...prepared.snapshot,id:null,generatedAt:null};const contentHash=sha(JSON.stringify(semantic));
   const sameTarget=state.endpointHash===endpointHash;
-  if(!force&&sameTarget&&state.contentHash===contentHash)return {status:'unchanged',sent:0,channel:'segnali',deviceReceiptVerified:false};
-  if(!force&&sameTarget&&now-(state.sentAt||0)<15*60000)return {status:'throttled',sent:0,nextAt:state.sentAt+15*60000,channel:'segnali',deviceReceiptVerified:false};
+  if(sameTarget && sourceAt<state.sourceAt)return {status:'older_source',sent:0,channel:'segnali',deviceReceiptVerified:false};
+  const semantic={...prepared.snapshot,id:null,generatedAt:null,source:{...prepared.snapshot.source,collectedAt:null}};
+  const contentHash=sha(JSON.stringify(semantic));
+  const members=Object.fromEntries(summary.positions.map(p=>[sha(p.id),Number.isFinite(p.quantity)?sha(String(p.quantity)):null]));
+  const membershipHash=sha(JSON.stringify(Object.keys(members).sort()));
+  const cashHash=Number.isFinite(summary.cashEUR)?sha(String(summary.cashEUR)):null;
+  const previousMembers=sameTarget?state.members || {}:{};
+  const structural=sameTarget && state.schema===2 && (membershipHash!==state.membershipHash ||
+    Object.entries(members).some(([id,qty])=>qty && previousMembers[id] && qty!==previousMembers[id]) ||
+    (cashHash && state.cashHash && cashHash!==state.cashHash));
+  const refreshDue=sameTarget && sourceAt>state.sourceAt && now-state.sourceAt>=10*60000;
+  if(!force && sameTarget && state.schema===2 && !structural && !refreshDue){
+    if(state.contentHash===contentHash)return {status:'unchanged',sent:0,channel:'segnali',deviceReceiptVerified:false};
+    if(now-state.sentAt<5*60000)return {status:'throttled',sent:0,nextAt:state.sentAt+5*60000,channel:'segnali',deviceReceiptVerified:false};
+  }
   const keys=JSON.parse(await fs.readFile(path.join(cache,'push-vapid.json'),'utf8'));
   const {sendPush}=await import(pathToFileURL(path.join(root,'lib','webpush.js')).href);
   // Recheck target selection and subscription immediately before sending.
@@ -95,8 +131,15 @@ export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now
   if(sha(currentSub.endpoint)!==endpointHash||currentSub.keys.p256dh!==sub.keys.p256dh||currentSub.keys.auth!==sub.keys.auth)throw new Error('Destinatario cambiato durante la preparazione: nessun dato finanziario inviato');
   let sent=0,failed=0,lastHttp=null;
   try{const r=await sendPush(sub,prepared.message,keys,{subject:'https://valfredalf-crypto.github.io/d-4-38/',ttl:900,topic:createHash('sha256').update('tr-segnali-mobile-sync').digest('base64url').slice(0,24)});lastHttp=Number.isInteger(r.status)?r.status:null;if(r.ok===true&&lastHttp>=200&&lastHttp<300)sent=1;else failed=1;}catch{failed=1;}
-  if(sent)await fs.writeFile(stateFile,JSON.stringify({sentAt:now,contentHash,snapshotId:summary.id,endpointHash}),{mode:0o600});
+  if(sent){
+    for(const id of Object.keys(members))if(!members[id] && previousMembers[id])members[id]=previousMembers[id];
+    const next={schema:2,sentAt:now,sourceAt,contentHash,snapshotId:summary.id,endpointHash,membershipHash,members,cashHash:cashHash || (sameTarget?state.cashHash:null) || null};
+    const tmp=stateFile+'.'+process.pid+'.'+randomUUID()+'.tmp';
+    try{await fs.writeFile(tmp,JSON.stringify(next),{mode:0o600,flag:'wx'});await fs.rename(tmp,stateFile);}
+    finally{await fs.unlink(tmp).catch(()=>{});}
+  }
   return {status:sent?'accepted_by_push_service':'failed',sent,failed,lastHttp,payloadBytes:prepared.payloadBytes,positions:summary.positions.length,rankingsIncluded:prepared.snapshot.rankings.length,channel:'segnali',deviceReceiptVerified:false};
+  } finally {await release();}
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   const file=process.argv[2],root=process.argv[3] || process.env.TR_LIVE;

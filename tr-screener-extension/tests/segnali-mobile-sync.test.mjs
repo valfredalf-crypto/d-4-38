@@ -47,3 +47,29 @@ test('proposal adapter preserves profits rather than presenting final capital as
  const s={source:{kind:'trade-republic-session',collectedAt:now,portfolioComplete:true},positions:[{...asset('HELD',10),marketValueEUR:9000,quantity:90,unitCostBasisEUR:50,costBasisKnown:true}],cashEUR:1000,candidates:[asset('TARGET',20)],horizonDays:365};
  const p=summarize(s,now).reallocation.proposals[0];assert.equal(p.amountEUR,1500);assert.equal(p.holdNetExpectedEUR,-84);assert.equal(p.reallocateNetExpectedEUR,-1.86);assert.equal(p.expectedIncrementalNetEUR,82.14);assert.equal(p.saleTaxEUR,195);assert.equal(p.holdExpectedFinalEUR,undefined);
 });
+
+test('fresh membership, observed quantity and observed cash changes bypass the price-only interval',async t=>{
+ const f=await setup(t);const s=source();s.cashEUR=123;await fs.writeFile(f.input,JSON.stringify(s));await sendSnapshot(f.input,f.dir,{now});
+ const update=async at=>{s.source.collectedAt=at;await fs.writeFile(f.input,JSON.stringify(s));return (await sendSnapshot(f.input,f.dir,{now:at})).status;};
+ s.positions[0].marketValueEUR++;assert.equal(await update(now+10000),'throttled');
+ s.positions[0].quantity++;assert.equal(await update(now+11000),'accepted_by_push_service');
+ s.cashEUR=130;assert.equal(await update(now+12000),'accepted_by_push_service');
+ s.cashEUR=null;assert.equal(await update(now+13000),'throttled');
+ s.positions.push({...s.positions[0],id:'SECOND'});assert.equal(await update(now+14000),'accepted_by_push_service');
+ s.cashEUR=130;assert.equal(await update(now+15000),'throttled');
+ s.positions.pop();assert.equal(await update(now+16000),'accepted_by_push_service');
+});
+test('stale or regressive source cannot be recast as fresh, even on a forced send',async t=>{
+ const f=await setup(t);const s=source();await sendSnapshot(f.input,f.dir,{now});
+ s.source.collectedAt=now-20;await fs.writeFile(f.input,JSON.stringify(s));
+ assert.equal((await sendSnapshot(f.input,f.dir,{now:now+1000,force:true})).status,'older_source');
+ assert.equal((await sendSnapshot(f.input,f.dir,{now:now+16*60000,force:true})).status,'source_expired');
+ assert.equal((await fs.readFile(f.calls,'utf8')).trim().split('\n').length,1);
+});
+test('unchanged fresh captures renew the device age only after a new observation',async t=>{
+ const f=await setup(t);const s=source();await sendSnapshot(f.input,f.dir,{now});
+ s.source.collectedAt=now+1000;await fs.writeFile(f.input,JSON.stringify(s));
+ assert.equal((await sendSnapshot(f.input,f.dir,{now:now+1000})).status,'unchanged');
+ s.source.collectedAt=now+10*60000;await fs.writeFile(f.input,JSON.stringify(s));
+ assert.equal((await sendSnapshot(f.input,f.dir,{now:now+10*60000})).status,'accepted_by_push_service');
+});

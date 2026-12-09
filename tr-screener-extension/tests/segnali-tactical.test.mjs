@@ -13,7 +13,7 @@ function evidence(side='ingresso'){
     productType:'ETF',leverage:2,productSource:'https://example.test/issuer',capitalEUR:5000,
     asOf:now,quoteAt:now-1200,bid:100,ask:100.02,exchange:'LSX',held:exit,heldAt:exit?now-1000:null,
     horizonSessions:1,netEUR:exit?-72:39,probability:0.75,
-    validation:{method:'momentum-1d-5d-oos-v1',sampleSize:40,trainSize:70,winLower95:0.58,winRate:0.75,
+    validation:{method:'momentum-1d-5d-book-window-v1',window:'10:00',winLowerAdjusted:0.54,baselineNetEUR:0,sampleSize:40,trainSize:70,winLower95:0.58,winRate:0.75,
       meanNetEUR:exit?-78:38,source:'completed issuer-verified bars',cutoff:now-86400000},
     eventKey:'tactical-v1|'+new Date(now).toISOString().slice(0,10).replaceAll('-','')+'|'+side+'|FR0010755611'};
 }

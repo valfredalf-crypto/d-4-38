@@ -3091,7 +3091,7 @@
     selBar();
     return true;
   }
-  window.__trsortNetUi = { version: 'netmean-live-quality-5.3.11', capital: () => PG_CAP };
+  window.__trsortNetUi = { version: 'netmean-live-quality-5.4.1', capital: () => PG_CAP };
   const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
   // Cella: media netta in % ed euro, probabilita sullo stesso payoff e mediana distinta.
   const pgNetText = (z) => fmtN(z.g) + '% · ' + pgEur(z.g);
@@ -5777,6 +5777,7 @@
       const liveCells = '[role="gridcell"][data-column-id^="pglPrice"],[role="gridcell"][data-column-id="pgLiveMargin"],' +
         '[role="gridcell"][data-column-id^="pgObsRet"]';
       for (const {root} of selectionViews) groups.push(instruments(root.querySelectorAll(liveCells)));
+      if (typeof algstoQuoteIdsForStreams === 'function') groups.unshift(algstoQuoteIdsForStreams(now));
       // Lo stesso tetto serve le righe visibili dei diversi widget a turno.
       for (let i = 0; i < 24 && visibleOnly.size < 24; i++) for (const ids of groups) {
         if (ids[i]) visibleOnly.add(ids[i]);
@@ -9866,6 +9867,747 @@
     }
     if (cryptoActiveWidget) { cryptoLayout(); cryptoPaint(); cryptoRefresh().catch(() => {}); }
   }
+// Source shared by the standalone CommonJS validator and the screener IIFE.
+const ALGSTO_ENGINE = (() => {
+  'use strict';
+  const modelId = 'algsto-whs-eur-1.0.0';
+  const DAY = 86400000, YEAR = DAY * 365.25, bins = 48;
+  const horizon = { '1w':[5,1,7/365.25], '3m':[63,13,.25], '6m':[126,26,.5], '1y':[252,52,1] };
+  const windows = [[1,.25],[3,.35],[5,.4]];
+  const finite = Number.isFinite;
+  const no = (code, reason) => ({status:'unavailable',modelId,code,reason});
+  const time = x => typeof x === 'string' ? Date.parse(x) : x;
+  const sum = a => a.reduce((v,x)=>v+x,0);
+  function lastAt(times,cut,limit=times.length-1) {
+    let lo=0, hi=Math.min(times.length,limit+1);
+    while(lo<hi){const mid=(lo+hi)>>1;if(times[mid]<=cut)lo=mid+1;else hi=mid;}
+    return lo-1;
+  }
+  function terminalIndex(hist,origin,key,limit=hist.times.length-1) {
+    const {times,cadence}=hist;
+    if(!horizon[key] || !Number.isInteger(origin) || origin<0 || origin>=limit || limit>=times.length)return -1;
+    if(cadence==='daily'){
+      const index=origin+horizon[key][0], targetDays=horizon[key][2]*365.25;
+      if(index>limit || Math.abs((times[index]-times[origin])/DAY-targetDays)>Math.max(4,.08*targetDays))return -1;
+      return index;
+    }
+    const target=times[origin]+horizon[key][1]*7*DAY;
+    const before=lastAt(times,target,limit),after=before+1;
+    const near=after<=limit&&target-times[before]>times[after]-target?after:before;
+    return near>origin&&Math.abs(times[near]-target)<=2*DAY?near:-1;
+  }
+  function prepare(input) {
+    if (!input || input.currency!=='EUR') return no('currency','Storico in EUR non verificato');
+    if (!['daily','weekly'].includes(input.cadence||'daily')) return no('cadence','Frequenza della serie non supportata');
+    const raw=input.priceBasis==='unadjusted_price' && input.splitCoverage==='observed' && Array.isArray(input.splits);
+    const native=['native_price_observed','provider_price_observed'].includes(input.priceBasis);
+    if (native && ((input.priceBasis==='native_price_observed'&&!input.exchange)||
+        (input.priceBasis==='provider_price_observed'&&!input.historySource&&!input.source)||
+        (input.dividendCoverage==='observed'&&input.cashEventsVerified!==true)||
+        (input.dividendCoverage==='accumulating'&&input.accumulationVerified!==true)))
+      return no('native_basis','Fonte dello storico o trattamento delle distribuzioni non documentati');
+    if (!native && !raw && input.priceBasis!=='split_adjusted_price') return no('price_basis','Rettifiche split o base di prezzo non verificate');
+    if (!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(input.isin||'')) return no('identity','Identità ISIN non verificata');
+    if (!Array.isArray(input.bars)) return no('history','Storico assente');
+    const cadence=input.cadence||'daily', annual=cadence==='daily'?252:52, feature=cadence==='daily'?63:13;
+    const dividendCoverage=input.dividendCoverage||'unknown';
+    if (!['unknown','observed','accumulating'].includes(dividendCoverage) || dividendCoverage==='observed'&&!Array.isArray(input.dividends))
+      return no('distribution_basis','Copertura delle distribuzioni non documentata');
+    const splitEvents=(raw?input.splits:[]).map(x=>({t:time(x.t),ratio:x.ratio})).sort((a,b)=>a.t-b.t);
+    if (splitEvents.some(x=>!finite(x.t))) return no('split_dates','Date degli split mancanti');
+    const series=input.bars.map(x=>Array.isArray(x)?{t:time(x[0]),close:x[1],verifiedMove:false}:{t:time(x.t),close:x.close,verifiedMove:x.verifiedMove===true}).sort((a,b)=>a.t-b.t);
+    const unique=[];
+    for(const bar of series) {
+      const prev=unique[unique.length-1];
+      if(prev && prev.t===bar.t) {
+        if(prev.close!==bar.close)prev.conflicted=true;
+      } else unique.push(bar);
+    }
+    const times=[],close=[],reference=[],bad=[],vol=[],momentum=[],logSum=[0],squareSum=[0],factors=[],segmentStart=[];
+    let si=0, factor=1, flags=0, segment=0;
+    for(const bar of unique) {
+      if(!finite(bar.t)) return no('bar_time','Orario di disponibilità della chiusura mancante');
+      const i=times.length;
+      while(si<splitEvents.length && splitEvents[si].t<=bar.t) {
+        const split=splitEvents[si++];factor=finite(split.ratio)&&split.ratio>0?factor*split.ratio:NaN;
+      }
+      const p=bar.close*factor, good=!bar.conflicted&&finite(bar.close)&&bar.close>0&&finite(p)&&p>0;
+      const lr=i&&good&&close[i-1]>0?Math.log(p/close[i-1]):0;
+      const gap=i&&bar.t-times[i-1]>(cadence==='daily'?12:20)*DAY;
+      // Native price-only history can contain unverified corporate actions.
+      // Resume entirely AFTER a suspect break; never infer or repair a split.
+      const magnitude=Math.exp(Math.abs(lr));
+      const splitLike=native && !bar.verifiedMove && (magnitude>=1.35 ||
+        magnitude>=1.21 && [1.25,4/3].some(r=>Math.abs(Math.log(magnitude/r))<=.035));
+      if(!good || i&&(!(close[i-1]>0)||gap||(Math.abs(lr)>Math.log(3)&&!bar.verifiedMove)||splitLike)){
+        flags++;
+        if(native)segment=i;
+      }
+      segmentStart.push(segment);
+      times.push(bar.t);reference.push(bar.close);close.push(good?p:NaN);bad.push(flags);factors.push(factor);
+      logSum.push(logSum[i]+lr);squareSum.push(squareSum[i]+lr*lr);
+      if(i>=feature && good && close[i-feature]>0 && bad[i]===bad[i-feature]) {
+        const m=(logSum[i+1]-logSum[i-feature+1])/feature;
+        const variance=(squareSum[i+1]-squareSum[i-feature+1])/feature-m*m;
+        const sd=Math.sqrt(Math.max(0,variance));vol.push(sd);
+        const short=cadence==='daily'?21:4;
+        momentum.push(Math.max(-3,Math.min(3,Math.log(p/close[i-short])/Math.max(.0001,sd*Math.sqrt(short)))));
+      } else {vol.push(null);momentum.push(null);}
+    }
+    const dividends=(input.dividends||[]).map(x=>Array.isArray(x)?{t:time(x[0]),amount:x[1]}:{t:time(x.t),amount:x.amountEUR}).sort((a,b)=>a.t-b.t);
+    if(dividends.some(x=>!finite(x.t)))return no('dividend_dates','Data della distribuzione mancante');
+    return {status:'prepared',modelId,isin:input.isin,cadence,annual,feature,times,close,reference,bad,vol,momentum,factors,
+      dividendCoverage,dividends,splitEvents,segmentStart,exchange:input.exchange||null,priceBasis:input.priceBasis,historySource:input.historySource||input.source||null};
+  }
+
+  // Bins contain conditional means, not single percentile representatives.
+  // This preserves the distribution mean and bounds the browser payload.
+  function compress(scenarios) {
+    scenarios.sort((a,b)=>a.r-b.r);
+    const results=[];let mass=0, value=0;
+    for(const scenario of scenarios) {
+      let w=scenario.w;
+      while(w>1e-14) {
+        const part=Math.min(w,1/bins-mass);value+=part*scenario.r;mass+=part;w-=part;
+        if(mass>=1/bins-1e-14){results.push(value/mass);mass=0;value=0;}
+      }
+    }
+    if(mass>1e-10)results.push(value/mass);
+    return results.map(n=>Number(n.toPrecision(10)));
+  }
+  function fit(hist,key,opts={}) {
+    if(!hist || hist.status!=='prepared')return hist?.status==='unavailable'?hist:no('history','Storico non preparato');
+    const asOf=time(opts.asOf);if(!finite(asOf)||!horizon[key])return no('horizon','Data o durata non valida');
+    const {times,close,reference,vol,momentum,bad,annual,feature,cadence}=hist;
+    const end=lastAt(times,asOf), h=horizon[key][cadence==='daily'?0:1];
+    if(end<feature+h+8 || !(reference[end]>0) || !finite(vol[end]))return no('support','Storico recente insufficiente o discontinuo');
+    const first=hist.segmentStart[end]||0;
+    const today=times[end], totalYears=(today-times[first])/YEAR;
+    const pools=[],windowCoverage=[];
+    for(const [years,prior] of windows) {
+      const covered=totalYears>=years*.95;
+      if(!covered){windowCoverage.push({years,used:false,origins:0});continue;}
+      const start=Math.max(first+feature,lastAt(times,today-years*YEAR-1)+1);
+      const pool=[];
+      for(let origin=start;origin<end;origin++) {
+        const t=terminalIndex(hist,origin,key,end);
+        if(t<0 || vol[origin]===null || bad[t]!==bad[origin] || !(close[origin]>0))continue;
+        const r=close[t]/close[origin];
+        if(!(r>0)||!finite(r))continue;
+        const distance=Math.abs(Math.log((vol[origin]+.0001)/(vol[end]+.0001)))+
+          .25*Math.abs(momentum[origin]-momentum[end]);
+        const age=(today-times[t])/YEAR;
+        pool.push({origin,r,w:Math.pow(.5,age/2)*(.35+.65/(1+distance))});
+      }
+      const used=pool.length>=8;
+      windowCoverage.push({years,used,origins:pool.length});
+      if(used)pools.push({years,prior,pool,mass:sum(pool.map(s=>s.w))});
+    }
+    if(!pools.length)return first>0
+      ? no('native_break','Storico comparabile dopo una discontinuità insufficiente per questa durata')
+      : no('windows','Nessuna finestra storica con almeno otto orizzonti conclusi e confrontabili');
+    // Overlapping lookback pools reference the SAME historical origin.
+    const normalized=sum(pools.map(p=>p.prior)), weights=new Map();
+    for(const p of pools)for(const e of p.pool){
+      const w=e.w/p.mass*p.prior/normalized, prior=weights.get(e.origin);
+      if(prior)prior.w+=w;else weights.set(e.origin,{r:e.r,w});
+    }
+    const scenarios=[...weights.values()];
+    const eff=1/(sum(scenarios.map(s=>s.w*s.w))*h);
+    const rawMean=sum(scenarios.map(s=>s.r*s.w)), shrink=eff/(eff+8);
+    const target=1+shrink*(rawMean-1);
+    for(const s of scenarios)s.r*=target/rawMean;
+    let dividendYield=0, incomeCoverage=hist.dividendCoverage;
+    if(incomeCoverage==='accumulating'&&hist.dividends.some(x=>x.t<=today&&x.amount>0))incomeCoverage='unknown';
+    if(incomeCoverage==='observed') {
+      let invalid=false;
+      for(const p of pools){
+        let yieldSum=0;
+        for(const d of hist.dividends){
+          if(d.t>today)break;
+          if(d.t<=today-p.years*YEAR)continue;
+          const i=lastAt(times,d.t-1);
+          if(i<0||!(reference[i]>0)||!finite(d.amount)||d.amount<0){invalid=true;break;}
+          let scale=1;
+          if(hist.priceBasis==='unadjusted_price')
+            for(const split of hist.splitEvents)if(split.t>times[i]&&split.t<=d.t)scale*=split.ratio;
+          yieldSum+=d.amount*scale/reference[i];
+        }
+        dividendYield+=p.prior/normalized*yieldSum/p.years*horizon[key][2];
+      }
+      if(invalid||!finite(dividendYield)){dividendYield=0;incomeCoverage='unknown';}
+    }
+    const factors=compress(scenarios);
+    if(factors.length!==bins||factors.some(r=>!(r>0)||!finite(r)))return no('distribution','Distribuzione non disponibile');
+    return {status:'available',modelId,isin:hist.isin,key,horizonId:key,cadence,stepCount:h,horizonSessions:cadence==='daily'?h:null,
+      yearsUsed:pools.map(p=>p.years),windowCoverage,historyAt:today,historyCount:end+1,fitAt:asOf,
+      referenceCloseEUR:reference[end],priceBasis:hist.priceBasis,historyExchange:hist.exchange,segmentStartAt:times[first],historySource:hist.historySource,assetType:opts.assetType||null,
+      effectiveBlocks:+eff.toFixed(2),quality:['native_price_observed','provider_price_observed'].includes(hist.priceBasis)?'native_adjustments_unverified':eff<4?'limited':'historical_uncalibrated',factors,dividendYield,
+      dividendCoverage:incomeCoverage,incomeBasis:incomeCoverage==='unknown'?'price_only':'price_plus_cash_dividends'};
+  }
+
+  function basis(f,opts) {
+    if(!f || f.status!=='available')return f?.status==='unavailable'?f:no('fit','Stima storica non disponibile');
+    const asOf=time(opts.asOf),capital=opts.capital,assetType=opts.assetType||f.assetType;
+    if(f.modelId!==modelId||!horizon[f.key]||!Array.isArray(f.factors)||f.factors.length!==bins||
+       f.factors.some(x=>!(x>0)||!finite(x))||!finite(f.dividendYield)||f.dividendYield<0||!finite(f.historyAt)||
+       !finite(f.fitAt)||!(f.referenceCloseEUR>0)||!finite(f.referenceCloseEUR))return no('fit_integrity','Record modello incompleto o incompatibile');
+    if(!finite(asOf)||asOf<f.fitAt||asOf<f.historyAt||asOf-f.historyAt>(f.cadence==='weekly'?12:7)*DAY)return no('fit_stale','Storico scaduto, futuro o non ancora disponibile alla data richiesta');
+    if(!(capital>2)||!finite(capital)||!['stock','etf'].includes(assetType)||f.assetType&&assetType!==f.assetType)
+      return no('investment','Capitale o tipo di strumento non coerente');
+    let bid,ask,quoteAt,exchange,valuation;
+    if(opts.mode==='backtest'||opts.mode==='last_close'){
+      const spread=opts.spreadBps/10000;
+      if(!finite(opts.spreadBps)||spread<0||spread>=2)return no('spread','Spread di scenario richiesto');
+      bid=f.referenceCloseEUR*(1-spread/2);ask=f.referenceCloseEUR*(1+spread/2);
+      quoteAt=f.historyAt;exchange=null;valuation=opts.mode;
+    }else{
+      const q=opts.quote;
+      if(opts.marketOpen===false||!q||q.currency!=='EUR'||!q.exchange||!finite(q.bid)||!finite(q.ask)||!(q.bid>0)||q.ask<q.bid)
+        return no('quote','Bid/ask EUR eseguibili non verificati');
+      if(![q.bidAt,q.askAt].every(t=>finite(t)&&t<=asOf&&asOf-t<=120000)||Math.abs(q.bidAt-q.askAt)>60000)
+        return no('quote_stale','Bid e ask scaduti, futuri o non sincronizzati');
+      if((q.isin&&q.isin!==f.isin)||(f.historyExchange&&q.exchange!==f.historyExchange&&q.isin!==f.isin))return no('identity','ISIN della quotazione non coerente');
+      ({bid,ask,exchange}=q);quoteAt=Math.min(q.bidAt,q.askAt);valuation='live';
+      if(Math.abs(Math.log((bid+ask)/2/f.referenceCloseEUR))>Math.log(1.25))return no('scale','Scarto oltre la soglia del 25% dalla chiusura in EUR: verificare scala, split e identità');
+    }
+    return {status:'available',asOf,capital,assetType,bid,ask,quoteAt,exchange,valuation,mid:(bid+ask)/2};
+  }
+  function payoff(f,b,future,dividend) {
+    const qty=(b.capital-1)/b.ask,proceeds=qty*future*b.bid/b.mid;
+    const taxable=proceeds-(b.assetType==='stock'?b.capital+1:b.capital-1);
+    const gainTax=.26*Math.max(0,taxable), stamp=qty*future*.002*horizon[f.key][2];
+    const netPriceOnly=proceeds-1-gainTax-stamp-b.capital;
+    const netDividend=qty*dividend*(b.assetType==='stock'?.85*.74:.74);
+    return {netPriceOnly,net:netPriceOnly+netDividend};
+  }
+  function price(f,opts={}) {
+    const b=basis(f,opts);if(b.status!=='available')return b;
+    const future=f.factors.map(s=>s*b.mid),targetPriceEUR=sum(future)/bins;
+    const dv=b.mid*f.dividendYield;
+    const net=[],priceOnly=[];
+    for(const v of future){const r=payoff(f,b,v,dv);net.push(r.net);priceOnly.push(r.netPriceOnly);}
+    function metrics(array) {
+      array.sort((a,b)=>a-b);
+      const mean=sum(array)/bins,tail=array[Math.ceil(.1*bins)-1];
+      return [mean,100*mean/b.capital,100*array.filter(x=>x>0).length/bins,tail,100*tail/b.capital];
+    }
+    const [meanNetEUR,meanNetPct,probabilityProfitPct,p10NetEUR,p10NetPct]=metrics(net);
+    const [meanNetPriceOnlyEUR,meanNetPriceOnlyPct,probabilityProfitPriceOnlyPct,p10NetPriceOnlyEUR,p10NetPriceOnlyPct]=metrics(priceOnly);
+    return {status:'available',modelId,isin:f.isin,key:f.key,priceBasis:f.priceBasis,historyExchange:f.historyExchange,referenceCloseEUR:f.referenceCloseEUR,valuation:b.valuation,quality:f.quality,cadence:f.cadence,
+      yearsUsed:f.yearsUsed,windowCoverage:f.windowCoverage,stepCount:f.stepCount,historyCount:f.historyCount,historyAt:f.historyAt,
+      effectiveBlocks:f.effectiveBlocks,entryAsk:b.ask,quoteAt:b.quoteAt,currency:'EUR',exchange:b.exchange,capitalEUR:b.capital,
+      incomeBasis:f.incomeBasis,dividendCoverage:f.dividendCoverage,grossCashDividendEURPerShare:dv,
+      targetPriceEUR,priceReturnPct:(targetPriceEUR/b.ask-1)*100,meanNetEUR,meanNetPct,probabilityProfitPct,p10NetEUR,p10NetPct,
+      meanNetPriceOnlyEUR,meanNetPriceOnlyPct,probabilityProfitPriceOnlyPct,p10NetPriceOnlyEUR,p10NetPriceOnlyPct};
+  }
+  function realized(f,opts,terminalMidEUR,grossDividendsEURPerShare=0) {
+    const b=basis(f,opts);if(b.status!=='available')return b;
+    if(!finite(terminalMidEUR)||!(terminalMidEUR>0)||!finite(grossDividendsEURPerShare)||grossDividendsEURPerShare<0)
+      return no('outcome','Prezzo finale o distribuzioni non verificati');
+    const v=payoff(f,b,terminalMidEUR,grossDividendsEURPerShare);
+    return {status:'available',netEUR:v.net,netPct:v.net/b.capital*100,netPriceOnlyEUR:v.netPriceOnly,
+      netPriceOnlyPct:v.netPriceOnly/b.capital*100,priceReturnPct:(terminalMidEUR/b.ask-1)*100};
+  }
+  function baseline(f,opts={}) {
+    if(!f || f.status!=='available')return f?.status==='unavailable'?f:no('fit','Stima storica non disponibile');
+    const result=price({...f,factors:Array(bins).fill(1)},opts);
+    return {...result,baselineId:'flat_mid_same_costs_and_estimated_cash'};
+  }
+  const estimate=(history,key,options)=>price(fit(history,key,options),options);
+  const priceAtClose=(f,opts)=>price(f,{...opts,mode:'last_close'});
+  return Object.freeze({modelId,horizons:Object.freeze(Object.keys(horizon)),prepare,terminalIndex,fit,price,priceAtClose,baseline,estimate,realized});
+})();
+
+  const ALGSTO_SEED = {"schema":1,"asOf":"2026-12-09T18:00:00Z","anchor":"2025-12-09","manifestUrl":"https://valfredalf-crypto.github.io/d-4-38/segnali/algsto/v1/snapshots/20261209T180000Z-r1/manifest.json","manifestSha256":"c3e790d9dfb00d6f73503f230dbc75a431d23f092a7a4243d2d2d43914c3f202","rows":{"AT00000FACC2":{"kind":"stock","name":"FACC","historySource":"Yahoo Finance · Deutsche Börse","priceBasis":"native_price_observed","exchange":"XFRA","identityEvidence":"ISIN, ticker, sede e valuta EUR da Deutsche Börse","currency":"EUR","historyDigest":"d44223ed96b05f8dc1b135c6afd0b71695d1377f4cac786189d885553a4c1e6a","fits":{"1w":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT00000FACC2","key":"1w","horizonId":"1w","cadence":"daily","stepCount":5,"horizonSessions":5,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":242},{"years":3,"used":true,"origins":733},{"years":5,"used":true,"origins":1238}],"historyAt":1796774399000,"historyCount":2526,"fitAt":1796839200000,"referenceCloseEUR":16.66,"priceBasis":"native_price_observed","historyExchange":"XFRA","segmentStartAt":1605052799000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":126.74,"quality":"native_adjustments_unverified","factors":[0.8683682794,0.9015101682,0.9219762647,0.9324339716,0.9394984207,0.9467150694,0.950666482,0.9542427837,0.9580975213,0.9620433509,0.9649165102,0.9688229461,0.9718315934,0.9748475973,0.9775781032,0.9804502287,0.9836460187,0.9853236951,0.9871488296,0.9894535546,0.9914526666,0.9942005534,0.9963915827,0.9977882668,1.000268078,1.002601238,1.005085115,1.008745612,1.011789278,1.014998767,1.018100907,1.021061166,1.024274646,1.027565367,1.031292114,1.035693487,1.040521631,1.046091711,1.052229053,1.059538678,1.066840429,1.074986509,1.083660325,1.090586592,1.100901048,1.113696352,1.128707645,1.200538332],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"},"3m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT00000FACC2","key":"3m","horizonId":"3m","cadence":"daily","stepCount":63,"horizonSessions":63,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":191},{"years":3,"used":true,"origins":693},{"years":5,"used":true,"origins":1204}],"historyAt":1796774399000,"historyCount":2526,"fitAt":1796839200000,"referenceCloseEUR":16.66,"priceBasis":"native_price_observed","historyExchange":"XFRA","segmentStartAt":1605052799000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":9.35,"quality":"native_adjustments_unverified","factors":[0.7500838465,0.7657661321,0.7792607928,0.7854632978,0.7959927646,0.8099629082,0.8245896526,0.8349567075,0.8478126296,0.8587174283,0.8687080083,0.8833187608,0.8933516474,0.9032926618,0.9181962055,0.9310482364,0.9447039272,0.9575831716,0.9664292254,0.9744363537,0.9900037348,1.008821549,1.023906509,1.040525537,1.069243131,1.08125532,1.092956099,1.105018214,1.116385891,1.131479819,1.139101256,1.148378416,1.157881809,1.169351162,1.177947106,1.186820319,1.197376062,1.207637483,1.216662086,1.224989816,1.232555455,1.240802636,1.256064219,1.266228425,1.280855774,1.298780424,1.32241347,1.397595769],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"},"6m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT00000FACC2","key":"6m","horizonId":"6m","cadence":"daily","stepCount":126,"horizonSessions":126,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":128},{"years":3,"used":true,"origins":630},{"years":5,"used":true,"origins":1141}],"historyAt":1796774399000,"historyCount":2526,"fitAt":1796839200000,"referenceCloseEUR":16.66,"priceBasis":"native_price_observed","historyExchange":"XFRA","segmentStartAt":1605052799000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":4.07,"quality":"native_adjustments_unverified","factors":[0.6586188169,0.7098117277,0.7373629396,0.7620505305,0.7870079836,0.8025894582,0.8161179735,0.8344448011,0.8462611772,0.8526737745,0.8648205086,0.8741047069,0.8882685478,0.8993416926,0.905675992,0.9118643856,0.9232240429,0.9352953548,0.9434924216,0.9528912922,0.964317286,0.975467933,0.9909307529,1.003251865,1.018420957,1.031856586,1.042664559,1.06044606,1.08143498,1.101022416,1.135633828,1.178636076,1.213170513,1.242665237,1.270804951,1.290143489,1.306663163,1.31903842,1.334529377,1.35302599,1.370572505,1.391185637,1.427174267,1.44312478,1.455680171,1.473294607,1.507800756,1.57527044],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"},"1y":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT00000FACC2","key":"1y","horizonId":"1y","cadence":"daily","stepCount":252,"horizonSessions":252,"yearsUsed":[3,5],"windowCoverage":[{"years":1,"used":false,"origins":2},{"years":3,"used":true,"origins":504},{"years":5,"used":true,"origins":1015}],"historyAt":1796774399000,"historyCount":2526,"fitAt":1796839200000,"referenceCloseEUR":16.66,"priceBasis":"native_price_observed","historyExchange":"XFRA","segmentStartAt":1605052799000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":2.66,"quality":"native_adjustments_unverified","factors":[0.584461947,0.6147839468,0.6276571024,0.640304209,0.6504193343,0.6643475993,0.6843002008,0.7066463028,0.7279208159,0.7401742644,0.7568656675,0.7790570023,0.7937052125,0.812284002,0.8329708531,0.8474165416,0.8672147072,0.8962061395,0.9273308844,0.9860840135,1.026540091,1.042170229,1.060226945,1.075198323,1.093219557,1.11162273,1.130967858,1.153031776,1.169255061,1.192954991,1.21997363,1.262929403,1.318700112,1.344123374,1.369973201,1.392592718,1.410367796,1.440034976,1.472721738,1.508795945,1.55690637,1.627092205,1.698719029,1.758900535,1.80443402,1.849975627,1.943220916,2.046813761],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"}},"replay":{"1w":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":-0.039938,"probabilityProfitPct":45.833333,"p10NetPct":-4.80238,"baselineNetPct":-0.243589,"incomeBasis":"price_only","endDate":"2025-12-16","observedNetPct":2.988705,"errorPp":-3.028643},"3m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":1.335684,"probabilityProfitPct":47.916667,"p10NetPct":-15.860542,"baselineNetPct":-0.2897,"incomeBasis":"price_only","endDate":"2026-03-13","observedNetPct":22.212466,"errorPp":-20.876783},"6m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":0.575427,"probabilityProfitPct":54.166667,"p10NetPct":-19.463155,"baselineNetPct":-0.33964,"incomeBasis":"price_only","endDate":"2026-06-15","observedNetPct":39.427504,"errorPp":-38.852077},"1y":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":-1.001276,"probabilityProfitPct":47.916667,"p10NetPct":-21.628269,"baselineNetPct":-0.43952,"incomeBasis":"price_only","endDate":"2026-12-08","observedNetPct":35.717105,"errorPp":-36.718382}}},"AT0000606306":{"kind":"stock","name":"Raiffeisen Bank International","historySource":"Yahoo Finance · Deutsche Börse","priceBasis":"native_price_observed","exchange":"XETR","identityEvidence":"ISIN, ticker, sede e valuta EUR da Deutsche Börse","currency":"EUR","historyDigest":"a5a056062b43afa9ffba480a8061dff89a5b4cc65ae2b6edb5bca505a632eefa","fits":{"1w":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT0000606306","key":"1w","horizonId":"1w","cadence":"daily","stepCount":5,"horizonSessions":5,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":242},{"years":3,"used":true,"origins":735},{"years":5,"used":true,"origins":1130}],"historyAt":1796774399000,"historyCount":2535,"fitAt":1796839200000,"referenceCloseEUR":58.55,"priceBasis":"native_price_observed","historyExchange":"XETR","segmentStartAt":1645747199000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":124.83,"quality":"native_adjustments_unverified","factors":[0.8917462571,0.9226715504,0.9320942045,0.9401780336,0.9454383858,0.9524643553,0.958180853,0.9625845545,0.9674972273,0.9723226067,0.9756210536,0.9775591677,0.9796796842,0.9817777032,0.9833705358,0.9854390679,0.9885088858,0.9901679642,0.9930366029,0.9956964974,0.9978207839,1.000443776,1.002896918,1.005193381,1.00678157,1.008536693,1.010496439,1.01234004,1.015505654,1.018911759,1.021449273,1.024268347,1.026908622,1.029327647,1.032661722,1.036290906,1.040208979,1.04291979,1.046625181,1.051719223,1.056101829,1.060004786,1.065194092,1.07146068,1.079409565,1.09247867,1.119364827,1.164949325],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"},"3m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT0000606306","key":"3m","horizonId":"3m","cadence":"daily","stepCount":63,"horizonSessions":63,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":191},{"years":3,"used":true,"origins":695},{"years":5,"used":true,"origins":1092}],"historyAt":1796774399000,"historyCount":2535,"fitAt":1796839200000,"referenceCloseEUR":58.55,"priceBasis":"native_price_observed","historyExchange":"XETR","segmentStartAt":1645747199000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":9.32,"quality":"native_adjustments_unverified","factors":[0.8047538904,0.8334459628,0.8482214415,0.865016085,0.8797719472,0.8914226323,0.9009260453,0.9132368111,0.9244513385,0.9387304295,0.94781745,0.954915522,0.9628669219,0.9709920883,0.9771915708,0.9834960178,0.9895494292,0.9995686796,1.011378612,1.020985406,1.029641062,1.035906299,1.044491971,1.050159555,1.05982639,1.069560546,1.084348977,1.093666425,1.103604652,1.113851623,1.123972775,1.136457382,1.146883002,1.162314214,1.173952471,1.182468654,1.197082987,1.207019114,1.214096048,1.224480794,1.240129531,1.248793658,1.264714532,1.280854368,1.307543496,1.333687544,1.373723555,1.419086884],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"},"6m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT0000606306","key":"6m","horizonId":"6m","cadence":"daily","stepCount":126,"horizonSessions":126,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":128},{"years":3,"used":true,"origins":632},{"years":5,"used":true,"origins":1029}],"historyAt":1796774399000,"historyCount":2535,"fitAt":1796839200000,"referenceCloseEUR":58.55,"priceBasis":"native_price_observed","historyExchange":"XETR","segmentStartAt":1645747199000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":4.04,"quality":"native_adjustments_unverified","factors":[0.7068836532,0.7416877748,0.769839508,0.8007891973,0.8437470861,0.8907022983,0.9142881587,0.9373521634,0.9537169537,0.9764934483,0.9883612709,0.9990425042,1.006813177,1.017672173,1.026705017,1.034223539,1.046306654,1.055782387,1.062954873,1.071288458,1.083937504,1.094469106,1.103547788,1.117041784,1.128751628,1.14137976,1.155341035,1.16946766,1.179796164,1.190045824,1.196606611,1.199822412,1.206241528,1.216267442,1.223108919,1.228460618,1.233173603,1.2394895,1.244211736,1.250746857,1.263150101,1.278767913,1.30013196,1.33817979,1.376123834,1.403438708,1.441727163,1.478122797],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"},"1y":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT0000606306","key":"1y","horizonId":"1y","cadence":"daily","stepCount":252,"horizonSessions":252,"yearsUsed":[3,5],"windowCoverage":[{"years":1,"used":false,"origins":2},{"years":3,"used":true,"origins":506},{"years":5,"used":true,"origins":903}],"historyAt":1796774399000,"historyCount":2535,"fitAt":1796839200000,"referenceCloseEUR":58.55,"priceBasis":"native_price_observed","historyExchange":"XETR","segmentStartAt":1645747199000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":2.58,"quality":"native_adjustments_unverified","factors":[0.7009028765,0.7310791942,0.7492680376,0.7808445743,0.8150952253,0.8332129612,0.8466321832,0.8618222341,0.8768580943,0.8953800177,0.9210776057,0.9430510971,0.9641150268,0.9786146216,1.000538904,1.015618074,1.039458856,1.072007237,1.087192956,1.104307107,1.122581915,1.13720424,1.152851656,1.167479572,1.190839478,1.211417616,1.224284429,1.24018346,1.253545982,1.267384238,1.279730026,1.290492621,1.303122078,1.312507157,1.324683241,1.336367676,1.347318059,1.363002852,1.382434237,1.406156908,1.443436268,1.480547751,1.50129245,1.518564769,1.538482457,1.550086832,1.577047788,1.660443128],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"}},"replay":{"1w":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":0.087057,"probabilityProfitPct":54.166667,"p10NetPct":-5.598308,"baselineNetPct":-0.243589,"incomeBasis":"price_only","endDate":"2025-12-16","observedNetPct":2.2745,"errorPp":-2.187443},"3m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":2.457292,"probabilityProfitPct":64.583333,"p10NetPct":-11.808757,"baselineNetPct":-0.2897,"incomeBasis":"price_only","endDate":"2026-03-13","observedNetPct":0.778464,"errorPp":1.678828},"6m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":2.424607,"probabilityProfitPct":66.666667,"p10NetPct":-19.143741,"baselineNetPct":-0.33964,"incomeBasis":"price_only","endDate":"2026-06-15","observedNetPct":29.515219,"errorPp":-27.090612},"1y":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":4.1805,"probabilityProfitPct":56.25,"p10NetPct":-13.669569,"baselineNetPct":-0.43952,"incomeBasis":"price_only","endDate":"2026-12-08","observedNetPct":43.528343,"errorPp":-39.347843}}},"AT0000730007":{"kind":"stock","name":"Andritz","historySource":"Yahoo Finance · Deutsche Börse","priceBasis":"native_price_observed","exchange":"XETR","identityEvidence":"ISIN, ticker, sede e valuta EUR da Deutsche Börse","currency":"EUR","historyDigest":"1a5c34bdcbdd22d6c866379c17b98d4542cc8b42b5442b48e377706abe195d5e","fits":{"1w":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT0000730007","key":"1w","horizonId":"1w","cadence":"daily","stepCount":5,"horizonSessions":5,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":242},{"years":3,"used":true,"origins":734},{"years":5,"used":true,"origins":1242}],"historyAt":1796774399000,"historyCount":2520,"fitAt":1796839200000,"referenceCloseEUR":84.1,"priceBasis":"native_price_observed","historyExchange":"XETR","segmentStartAt":1481327999000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":128.45,"quality":"native_adjustments_unverified","factors":[0.9059423794,0.9316315035,0.9476467029,0.9551962977,0.9600791333,0.9652608106,0.9682557188,0.9705939961,0.9736201834,0.9765593029,0.9785573525,0.9802141195,0.981784338,0.9837865592,0.9858251546,0.987635813,0.9891488491,0.9913552766,0.9936408322,0.9953367216,0.9963581638,0.9981194085,1.000033654,1.002262749,1.00391934,1.00580152,1.007423447,1.009087128,1.011046396,1.013296753,1.015156956,1.016824,1.018825733,1.020307453,1.022239386,1.02383395,1.025917485,1.028374502,1.031038192,1.033928838,1.03693605,1.040673724,1.044748909,1.048866571,1.056097217,1.063739016,1.078158627,1.108764616],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"},"3m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT0000730007","key":"3m","horizonId":"3m","cadence":"daily","stepCount":63,"horizonSessions":63,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":191},{"years":3,"used":true,"origins":694},{"years":5,"used":true,"origins":1207}],"historyAt":1796774399000,"historyCount":2520,"fitAt":1796839200000,"referenceCloseEUR":84.1,"priceBasis":"native_price_observed","historyExchange":"XETR","segmentStartAt":1481327999000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":9.64,"quality":"native_adjustments_unverified","factors":[0.7664490259,0.8350828403,0.8709627233,0.8892180784,0.9109538437,0.9234457325,0.9328879084,0.9414918907,0.9457213946,0.9538316876,0.9608726834,0.9669006492,0.9717656231,0.9756219084,0.9814920437,0.9865648027,0.9898886239,0.9940133653,0.9983628062,1.002496093,1.010062288,1.013966003,1.021233148,1.026745022,1.03102518,1.034801466,1.040091984,1.045647311,1.04898316,1.05369021,1.058762354,1.062812218,1.066511434,1.071332851,1.077346412,1.082522417,1.087437466,1.091959966,1.098125394,1.105698967,1.115461517,1.125617195,1.136527051,1.146173436,1.158955597,1.180740752,1.207272917,1.252503515],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"},"6m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT0000730007","key":"6m","horizonId":"6m","cadence":"daily","stepCount":126,"horizonSessions":126,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":128},{"years":3,"used":true,"origins":631},{"years":5,"used":true,"origins":1144}],"historyAt":1796774399000,"historyCount":2520,"fitAt":1796839200000,"referenceCloseEUR":84.1,"priceBasis":"native_price_observed","historyExchange":"XETR","segmentStartAt":1481327999000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":4.23,"quality":"native_adjustments_unverified","factors":[0.7319980949,0.7902637282,0.8268224213,0.8704988799,0.8919383909,0.9086582813,0.9203606631,0.9311639697,0.9413889112,0.9514462212,0.9599501237,0.9658835569,0.970377363,0.9764334786,0.9812220034,0.986250424,0.9928322992,0.9992786578,1.0057713,1.012424342,1.019600358,1.023738495,1.028269423,1.034474293,1.041164362,1.044323979,1.048525728,1.053989102,1.058428925,1.063177666,1.067578005,1.075122873,1.083292115,1.088879117,1.09626905,1.106042564,1.112646711,1.122012018,1.131790742,1.141875256,1.153756083,1.160572439,1.168737219,1.180511378,1.205730581,1.236458926,1.27121708,1.315746031],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"},"1y":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT0000730007","key":"1y","horizonId":"1y","cadence":"daily","stepCount":252,"horizonSessions":252,"yearsUsed":[3,5],"windowCoverage":[{"years":1,"used":false,"origins":2},{"years":3,"used":true,"origins":505},{"years":5,"used":true,"origins":1018}],"historyAt":1796774399000,"historyCount":2520,"fitAt":1796839200000,"referenceCloseEUR":84.1,"priceBasis":"native_price_observed","historyExchange":"XETR","segmentStartAt":1481327999000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":2.7,"quality":"native_adjustments_unverified","factors":[0.7832918169,0.8110875349,0.8248489495,0.8337796949,0.8465938859,0.8540061777,0.8632807709,0.8752166744,0.8862874051,0.8986595766,0.9119467652,0.9205080453,0.9317323063,0.945093217,0.9563419501,0.9684427817,0.9789993066,0.9909248526,1.002538531,1.012304762,1.023212284,1.030556607,1.037079629,1.046750811,1.053898973,1.061714946,1.072775471,1.083835858,1.097065034,1.10660968,1.121335927,1.129766936,1.138543702,1.143873464,1.151796718,1.15938942,1.163399329,1.167204227,1.173466111,1.18092452,1.188229497,1.196237529,1.205246761,1.21619036,1.228695714,1.246417289,1.257102661,1.317355462],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"}},"replay":{"1w":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":-0.317764,"probabilityProfitPct":50,"p10NetPct":-3.840021,"baselineNetPct":-0.243589,"incomeBasis":"price_only","endDate":"2025-12-16","observedNetPct":0.337891,"errorPp":-0.655655},"3m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":0.161978,"probabilityProfitPct":54.166667,"p10NetPct":-12.251869,"baselineNetPct":-0.2897,"incomeBasis":"price_only","endDate":"2026-03-13","observedNetPct":-0.913015,"errorPp":1.074993},"6m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":0.252448,"probabilityProfitPct":52.083333,"p10NetPct":-17.551611,"baselineNetPct":-0.33964,"incomeBasis":"price_only","endDate":"2026-06-15","observedNetPct":17.465783,"errorPp":-17.213335},"1y":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":-0.081569,"probabilityProfitPct":47.916667,"p10NetPct":-13.036735,"baselineNetPct":-0.43952,"incomeBasis":"price_only","endDate":"2026-12-08","observedNetPct":22.749631,"errorPp":-22.8312}}},"AT0000746409":{"kind":"stock","name":"VERBUND","historySource":"Yahoo Finance · Deutsche Börse","priceBasis":"native_price_observed","exchange":"XETR","identityEvidence":"ISIN, ticker, sede e valuta EUR da Deutsche Börse","currency":"EUR","historyDigest":"d0d7b000702ec015f3dcae801de5b7f94bb39c668e1a835e04213852405d5fe3","fits":{"1w":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT0000746409","key":"1w","horizonId":"1w","cadence":"daily","stepCount":5,"horizonSessions":5,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":242},{"years":3,"used":true,"origins":732},{"years":5,"used":true,"origins":1242}],"historyAt":1796774399000,"historyCount":2531,"fitAt":1796839200000,"referenceCloseEUR":72.35,"priceBasis":"native_price_observed","historyExchange":"XETR","segmentStartAt":1481327999000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":128.61,"quality":"native_adjustments_unverified","factors":[0.9123231226,0.9419037712,0.9533291068,0.9578687977,0.9612922397,0.964739546,0.9672392216,0.9702734773,0.9727425646,0.9748669132,0.9767721703,0.9793402808,0.9815540002,0.9831636522,0.9848924729,0.9869319729,0.9885937814,0.9903827584,0.9923872284,0.9944214679,0.9963359149,0.9982464921,1.000326192,1.001846316,1.003178146,1.004985551,1.00643614,1.007793445,1.009186762,1.010795385,1.013073165,1.014879386,1.01611575,1.017275919,1.018673522,1.020107439,1.022327972,1.024283915,1.026288987,1.028600157,1.031495608,1.034341065,1.037970006,1.041003731,1.044961387,1.049441528,1.056516797,1.077259917],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"},"3m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT0000746409","key":"3m","horizonId":"3m","cadence":"daily","stepCount":63,"horizonSessions":63,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":191},{"years":3,"used":true,"origins":694},{"years":5,"used":true,"origins":1209}],"historyAt":1796774399000,"historyCount":2531,"fitAt":1796839200000,"referenceCloseEUR":72.35,"priceBasis":"native_price_observed","historyExchange":"XETR","segmentStartAt":1481327999000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":9.52,"quality":"native_adjustments_unverified","factors":[0.7755233264,0.8303062047,0.8490107585,0.866997003,0.8841688075,0.9000267754,0.9065271037,0.9105789464,0.9154557821,0.9201765692,0.9252219147,0.9301033082,0.9353904504,0.9392431683,0.9430022582,0.9481857045,0.9539761122,0.9586413496,0.9631565281,0.9686538116,0.9733203293,0.9790459014,0.9840073382,0.988207093,0.9944110119,0.9991606427,1.004225463,1.010098329,1.01343658,1.016124709,1.021791766,1.028994648,1.036416704,1.044844369,1.052056787,1.059860957,1.070794902,1.084503138,1.099815479,1.106427681,1.118519368,1.127547767,1.145562656,1.164579499,1.179316509,1.189570662,1.213968138,1.278362762],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"},"6m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT0000746409","key":"6m","horizonId":"6m","cadence":"daily","stepCount":126,"horizonSessions":126,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":128},{"years":3,"used":true,"origins":631},{"years":5,"used":true,"origins":1146}],"historyAt":1796774399000,"historyCount":2531,"fitAt":1796839200000,"referenceCloseEUR":72.35,"priceBasis":"native_price_observed","historyExchange":"XETR","segmentStartAt":1481327999000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":4.13,"quality":"native_adjustments_unverified","factors":[0.8036613874,0.8632694916,0.8774237931,0.8869938377,0.8943094967,0.9006744087,0.906871007,0.9110869438,0.9140793266,0.9173699819,0.9198571365,0.9237894238,0.9280401725,0.9314257187,0.9337774287,0.9367815431,0.9410333223,0.9449024094,0.9484249837,0.9516275859,0.9546032434,0.9582618735,0.9606213677,0.9647094748,0.9684523039,0.9710862756,0.9747540224,0.9775810841,0.9812178993,0.9859513064,0.9897092915,0.9951244516,1.00025505,1.008994688,1.022403565,1.030866948,1.04023088,1.055472325,1.076876193,1.090722928,1.109994441,1.133602083,1.163850871,1.179273866,1.193340785,1.206634386,1.228943933,1.263027258],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"},"1y":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"AT0000746409","key":"1y","horizonId":"1y","cadence":"daily","stepCount":252,"horizonSessions":252,"yearsUsed":[3,5],"windowCoverage":[{"years":1,"used":false,"origins":2},{"years":3,"used":true,"origins":505},{"years":5,"used":true,"origins":1020}],"historyAt":1796774399000,"historyCount":2531,"fitAt":1796839200000,"referenceCloseEUR":72.35,"priceBasis":"native_price_observed","historyExchange":"XETR","segmentStartAt":1481327999000,"historySource":"Yahoo Finance · Deutsche Börse","assetType":"stock","effectiveBlocks":2.72,"quality":"native_adjustments_unverified","factors":[0.7676134211,0.8432145977,0.857667351,0.8668738196,0.8732711285,0.8795434461,0.8843379624,0.8899819733,0.8943239637,0.8975147043,0.9013214746,0.9040898433,0.9083334517,0.911771818,0.9165892173,0.9203113195,0.924040757,0.9279084494,0.933310704,0.936176647,0.9411103362,0.9451011438,0.9484613906,0.9535002454,0.9580208241,0.9631614391,0.969110724,0.9762223071,0.9805646458,0.9882446484,0.9958843002,1.00568484,1.013032111,1.021958507,1.030837078,1.039972052,1.050876615,1.06476194,1.079122865,1.087754969,1.097644106,1.105977898,1.119494763,1.130385338,1.14864596,1.168176402,1.188341777,1.221416508],"dividendYield":0,"dividendCoverage":"unknown","incomeBasis":"price_only"}},"replay":{"1w":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":-0.670718,"probabilityProfitPct":45.833333,"p10NetPct":-4.330729,"baselineNetPct":-0.243589,"incomeBasis":"price_only","endDate":"2025-12-16","observedNetPct":-3.798568,"errorPp":3.12785},"3m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":-2.027057,"probabilityProfitPct":37.5,"p10NetPct":-9.73002,"baselineNetPct":-0.2897,"incomeBasis":"price_only","endDate":"2026-03-13","observedNetPct":2.226376,"errorPp":-4.253433},"6m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":-2.564673,"probabilityProfitPct":31.25,"p10NetPct":-11.73676,"baselineNetPct":-0.33964,"incomeBasis":"price_only","endDate":"2026-06-15","observedNetPct":-10.205076,"errorPp":7.640403},"1y":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":-3.19396,"probabilityProfitPct":33.333333,"p10NetPct":-14.730129,"baselineNetPct":-0.43952,"incomeBasis":"price_only","endDate":"2026-12-08","observedNetPct":10.350704,"errorPp":-13.544664}}},"DE0002635265":{"kind":"etf","name":"Pfandbriefe EUR (Dist)","historySource":"justETF · prezzi e distribuzioni in EUR","priceBasis":"provider_price_observed","exchange":null,"identityEvidence":"ISIN esatto nel profilo o nella richiesta justETF","currency":"EUR","historyDigest":"f76e01c5a87e36254ba7d5cec9435b6af112fd109dde2145f951fa564ec265c9","fits":{"1w":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0002635265","key":"1w","horizonId":"1w","cadence":"weekly","stepCount":1,"horizonSessions":null,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":52},{"years":3,"used":true,"origins":156},{"years":5,"used":true,"origins":260}],"historyAt":1796428799000,"historyCount":1149,"fitAt":1796839200000,"referenceCloseEUR":95.54,"priceBasis":"provider_price_observed","historyExchange":null,"segmentStartAt":1102118399000,"historySource":"justETF · prezzi e distribuzioni in EUR","assetType":"etf","effectiveBlocks":133.05,"quality":"native_adjustments_unverified","factors":[0.9888230206,0.9914871129,0.9929368535,0.9943099201,0.9950532649,0.9955612691,0.9957851115,0.9959925661,0.9962919598,0.9964841558,0.9968846384,0.9972633758,0.9975704914,0.997728754,0.9980358359,0.9983393475,0.9987184508,0.9988874699,0.9990590619,0.9991841438,0.9993841309,0.9997474425,0.9999013534,1.000003793,1.000231543,1.000400559,1.000522863,1.00072698,1.000950843,1.001240926,1.00133844,1.001459364,1.001633349,1.001867904,1.002123034,1.002316114,1.002815967,1.003019269,1.003119316,1.00327949,1.003624872,1.003950358,1.004414669,1.005075732,1.005439941,1.006056617,1.006669968,1.00991688],"dividendYield":0.00027636530430993325,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"},"3m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0002635265","key":"3m","horizonId":"3m","cadence":"weekly","stepCount":13,"horizonSessions":null,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":40},{"years":3,"used":true,"origins":144},{"years":5,"used":true,"origins":248}],"historyAt":1796428799000,"historyCount":1149,"fitAt":1796839200000,"referenceCloseEUR":95.54,"priceBasis":"provider_price_observed","historyExchange":null,"segmentStartAt":1102118399000,"historySource":"justETF · prezzi e distribuzioni in EUR","assetType":"etf","effectiveBlocks":9.38,"quality":"native_adjustments_unverified","factors":[0.9521211882,0.9739234334,0.9797946786,0.9820210456,0.9832683164,0.9856849484,0.9883771334,0.9897034351,0.9908834336,0.9912698315,0.9916324842,0.9919639023,0.9923769203,0.9931939384,0.9939730503,0.9941356288,0.994554092,0.9948734387,0.9953006316,0.99562537,0.9967000444,0.9972207047,0.997687152,0.9981922256,0.9986223277,0.9987263385,0.9991941248,0.9999833726,1.000403426,1.001387066,1.001813618,1.002025438,1.002466115,1.002632675,1.002985117,1.004098268,1.004996658,1.005314888,1.00598494,1.006768428,1.007678445,1.009593282,1.011969778,1.014634527,1.016059782,1.020935564,1.024567473,1.03222034],"dividendYield":0.0036050866928286833,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"},"6m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0002635265","key":"6m","horizonId":"6m","cadence":"weekly","stepCount":26,"horizonSessions":null,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":27},{"years":3,"used":true,"origins":131},{"years":5,"used":true,"origins":235}],"historyAt":1796428799000,"historyCount":1149,"fitAt":1796839200000,"referenceCloseEUR":95.54,"priceBasis":"provider_price_observed","historyExchange":null,"segmentStartAt":1102118399000,"historySource":"justETF · prezzi e distribuzioni in EUR","assetType":"etf","effectiveBlocks":4.13,"quality":"native_adjustments_unverified","factors":[0.9298036177,0.9718414156,0.9823840792,0.9834515143,0.9842891188,0.9847702766,0.9852416575,0.985551835,0.9861998132,0.9868728368,0.987108249,0.9881499976,0.9885082279,0.9893191643,0.9897732801,0.9899784033,0.9907671291,0.9915832041,0.9918894464,0.9923873142,0.9931855757,0.9934686755,0.9939821513,0.9956223856,0.997942294,0.9985364348,0.9993484535,1.000382459,1.002043608,1.003441389,1.004461887,1.005105957,1.005516947,1.006297083,1.007530197,1.00864532,1.009112734,1.010232085,1.011394351,1.013461461,1.014995432,1.017216127,1.020734406,1.02419814,1.026387072,1.029678354,1.034052226,1.038457064],"dividendYield":0.0072101733856573666,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"},"1y":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0002635265","key":"1y","horizonId":"1y","cadence":"weekly","stepCount":52,"horizonSessions":null,"yearsUsed":[3,5],"windowCoverage":[{"years":1,"used":false,"origins":1},{"years":3,"used":true,"origins":105},{"years":5,"used":true,"origins":209}],"historyAt":1796428799000,"historyCount":1149,"fitAt":1796839200000,"referenceCloseEUR":95.54,"priceBasis":"provider_price_observed","historyExchange":null,"segmentStartAt":1102118399000,"historySource":"justETF · prezzi e distribuzioni in EUR","assetType":"etf","effectiveBlocks":2.73,"quality":"native_adjustments_unverified","factors":[0.8860543883,0.9368503107,0.96489455,0.9687221749,0.9701611076,0.9718505347,0.9750375537,0.977170408,0.9799173304,0.983630121,0.9855037004,0.9863418675,0.9874407078,0.9886637594,0.9899117033,0.9902072619,0.9905686383,0.9913463313,0.9928382766,0.9970383685,0.9997310531,1.002432605,1.004073613,1.005413532,1.00666026,1.007417588,1.007950206,1.008882941,1.009439477,1.009923501,1.010763107,1.011799959,1.013100702,1.013961227,1.014855472,1.017665592,1.020105391,1.021687556,1.024757398,1.027568816,1.029559734,1.030916044,1.032465936,1.034606125,1.036047591,1.039022185,1.041600777,1.051631855],"dividendYield":0.013228997399746764,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"}},"replay":{"1w":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-05","predictedNetPct":-0.233563,"probabilityProfitPct":20.833333,"p10NetPct":-0.691372,"baselineNetPct":-0.227385,"incomeBasis":"price_plus_cash_dividends","endDate":"2025-12-12","observedNetPct":-0.561838,"errorPp":0.328275},"3m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-05","predictedNetPct":-0.042856,"probabilityProfitPct":50,"p10NetPct":-1.114393,"baselineNetPct":-0.078331,"incomeBasis":"price_plus_cash_dividends","endDate":"2026-03-06","observedNetPct":-0.142084,"errorPp":0.099229},"6m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-05","predictedNetPct":0.10124,"probabilityProfitPct":72.916667,"p10NetPct":-1.357099,"baselineNetPct":0.083099,"incomeBasis":"price_plus_cash_dividends","endDate":"2026-06-05","observedNetPct":-0.590476,"errorPp":0.691717},"1y":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-05","predictedNetPct":0.163344,"probabilityProfitPct":81.25,"p10NetPct":-7.019328,"baselineNetPct":0.303159,"incomeBasis":"price_plus_cash_dividends","endDate":"2026-12-04","observedNetPct":-0.814469,"errorPp":0.977813}}},"DE0002635299":{"kind":"etf","name":"STOXX Europe Dividend 30 EUR (Dist)","historySource":"justETF · prezzi e distribuzioni in EUR","priceBasis":"provider_price_observed","exchange":null,"identityEvidence":"ISIN esatto nel profilo o nella richiesta justETF","currency":"EUR","historyDigest":"7814502982d17aa6e6b032b3a0889da3d63b3648f25089881f81ebe30280d890","fits":{"1w":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0002635299","key":"1w","horizonId":"1w","cadence":"weekly","stepCount":1,"horizonSessions":null,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":52},{"years":3,"used":true,"origins":156},{"years":5,"used":true,"origins":260}],"historyAt":1796428799000,"historyCount":1127,"fitAt":1796839200000,"referenceCloseEUR":26.2,"priceBasis":"provider_price_observed","historyExchange":null,"segmentStartAt":1584143999000,"historySource":"justETF · prezzi e distribuzioni in EUR","assetType":"etf","effectiveBlocks":138.39,"quality":"native_adjustments_unverified","factors":[0.933831464,0.9599982451,0.9696856247,0.974599327,0.9786945396,0.9829054603,0.986962777,0.9885332036,0.9897406208,0.9908599396,0.9916135319,0.9923760307,0.9941323493,0.9951717281,0.995973665,0.9963896877,0.9970626284,0.9985586669,0.9994163883,1.000056521,1.001131794,1.002566389,1.003439138,1.004138072,1.00468691,1.005579193,1.006661113,1.007282511,1.007979807,1.008919782,1.009857375,1.010462652,1.012044077,1.013233595,1.013877964,1.014423441,1.015311074,1.016297734,1.017355082,1.019049824,1.021744202,1.023585502,1.024824795,1.02676667,1.027831816,1.028940412,1.034544826,1.043114014],"dividendYield":0.0010812630008086351,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"},"3m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0002635299","key":"3m","horizonId":"3m","cadence":"weekly","stepCount":13,"horizonSessions":null,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":40},{"years":3,"used":true,"origins":144},{"years":5,"used":true,"origins":248}],"historyAt":1796428799000,"historyCount":1127,"fitAt":1796839200000,"referenceCloseEUR":26.2,"priceBasis":"provider_price_observed","historyExchange":null,"segmentStartAt":1584143999000,"historySource":"justETF · prezzi e distribuzioni in EUR","assetType":"etf","effectiveBlocks":9.73,"quality":"native_adjustments_unverified","factors":[0.8924189653,0.9292762228,0.9358552752,0.9444115761,0.9473788289,0.9515552249,0.9563691825,0.9634691489,0.9687993381,0.9756770975,0.9792514643,0.9830810328,0.9868028647,0.9909969482,0.993557821,0.9982900141,0.9999546299,1.002425799,1.007016212,1.010314612,1.013354844,1.015866714,1.017580935,1.019945819,1.025325634,1.028543256,1.033250974,1.036262831,1.037841589,1.040048016,1.041320503,1.044283931,1.046251882,1.050247813,1.053969921,1.055210376,1.056811968,1.058391186,1.063414389,1.069052014,1.075828763,1.082942074,1.089882155,1.101019976,1.104077571,1.108192334,1.116689519,1.147145373],"dividendYield":0.014104689680191214,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"},"6m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0002635299","key":"6m","horizonId":"6m","cadence":"weekly","stepCount":26,"horizonSessions":null,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":27},{"years":3,"used":true,"origins":131},{"years":5,"used":true,"origins":235}],"historyAt":1796428799000,"historyCount":1127,"fitAt":1796839200000,"referenceCloseEUR":26.2,"priceBasis":"provider_price_observed","historyExchange":null,"segmentStartAt":1584143999000,"historySource":"justETF · prezzi e distribuzioni in EUR","assetType":"etf","effectiveBlocks":4.17,"quality":"native_adjustments_unverified","factors":[0.8139164924,0.8789032696,0.9030897647,0.919579482,0.9262070873,0.945486609,0.9526115445,0.9588060067,0.9646430843,0.9705806836,0.9797800837,0.9827648322,0.9876385734,0.9928170716,0.9956718886,0.9981869302,1.001792211,1.006497239,1.009456184,1.018268992,1.022650409,1.027326782,1.032335246,1.038426621,1.04166558,1.043534328,1.046677913,1.052560316,1.059861899,1.061119749,1.062038188,1.06541727,1.068979759,1.071667473,1.076113548,1.085427067,1.091548328,1.098378592,1.100217763,1.103024101,1.107473025,1.108430591,1.109116999,1.115979935,1.122555842,1.141374058,1.155098214,1.170255751],"dividendYield":0.02820937936038243,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"},"1y":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0002635299","key":"1y","horizonId":"1y","cadence":"weekly","stepCount":52,"horizonSessions":null,"yearsUsed":[3,5],"windowCoverage":[{"years":1,"used":false,"origins":1},{"years":3,"used":true,"origins":105},{"years":5,"used":true,"origins":209}],"historyAt":1796428799000,"historyCount":1127,"fitAt":1796839200000,"referenceCloseEUR":26.2,"priceBasis":"provider_price_observed","historyExchange":null,"segmentStartAt":1584143999000,"historySource":"justETF · prezzi e distribuzioni in EUR","assetType":"etf","effectiveBlocks":2.72,"quality":"native_adjustments_unverified","factors":[0.7760002158,0.8116365143,0.844362941,0.8708584824,0.8850564329,0.8957670229,0.9101310575,0.9172728693,0.9283370825,0.9388634077,0.9525002343,0.9711698073,1.003917661,1.014630942,1.025950813,1.036181686,1.046468621,1.050892989,1.056378938,1.058375667,1.065224236,1.068975357,1.072025662,1.07672012,1.081261705,1.085565882,1.088507032,1.091167588,1.092091503,1.096850447,1.104343263,1.108168247,1.1108159,1.112174863,1.114175167,1.115557922,1.118302255,1.122286959,1.128049974,1.129859157,1.136702283,1.141668867,1.148583388,1.160613088,1.173085694,1.1885835,1.194680937,1.215627527],"dividendYield":0.057519463656770575,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"}},"replay":{"1w":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-05","predictedNetPct":-0.118421,"probabilityProfitPct":58.333333,"p10NetPct":-2.72374,"baselineNetPct":-0.161431,"incomeBasis":"price_plus_cash_dividends","endDate":"2025-12-12","observedNetPct":0.145489,"errorPp":-0.263909},"3m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-05","predictedNetPct":1.854462,"probabilityProfitPct":68.75,"p10NetPct":-4.652772,"baselineNetPct":0.782015,"incomeBasis":"price_plus_cash_dividends","endDate":"2026-03-06","observedNetPct":4.884179,"errorPp":-3.029718},"6m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-05","predictedNetPct":3.103515,"probabilityProfitPct":68.75,"p10NetPct":-7.671044,"baselineNetPct":1.803789,"incomeBasis":"price_plus_cash_dividends","endDate":"2026-06-05","observedNetPct":13.08091,"errorPp":-9.977395},"1y":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-05","predictedNetPct":4.681146,"probabilityProfitPct":70.833333,"p10NetPct":-9.985924,"baselineNetPct":3.846613,"incomeBasis":"price_plus_cash_dividends","endDate":"2026-12-04","observedNetPct":18.66087,"errorPp":-13.979724}}},"DE0002635307":{"kind":"etf","name":"STOXX Europe 600 EUR (Dist)","historySource":"Yahoo Finance · storico rettificato per split","priceBasis":"split_adjusted_price","exchange":"XETRA","identityEvidence":"Deutsche Börse ISIN, ticker e sede coincidono","currency":"EUR","historyDigest":"663622e0e08e40cb6fa80c43a2c2a991fc800a79de74aefb555cd93a7b249938","fits":{"1w":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0002635307","key":"1w","horizonId":"1w","cadence":"daily","stepCount":5,"horizonSessions":5,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":242},{"years":3,"used":true,"origins":736},{"years":5,"used":true,"origins":1246}],"historyAt":1796774399000,"historyCount":2540,"fitAt":1796839200000,"referenceCloseEUR":64.9000015258789,"priceBasis":"split_adjusted_price","historyExchange":"XETRA","segmentStartAt":1481241599000,"historySource":"Yahoo Finance · storico rettificato per split","assetType":"etf","effectiveBlocks":128.14,"quality":"historical_uncalibrated","factors":[0.9405428448,0.9632955837,0.9711402944,0.9757364128,0.9803963574,0.9835271326,0.9850903922,0.9867570274,0.9883075839,0.989587393,0.9912854139,0.9920946571,0.9928549518,0.9942075867,0.9953611195,0.9959493817,0.9967179695,0.9975657905,0.998338477,0.9992281759,1.000144945,1.001185745,1.002348909,1.003324205,1.003970864,1.004837659,1.005606366,1.006102809,1.00665079,1.007334212,1.008012933,1.00869715,1.009486401,1.010550058,1.011531666,1.012331049,1.013055113,1.013940802,1.01565711,1.016934572,1.017844083,1.018822087,1.020226117,1.022150616,1.024370931,1.027918271,1.031395667,1.047560532],"dividendYield":0.0005181500229478781,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"},"3m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0002635307","key":"3m","horizonId":"3m","cadence":"daily","stepCount":63,"horizonSessions":63,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":191},{"years":3,"used":true,"origins":696},{"years":5,"used":true,"origins":1211}],"historyAt":1796774399000,"historyCount":2540,"fitAt":1796839200000,"referenceCloseEUR":64.9000015258789,"priceBasis":"split_adjusted_price","historyExchange":"XETRA","segmentStartAt":1481241599000,"historySource":"Yahoo Finance · storico rettificato per split","assetType":"etf","effectiveBlocks":9.48,"quality":"historical_uncalibrated","factors":[0.9187747338,0.9445531053,0.9553721451,0.9613642677,0.9649863525,0.9675453981,0.9706557853,0.9743455348,0.9766127694,0.9782673071,0.9797952562,0.9819904905,0.9841391981,0.9857976797,0.9869135516,0.989154687,0.9904125911,0.9925907804,0.9942831331,0.9957597111,0.9980057232,1.000149454,1.002134343,1.004956601,1.007720978,1.009896855,1.014024382,1.018586684,1.021051874,1.023888036,1.026746234,1.028767354,1.030692606,1.033176103,1.035023611,1.03846743,1.042779444,1.046352804,1.050420591,1.054646461,1.057680856,1.060194808,1.062593927,1.068170757,1.076083054,1.085023941,1.09313527,1.114119877],"dividendYield":0.006759081995775445,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"},"6m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0002635307","key":"6m","horizonId":"6m","cadence":"daily","stepCount":126,"horizonSessions":126,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":128},{"years":3,"used":true,"origins":633},{"years":5,"used":true,"origins":1148}],"historyAt":1796774399000,"historyCount":2540,"fitAt":1796839200000,"referenceCloseEUR":64.9000015258789,"priceBasis":"split_adjusted_price","historyExchange":"XETRA","segmentStartAt":1481241599000,"historySource":"Yahoo Finance · storico rettificato per split","assetType":"etf","effectiveBlocks":4.17,"quality":"historical_uncalibrated","factors":[0.8702893634,0.9234131529,0.9413220956,0.9526183885,0.9638288591,0.9697426079,0.973207714,0.9765747842,0.9811727012,0.9851976381,0.9880242185,0.9917001056,0.9950045043,0.9977782231,1.001014723,1.003813007,1.007197955,1.008768197,1.011302169,1.01351218,1.016644505,1.01964398,1.021273006,1.02284154,1.025102535,1.027130125,1.028553327,1.030873648,1.033352505,1.034477184,1.035856896,1.037990912,1.039648953,1.042127219,1.044980384,1.047937269,1.050722267,1.05346866,1.055577222,1.057947209,1.059910937,1.062774968,1.065310031,1.068762337,1.073050903,1.08261738,1.093077226,1.128080451],"dividendYield":0.01351816399155089,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"},"1y":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0002635307","key":"1y","horizonId":"1y","cadence":"daily","stepCount":252,"horizonSessions":252,"yearsUsed":[3,5],"windowCoverage":[{"years":1,"used":false,"origins":2},{"years":3,"used":true,"origins":507},{"years":5,"used":true,"origins":1022}],"historyAt":1796774399000,"historyCount":2540,"fitAt":1796839200000,"referenceCloseEUR":64.9000015258789,"priceBasis":"split_adjusted_price","historyExchange":"XETRA","segmentStartAt":1481241599000,"historySource":"Yahoo Finance · storico rettificato per split","assetType":"etf","effectiveBlocks":2.73,"quality":"limited","factors":[0.8684430873,0.9352194823,0.9571683184,0.9661909234,0.9701787461,0.9734615154,0.9767691049,0.9805712886,0.9844545269,0.9873866944,0.9909733949,0.9937344849,0.9971323989,1.001346183,1.004580732,1.00839444,1.01200601,1.016709426,1.020083574,1.022560112,1.024696944,1.026749987,1.029473273,1.03126336,1.033537231,1.035549319,1.038209582,1.040646286,1.042692114,1.04502282,1.046786083,1.048329285,1.049930264,1.052162733,1.056406384,1.059321599,1.062244441,1.066350532,1.070139258,1.073474094,1.078100149,1.082832281,1.086474109,1.091617881,1.095066124,1.102567909,1.114235442,1.150671617],"dividendYield":0.02731720176136632,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"}},"replay":{"1w":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":-0.236276,"probabilityProfitPct":54.166667,"p10NetPct":-2.410995,"baselineNetPct":-0.205326,"incomeBasis":"price_plus_cash_dividends","endDate":"2025-12-16","observedNetPct":0.058705,"errorPp":-0.294981},"3m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":0.842827,"probabilityProfitPct":62.5,"p10NetPct":-3.493053,"baselineNetPct":0.209421,"incomeBasis":"price_plus_cash_dividends","endDate":"2026-03-13","observedNetPct":2.329037,"errorPp":-1.48621},"6m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":1.383021,"probabilityProfitPct":64.583333,"p10NetPct":-4.417927,"baselineNetPct":0.658602,"incomeBasis":"price_plus_cash_dividends","endDate":"2026-06-15","observedNetPct":8.448545,"errorPp":-7.065524},"1y":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-09","predictedNetPct":2.750752,"probabilityProfitPct":85.416667,"p10NetPct":-2.592839,"baselineNetPct":1.552606,"incomeBasis":"price_plus_cash_dividends","endDate":"2026-12-08","observedNetPct":11.44382,"errorPp":-8.693068}}},"DE0005933923":{"kind":"etf","name":"MDAX EUR (Acc)","historySource":"justETF · prezzi e distribuzioni in EUR","priceBasis":"provider_price_observed","exchange":null,"identityEvidence":"ISIN esatto nel profilo o nella richiesta justETF","currency":"EUR","historyDigest":"82f7f42f70e5a1d4ca25f869ecab36f68f72dcfa155228983b7aa551fafe0e01","fits":{"1w":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0005933923","key":"1w","horizonId":"1w","cadence":"weekly","stepCount":1,"horizonSessions":null,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":52},{"years":3,"used":true,"origins":156},{"years":5,"used":true,"origins":260}],"historyAt":1796428799000,"historyCount":1338,"fitAt":1796839200000,"referenceCloseEUR":247.46,"priceBasis":"provider_price_observed","historyExchange":null,"segmentStartAt":1584143999000,"historySource":"justETF · prezzi e distribuzioni in EUR","assetType":"etf","effectiveBlocks":135.15,"quality":"native_adjustments_unverified","factors":[0.9297867798,0.9447507989,0.9615692159,0.9654901016,0.9673301903,0.9708199262,0.9739549911,0.9761144037,0.97787879,0.9790850446,0.9811847652,0.9817499702,0.9839519286,0.9865631232,0.9880891135,0.9891018928,0.9911867196,0.9916617578,0.9931250867,0.9946101878,0.9957243144,0.9980442494,0.998651574,1.000366315,1.001575473,1.002364132,1.003831804,1.00516512,1.005860093,1.008197039,1.00965786,1.011925654,1.013318718,1.015520036,1.016534081,1.01789081,1.019717601,1.021250432,1.022220218,1.023872796,1.027656378,1.028963162,1.033024476,1.036684651,1.038807826,1.043910584,1.049658529,1.056648404],"dividendYield":0,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"},"3m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0005933923","key":"3m","horizonId":"3m","cadence":"weekly","stepCount":13,"horizonSessions":null,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":40},{"years":3,"used":true,"origins":144},{"years":5,"used":true,"origins":248}],"historyAt":1796428799000,"historyCount":1338,"fitAt":1796839200000,"referenceCloseEUR":247.46,"priceBasis":"provider_price_observed","historyExchange":null,"segmentStartAt":1584143999000,"historySource":"justETF · prezzi e distribuzioni in EUR","assetType":"etf","effectiveBlocks":9.39,"quality":"native_adjustments_unverified","factors":[0.8616174265,0.8942614294,0.901513901,0.9109358475,0.9168633362,0.9259704203,0.9315525569,0.9372989219,0.9421654819,0.9432280758,0.9436260452,0.9469131409,0.9501414412,0.950767936,0.9563506875,0.9599160272,0.9628822868,0.9740050944,0.9796328299,0.9819496771,0.9849194182,0.9869362668,0.988994215,0.9915391124,0.9937958178,0.9965544057,0.9986730812,1.001518087,1.006506531,1.013077021,1.018158161,1.024810588,1.031171649,1.034438218,1.037544154,1.042467832,1.045545263,1.04945372,1.052317384,1.060940379,1.076873133,1.081587668,1.089801587,1.097046458,1.106298916,1.129350226,1.140346073,1.193084068],"dividendYield":0,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"},"6m":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0005933923","key":"6m","horizonId":"6m","cadence":"weekly","stepCount":26,"horizonSessions":null,"yearsUsed":[1,3,5],"windowCoverage":[{"years":1,"used":true,"origins":27},{"years":3,"used":true,"origins":131},{"years":5,"used":true,"origins":235}],"historyAt":1796428799000,"historyCount":1338,"fitAt":1796839200000,"referenceCloseEUR":247.46,"priceBasis":"provider_price_observed","historyExchange":null,"segmentStartAt":1584143999000,"historySource":"justETF · prezzi e distribuzioni in EUR","assetType":"etf","effectiveBlocks":4.13,"quality":"native_adjustments_unverified","factors":[0.7862750747,0.875553222,0.8860362408,0.9094345017,0.9229913743,0.9277283142,0.9356443393,0.9414174745,0.9466011883,0.9546105657,0.9616315172,0.9643037446,0.9664151951,0.9681678573,0.9693986756,0.9737534902,0.9777493071,0.9790271703,0.9825468228,0.987523982,0.9890195516,0.9901496739,0.9940319851,1.001121606,1.004813727,1.006687468,1.00960221,1.013864145,1.01746741,1.021703557,1.024088316,1.028165534,1.034874769,1.044116809,1.049296116,1.052014674,1.05787014,1.068665723,1.074483827,1.076978602,1.084395402,1.095597881,1.097948655,1.101349047,1.112621816,1.131815311,1.158301903,1.194622537],"dividendYield":0,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"},"1y":{"status":"available","modelId":"algsto-whs-eur-1.0.0","isin":"DE0005933923","key":"1y","horizonId":"1y","cadence":"weekly","stepCount":52,"horizonSessions":null,"yearsUsed":[3,5],"windowCoverage":[{"years":1,"used":false,"origins":1},{"years":3,"used":true,"origins":105},{"years":5,"used":true,"origins":209}],"historyAt":1796428799000,"historyCount":1338,"fitAt":1796839200000,"referenceCloseEUR":247.46,"priceBasis":"provider_price_observed","historyExchange":null,"segmentStartAt":1584143999000,"historySource":"justETF · prezzi e distribuzioni in EUR","assetType":"etf","effectiveBlocks":2.7,"quality":"native_adjustments_unverified","factors":[0.7811297022,0.8557950627,0.8798446888,0.8969415789,0.9057871067,0.9199337786,0.9312159939,0.9373561269,0.9412734156,0.9439564791,0.9473791186,0.9553227588,0.9660300017,0.9677884914,0.9741558844,0.9772023682,0.9791784401,0.9832781796,0.9875850702,0.9913257353,0.9938947185,0.9979167017,0.9983991515,1.001271227,1.005251798,1.011053065,1.020708155,1.026258845,1.028503455,1.031678327,1.036445754,1.037599643,1.049524416,1.058362381,1.06147375,1.069422825,1.077089131,1.082717788,1.093453311,1.102328096,1.112974526,1.120003973,1.122733591,1.133177425,1.15306165,1.165728108,1.180463126,1.210925887],"dividendYield":0,"dividendCoverage":"observed","incomeBasis":"price_plus_cash_dividends"}},"replay":{"1w":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-05","predictedNetPct":-0.416949,"probabilityProfitPct":45.833333,"p10NetPct":-3.495623,"baselineNetPct":-0.243589,"incomeBasis":"price_plus_cash_dividends","endDate":"2025-12-12","observedNetPct":0.453662,"errorPp":-0.870611},"3m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-05","predictedNetPct":-0.312033,"probabilityProfitPct":54.166667,"p10NetPct":-8.344273,"baselineNetPct":-0.2897,"incomeBasis":"price_plus_cash_dividends","endDate":"2026-03-06","observedNetPct":-1.149019,"errorPp":0.836986},"6m":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-05","predictedNetPct":-0.231164,"probabilityProfitPct":50,"p10NetPct":-9.065172,"baselineNetPct":-0.33964,"incomeBasis":"price_plus_cash_dividends","endDate":"2026-06-05","observedNetPct":6.184392,"errorPp":-6.415556},"1y":{"originDate":"2025-12-09","status":"matured","observationDate":"2025-12-05","predictedNetPct":-1.144504,"probabilityProfitPct":50,"p10NetPct":-13.030244,"baselineNetPct":-0.43952,"incomeBasis":"price_plus_cash_dividends","endDate":"2026-12-04","observedNetPct":1.099984,"errorPp":-2.244488}}}},"cdnManifestUrl":"https://cdn.jsdelivr.net/gh/valfredalf-crypto/d-4-38@2c21eba3716c925281ad3796d6cd041383bbffdc/public/segnali/algsto/v1/snapshots/20261209T180000Z-r1/manifest.json","cdnIndexUrl":"https://cdn.jsdelivr.net/gh/valfredalf-crypto/d-4-38@algsto-data/public/segnali/algsto/v1/index.json"};
+  // Algsto screener views. The public dataset contains historical model fits, never account data.
+  const ALG_TABS = {stock:'azioni algsto', etf:'etfalgsto'};
+  const ALG_PERIODS = [['1w','1 settimana'],['3m','3 mesi'],['6m','6 mesi'],['1y','1 anno']];
+  const ALG_PAGE_SIZE = 25, algSeed = typeof ALGSTO_SEED !== 'undefined' ? ALGSTO_SEED : {};
+  const algRecords = new Map(), algNative = {stock:new Map(), etf:new Map()}, algFits = new Map();
+  const algFeed = {loaded:new Set(), total:null, busy:false, error:'', nextTry:0, revision:0};
+  const algCatalog = {stock:{time:0,busy:false,error:''}, etf:{time:0,busy:false,error:''}};
+  const algGroups = new WeakMap(), algAttempts = new Map(), algRecent = new Map();
+  let algActive = null, algPanel = null, algControls = null, algNativeBusy = false, algNativeNext = 0;
+  const algNum = new Intl.NumberFormat('it-IT',{maximumFractionDigits:2});
+  const algEUR = new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR'});
+  const algPrice = new Intl.NumberFormat('it-IT',{maximumSignificantDigits:7});
+  const algDate = new Intl.DateTimeFormat('it-IT',{timeZone:'UTC',day:'2-digit',month:'2-digit',year:'numeric'});
+  const algTime = new Intl.DateTimeFormat('it-IT',{timeZone:'Europe/Rome',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
+  const algKind = value => String(value || '').toLowerCase() === 'etf' ? 'etf' : ['stock','equity','share','azione'].includes(String(value || '').toLowerCase()) ? 'stock' : null;
+  const algIsin = value => typeof value === 'string' && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(value);
+  const algPct = v => Number.isFinite(v) ? algNum.format(v) + '%' : 'n.d.';
+  const algEuros = v => Number.isFinite(v) ? algEUR.format(v) : 'n.d.';
+  function algWhen(v, withTime = false) {
+    const t = typeof v === 'string' ? Date.parse(v) : v;
+    return Number.isFinite(t) && t > 0 ? (withTime ? algTime : algDate).format(t) : 'n.d.';
+  }
+  function algRemember(key, value) { try { localStorage.setItem('trsort.algsto.' + key, value); } catch (e) { /* in-memory controls still work */ } }
+  function algRead(key, fallback) { try { return localStorage.getItem('trsort.algsto.' + key) || fallback; } catch (e) { return fallback; } }
+  function algEntries(rows) {
+    if (!rows || typeof rows !== 'object' || Array.isArray(rows)) throw Error('righe mancanti nel pacchetto');
+    const entries = Object.entries(rows);
+    if (entries.some(([id,r]) => !algIsin(id) || !r || !algKind(r.kind) || (r.isin && r.isin !== id))) throw Error('ISIN o categoria non coerenti nel pacchetto');
+    return entries;
+  }
+  if (algSeed.rows) for (const [id,r] of algEntries(algSeed.rows)) algRecords.set(id,r);
+  function algAssetUrl(relative, base) {
+    const url = new URL(relative,base), source = new URL(base);
+    if (url.protocol !== 'https:' || url.origin !== source.origin || !url.pathname.startsWith(new URL('.',source).pathname) || url.username || url.password || url.search || url.hash) throw Error('percorso del pacchetto non valido');
+    return url.href;
+  }
+  let algDatabase;
+  function algDB() {
+    if(!algDatabase) algDatabase=new Promise(resolve=>{
+      if(typeof indexedDB==='undefined'){resolve(null);return;}
+      try {const req=indexedDB.open('trsort-algsto-data',1);req.onupgradeneeded=()=>req.result.createObjectStore('verified');req.onsuccess=()=>resolve(req.result);req.onerror=req.onblocked=()=>resolve(null);} catch {resolve(null);}
+    });
+    return algDatabase;
+  }
+  async function algStore(key,value) {
+    try {
+      const db=await algDB();if(!db)return null;
+      return await new Promise(resolve=>{const tx=db.transaction('verified',value===undefined?'readonly':'readwrite'), store=tx.objectStore('verified');
+        const req=value===undefined?store.get(key):store.put(value,key);let result=null;
+        req.onsuccess=()=>{result=req.result;};tx.oncomplete=()=>resolve(result);tx.onerror=tx.onabort=()=>resolve(null);});
+    } catch {return null;}
+  }
+  async function algReadLimited(stream, maxBytes) {
+    const reader=stream.getReader(), chunks=[];
+    let size=0;
+    try {
+      while(true) {
+        const {done,value}=await reader.read();if(done)break;
+        size+=value.byteLength;
+        if(size>maxBytes){await reader.cancel();throw Error('dimensione del pacchetto eccedente');}
+        chunks.push(value);
+      }
+    } finally {reader.releaseLock();}
+    const bytes=new Uint8Array(size);
+    let offset=0;
+    for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+    return bytes.buffer;
+  }
+  async function algCanonicalShard(bytes, maxBytes) {
+    const decoder=new TextDecoder();
+    const prefix=decoder.decode(new Uint8Array(bytes,0,Math.min(bytes.byteLength,80)));
+    if(!/^\s*\{\s*"algstoGzip"\s*:/.test(prefix))return bytes;
+    const envelope=JSON.parse(decoder.decode(bytes));
+    if(typeof envelope.algstoGzip!=='string'||Object.keys(envelope).length!==1)throw Error('busta del pacchetto non valida');
+    if(typeof DecompressionStream!=='function')throw Error('decompressione gzip non disponibile nel browser');
+    const data=atob(envelope.algstoGzip), compressed=new Uint8Array(data.length);
+    for(let i=0;i<data.length;i++)compressed[i]=data.charCodeAt(i);
+    const decoded=new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return algReadLimited(decoded,maxBytes);
+  }
+  async function algReadAsset(url,expectedHash,expectedBytes,limit=16*1024*1024) {
+    async function decode(bytes) {
+      if (!bytes?.byteLength || bytes.byteLength>limit || (expectedBytes!=null&&bytes.byteLength!==expectedBytes))throw Error('dimensione del pacchetto non verificata');
+      if(expectedHash) {const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+        if([...digest].map(n=>n.toString(16).padStart(2,'0')).join('')!==expectedHash.toLowerCase())throw Error('impronta SHA-256 non corrispondente');}
+      return JSON.parse(new TextDecoder().decode(bytes));
+    }
+    if(expectedHash){const cached=await algStore('sha256:'+expectedHash);if(cached)try{return await decode(cached);}catch{/* re-fetch an invalid local cache entry */}}
+    const response=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',cache:expectedHash?'default':'no-cache'});
+    if(!response.ok)throw Error('HTTP '+response.status);
+    const isShard=expectedBytes!=null && /\/rows-[\w-]+\.json$/.test(new URL(url).pathname);
+    const canonicalLimit=Math.min(expectedBytes??limit,limit), wireLimit=isShard?Math.ceil(canonicalLimit*1.5)+512:limit;
+    let bytes=response.body?await algReadLimited(response.body,wireLimit):await response.arrayBuffer();
+    if(bytes.byteLength>wireLimit)throw Error('dimensione del pacchetto eccedente');
+    if(isShard)bytes=await algCanonicalShard(bytes,canonicalLimit);
+    const data=await decode(bytes);
+    if(expectedHash) await algStore('sha256:'+expectedHash,bytes);
+    return data;
+  }
+  async function algSnapshot(source,hash,replace,expected) {
+    if(!/^[a-f0-9]{64}$/i.test(hash||''))throw Error('impronta manifest assente');
+    const m=await algReadAsset(source,hash,null,1024*1024);
+    if(m.schema!==1||!m.snapshotId||!Number.isFinite(Date.parse(m.asOf))||!Array.isArray(m.shards)||!m.shards.length||m.shards.length>2000)throw Error('manifest non valido');
+    if(expected && (m.snapshotId!==expected.snapshotId || Date.parse(m.asOf)!==Date.parse(expected.asOf)))throw Error('versione manifest diversa dall’indice');
+    if(typeof ALGSTO_ENGINE!=='undefined' && m.modelId!==ALGSTO_ENGINE.modelId)throw Error('versione del modello incompatibile');
+    const jobs=m.shards.map(s=>{
+      if(!s||!/^[a-f0-9]{64}$/i.test(s.sha256||'')||!Number.isSafeInteger(s.count)||s.count<0||!Number.isSafeInteger(s.size)||s.size<1||s.size>16*1024*1024)throw Error('integrità dei pacchetti non verificabile');
+      return {...s,url:algAssetUrl(s.file,source)};
+    });
+    if(new Set(jobs.map(s=>s.url)).size!==jobs.length)throw Error('pacchetto duplicato nel manifest');
+    const total=jobs.reduce((sum,s)=>sum+s.count,0);if(!replace)algFeed.total=total;
+    const staged=new Map();let cursor=0;
+    const worker=async()=>{
+      while(algActive && !document.hidden && cursor<jobs.length){
+        const s=jobs[cursor++],body=await algReadAsset(s.url,s.sha256,s.size);
+        if(!body.rows||Object.keys(body.rows).length!==s.count)throw Error('conteggio righe non corrispondente');
+        const entries=algEntries(body.rows);
+        for(const [id,r] of entries){if(staged.has(id))throw Error('ISIN duplicato tra pacchetti');staged.set(id,r);}
+        if(!replace){for(const [id,r] of entries)algRecords.set(id,r);algFeed.loaded.add(s.sha256);algFeed.revision++;}
+      }
+    };
+    const results=await Promise.allSettled([worker(),worker()]);
+    const failed=results.find(r=>r.status==='rejected');if(failed)throw failed.reason;
+    if(cursor<jobs.length || staged.size!==total)return false;
+    algRecords.clear();for(const [id,r] of staged)algRecords.set(id,r);
+    algFeed.complete=true;algFeed.total=total;algFeed.snapshot=m.snapshotId;algFeed.asOf=m.asOf;algFeed.hash=hash;
+    algFeed.loaded=new Set(jobs.map(s=>s.sha256));algFeed.revision++;
+    await algStore('current',{source,hash,asOf:m.asOf,snapshotId:m.snapshotId});return true;
+  }
+  async function algLoadAssets() {
+    const now=Date.now();if(!algActive||document.hidden||algFeed.busy||now<algFeed.nextTry||(!algSeed.cdnManifestUrl&&!algSeed.manifestUrl))return;
+    algFeed.busy=true;algFeed.error='';
+    try {
+      if(!algFeed.complete) {
+        const candidates=[...new Set([algSeed.cdnManifestUrl,algSeed.manifestUrl].filter(Boolean))].map(source=>({source,hash:algSeed.manifestSha256}));
+        const saved=await algStore('current');
+        if(saved && Date.parse(saved.asOf)>=Date.parse(algSeed.asOf) && /^[a-f0-9]{64}$/i.test(saved.hash||'') && /^[A-Za-z0-9._-]+$/.test(saved.snapshotId||'')) {
+          const approved=candidates.map(x=>x.source);
+          if(algSeed.cdnIndexUrl) approved.push(algAssetUrl('snapshots/'+saved.snapshotId+'/manifest.json',algSeed.cdnIndexUrl));
+          if(approved.includes(saved.source))candidates.unshift({source:saved.source,hash:saved.hash});
+        }
+        let error=null;
+        for(const item of candidates){try{if(await algSnapshot(item.source,item.hash,false))break;return;}catch(e){error=e;}}
+        if(!algFeed.complete && error)throw error;
+      } else if(algSeed.cdnIndexUrl) {
+        const index=await algReadAsset(algSeed.cdnIndexUrl,null,null,32768), at=Date.parse(index.asOf);
+        if(index.schema!==1||!Number.isFinite(at)||!/^[A-Za-z0-9._-]+$/.test(index.snapshotId||'')||index.manifest!=='snapshots/'+index.snapshotId+'/manifest.json'||!/^[a-f0-9]{64}$/i.test(index.manifestSha256||''))throw Error('indice aggiornamento non valido');
+        if(at>=Date.parse(algFeed.asOf) && index.snapshotId!==algFeed.snapshot && index.manifestSha256!==algFeed.hash) await algSnapshot(algAssetUrl(index.manifest,algSeed.cdnIndexUrl),index.manifestSha256,true,index);
+      }
+      algFeed.nextTry=now+(algFeed.complete?6*3600e3:10000);
+    } catch(e) {algFeed.error='Aggiornamento storico non riuscito ('+String(e.message||e)+')';algFeed.nextTry=now+60000;}
+    finally {algFeed.busy=false; if(algActive)algRender(algActive);}
+  }
+  function algStoreNative(kind, rows) {
+    const target=algNative[kind];
+    for(const row of rows || []) { const id=String(row && (row.isin||row.id)||''); if(algIsin(id)) target.set(id,row); }
+  }
+  async function algLoadCatalog(kind) {
+    const state=algCatalog[kind]; if (state.busy || Date.now()-state.time<1800000) return;
+    state.busy=true; state.error='';
+    try {
+      if(kind==='stock') {
+        if (m2ScItems) algStoreNative(kind,m2ScItems);
+        for (const ent of fullC.values()) if (ent.items) algStoreNative(kind,ent.items);
+        await loadSelList();
+        const id=raScreener() || [...selList.map].find(([,x])=>x.type==='SCREENER')?.[0];
+        if(!id) throw Error('screener azioni nativo non ancora disponibile');
+        const response=await fullStockResponse(id,API+'/'+id+'/items/query',[],ultimiHdr), result=await response.json();
+        if(!Array.isArray(result.items)||result.cursor) throw Error('catalogo azioni incompleto');
+        algStoreNative(kind,result.items);
+      } else {
+        await etfCPronto;
+        algStoreNative(kind,etfC?.allRows || etfC?.rows);
+        for(const ast of astCache) if(!ast.isUnmounted && (isSelEtf(ast)||riaEtfIntera(ast))) {
+          algStoreNative(kind,baseRows(ast));
+          const received=etfReceived.get(ast); if(received?.rows) algStoreNative(kind,received.rows.values());
+        }
+        if(!etfC?.complete) state.error='Copertura del catalogo ETF nativo parziale';
+      }
+    } catch(e) {state.error=String(e.message||e);}
+    finally {state.time=Date.now();state.busy=false;algFeed.revision++;}
+  }
+  function algCatalogRows(kind) {
+    const map=new Map();
+    for(const [isin,rec] of algRecords) if(algKind(rec.kind)===kind) map.set(isin,{isin,name:rec.name||isin,kind});
+    for(const [isin,row] of algNative[kind]) map.set(isin,{isin,name:row['core.shortName']||row.name||map.get(isin)?.name||isin,kind,native:row});
+    return [...map.values()].sort((a,b)=>a.name.localeCompare(b.name,'it')||a.isin.localeCompare(b.isin));
+  }
+  function algExcluded(row) {
+    const record=algRecords.get(row.isin);
+    return row.kind==='etf' && ['ETC','ETN'].includes(record?.excludedAssetClass) ? (record.excludedAssetClass+' · '+(record.historyReason||'Titolo di debito escluso dalla classifica ETF')) : '';
+  }
+  function algFitsFor(row, h, basis) {
+    const base=algRecords.get(row.isin), next=algFits.get(row.isin);
+    if(algExcluded(row))return {fit:null,record:base};
+    const fit=next?.fits?.[h], seeded=base?.fits?.[h];
+    if(fit?.status==='available' && !(basis==='income' && seeded?.incomeBasis==='price_plus_cash_dividends' && fit.incomeBasis!=='price_plus_cash_dividends') && (!seeded || fit.historyAt > (seeded.historyAt||0))) return {fit,record:next};
+    return {fit:seeded,record:base};
+  }
+  function algProject(row,h,mode,now,capital,basis) {
+    const excluded=algExcluded(row);if(excluded)return {reason:excluded};
+    const {fit,record}=algFitsFor(row,h,basis), quote=mode==='live'?pgExecutableQuote(row.native||{isin:row.isin},now):null;
+    const engine=typeof ALGSTO_ENGINE==='undefined'?null:ALGSTO_ENGINE;
+    if(!engine || !fit || fit.status!=='available') return {quote,fit,record,reason:fit?.reason || record?.historyReason || (!engine?'Motore non disponibile':'Storico utilizzabile insufficiente')};
+    if(fit.isin!==row.isin || fit.horizonId!==h || fit.modelId!==engine.modelId) return {quote,record,reason:'ISIN, orizzonte o versione del fit incoerenti'};
+    if(mode==='live' && !quote.ok) return {quote,fit,record,reason:quote.why};
+    const options={asOf:now,capital,assetType:row.kind};
+    const z=mode==='close' ? engine.priceAtClose(fit,{...options,spreadBps:20}) : engine.price(fit,{...options,marketOpen:true,quote:{...quote,isin:row.isin,currency:'EUR'}});
+    return {quote,fit,record,z,reason:z?.reason || ''};
+  }
+  function algMetrics(z, basis) {
+    if(!z || z.status!=='available') return null;
+    const income=z.incomeBasis==='price_plus_cash_dividends';
+    if(basis==='income' && !income) return null;
+    const priceOnly=basis==='price'&&income;
+    const values=priceOnly ? [z.meanNetPriceOnlyEUR,z.meanNetPriceOnlyPct,z.probabilityProfitPriceOnlyPct,z.p10NetPriceOnlyPct] : [z.meanNetEUR,z.meanNetPct,z.probabilityProfitPct,z.p10NetPct];
+    return values.every(Number.isFinite) ? {eur:values[0],pct:values[1],prob:values[2],p10:values[3]} : null;
+  }
+  function algLiveQuotes(a, now) {
+    const out=new Map();
+    if(marketOpen(now)) for(const [id,q] of pgExecutableQuotes) if(a.byId.has(id)&&!algExcluded(a.byId.get(id))&&now-Math.min(q.askAt,q.bidAt)<=PG_EXECUTABLE_MAX_AGE) out.set(id,q);
+    return out;
+  }
+  function algstoQuoteIdsForStreams(now) {
+    const a=algActive; if(!a || a.mode!=='live' || document.hidden) return [];
+    const page=(a.pageRows||[]).filter(r=>!algExcluded(r)).slice(0,8).map(r=>r.isin), pool=a.fitted||[];
+    const start=pool.length ? Math.floor(now/15000)*4%pool.length : 0;
+    for(let i=0;i<Math.min(4,pool.length);i++) {const row=pool[(start+i)%pool.length];if(!algExcluded(row))page.push(row.isin);}
+    return [...new Set(page)];
+  }
+  async function algRank(a, now) {
+    if(a.busy || algActive!==a) return;
+    if(a.catalogRevision!==algFeed.revision) {
+      a.rows=algCatalogRows(a.kind); a.byId=new Map(a.rows.map(r=>[r.isin,r])); a.catalogRevision=algFeed.revision;
+    }
+    const key=[a.catalogRevision,a.h,a.mode,a.basis,PG_CAP,algWhen(now)].join('|');
+    const fresh=a.mode==='live'?algLiveQuotes(a,now):new Map();
+    if(key===a.rankKey && fresh.size===a.fresh?.size && [...fresh].every(([id,q])=>a.fresh.get(id)===q)) return;
+    const seq=++a.seq, budget=PG_CAP, mode=a.mode, h=a.h, basis=a.basis, open=marketOpen(now), day=algWhen(now);
+    const rows=mode==='live'?[...fresh.keys()].map(id=>a.byId.get(id)):a.rows;
+    a.busy=true;
+    try {
+      const ranked=[], results=new Map(); let slice=performance.now();
+      for(const row of rows) {
+        const source=fresh.get(row.isin), {fit}=algFitsFor(row,h,basis);
+        const cache=a.cache.get(row.isin);
+        let result=cache && cache.h===h && cache.mode===mode && cache.budget===budget && cache.fit===fit && cache.source===source && cache.row===row.native && cache.day===day && cache.open===open ? cache.result : null;
+        if(!result) {
+          try { result=algProject(row,h,mode,now,budget,basis); } catch { result={fit,reason:'Stima non disponibile per i dati ricevuti'}; }
+          a.cache.set(row.isin,{h,mode,budget,fit,source,row:row.native,day,open,result});
+        }
+        results.set(row.isin,result);
+        const metrics=algMetrics(result.z,basis);
+        if(metrics) ranked.push({row,net:metrics.eur});
+        if(performance.now()-slice>=8) { await new Promise(resolve=>setTimeout(resolve,0)); if(algActive!==a || seq!==a.seq) return; slice=performance.now(); }
+      }
+      if(algActive!==a || seq!==a.seq) return;
+      ranked.sort((x,y)=>y.net-x.net||x.row.isin.localeCompare(y.row.isin));
+      a.ranks=new Map(ranked.map(({row},i)=>[row.isin,i+1]));
+      a.ordered=[...ranked.map(x=>x.row),...a.rows.filter(r=>!a.ranks.has(r.isin))];
+      a.fitted=a.rows.filter(r=>algFitsFor(r,h).fit?.status==='available');
+      a.results=results; a.rankKey=key; a.fresh=fresh; a.displayRevision++;
+    } finally { a.busy=false; if(algActive===a) algRender(a); }
+  }
+  function algReference(r, h) {
+    const replay=algRecords.get(r.isin)?.replay?.[h];
+    if(!replay || !['available','matured'].includes(replay.status) || ![replay.predictedNetPct,replay.observedNetPct,replay.errorPp].every(Number.isFinite)) return {dates:'n.d.',prediction:'n.d.',actual:'n.d.',error:'n.d.',note:replay?.reason || replay?.status || 'Verifica non disponibile'};
+    return {dates:algWhen(replay.originDate)+' → '+algWhen(replay.endDate),prediction:algPct(replay.predictedNetPct),actual:algPct(replay.observedNetPct),
+      error:algNum.format(replay.errorPp)+' pp',note:'Scarto = netto previsto alla data di origine meno netto osservato alla scadenza. '+(replay.incomeBasis==='price_plus_cash_dividends'?'Comprende distribuzioni documentate.':replay.incomeBasis==='price_only'?'Solo prezzo.':'Base fiscale e distribuzioni secondo lo scenario storico.')};
+  }
+  function algHistoryLabel(fit,record) {
+    const count=fit?.historyCount, date=algWhen(fit?.historyAt), cadence=fit?.cadence==='weekly'?'settim.':fit?.cadence==='daily'?'giorn.':'';
+    const years=Array.isArray(fit?.yearsUsed)?fit.yearsUsed.join('/')+' anni':'';
+    return [Number.isFinite(count)?count+' '+cadence:null,date==='n.d.'?null:date,years].filter(Boolean).join(' · ') || record?.historyReason || 'n.d.';
+  }
+  function algCells(a,row) {
+    const rec=algRecords.get(row.isin), {fit,record}=algFitsFor(row,a.h,a.basis), reference=algReference(row,a.h);
+    const excluded=algExcluded(row),result=a.results.get(row.isin) || {}, quote=a.mode==='live' && !excluded?(result.quote||pgExecutableQuote(row.native||{isin:row.isin})):null, z=result.z;
+    const metrics=algMetrics(z,a.basis), origin=record?.historySource||fit?.historySource||'Fonte storica non disponibile';
+    const current=a.mode==='live'?(quote?.ok?quote.ask:null):fit?.referenceCloseEUR;
+    const time=a.mode==='live'?(quote?.ok?quote.askAt:null):fit?.historyAt;
+    const quality=fit?.quality==='native_adjustments_unverified'?'Rettifiche aziendali non documentate':fit?.quality==='limited'?'Campione storico ridotto':'Stima storica non calibrata';
+    const reason=excluded || result.reason || (a.mode==='live'&&!quote?.ok?quote?.why:null) || (a.basis==='income' && z?.incomeBasis==='price_only'?'Distribuzioni non documentate':fit?.reason) || (!metrics?'Storico o prezzo insufficienti':'');
+    const status=reason || quality;
+    return {values:[a.ranks.get(row.isin)||'—',row.name,row.isin,Number.isFinite(current)?algPrice.format(current)+' €':'n.d.',a.mode==='live'?algWhen(time,true):!Number.isFinite(time)?'n.d.':(fit?.cadence==='weekly'?'Barra disponibile ':'Seduta ')+algWhen(time),
+      Number.isFinite(z?.targetPriceEUR)?algPrice.format(z.targetPriceEUR)+' €':'n.d.',algPct(z?.priceReturnPct),algEuros(metrics?.eur),algPct(metrics?.pct),algPct(metrics?.prob),algPct(metrics?.p10),
+      algHistoryLabel(fit,record),status,reference.dates,reference.prediction,reference.actual,reference.error],
+      tips:{3:a.mode==='live'?'Ask Trade Republic · '+(quote?.exchange||'sede non attestata'):'Ultima chiusura storica in EUR · '+origin,4:a.mode==='live'?'Orario effettivo del bid/ask (Roma)':'Data della seduta o di disponibilità della barra in UTC. Orario effettivo dello scambio non disponibile.',
+        5:'Prezzo medio stimato per il periodo selezionato. Origine: '+origin,11:origin+(record?.exchange?' · '+record.exchange:'')+' · '+(fit?.priceBasis||record?.priceBasis||'Base storica non disponibile')+' · '+quality,
+        12:status+' · '+(z?.incomeBasis==='price_plus_cash_dividends'?'Distribuzioni documentate':'Dividendi ignoti o esclusi')+(a.mode==='close'?' · Spread di scenario ipotizzato 0,20%.':''),13:reference.note,14:reference.note,15:reference.note,16:reference.note}};
+  }
+  function algRender(a) {
+    if(algActive!==a || !algControls) return;
+    const c=algControls, query=a.search.trim().toLocaleLowerCase('it');
+    const key=[a.displayRevision,query,a.onlyRanked,a.order].join('|');
+    if(a.pageKey!==key) { const shown=a.order==='asc'?[...a.ordered.slice(0,a.ranks.size).reverse(),...a.ordered.slice(a.ranks.size)]:a.ordered; a.matches=shown.filter(r=>(!a.onlyRanked||a.ranks.has(r.isin))&&(!query||r.isin.toLowerCase().includes(query)||r.name.toLocaleLowerCase('it').includes(query))); a.pageKey=key; }
+    const pages=Math.max(1,Math.ceil(a.matches.length/ALG_PAGE_SIZE)); a.page=Math.min(a.page,pages-1);
+    c.prev.disabled=a.page===0; c.next.disabled=a.page+1>=pages; c.page.textContent=(a.page+1)+' / '+pages;
+    c.priceHeading.textContent=a.mode==='live'?'Acquisto live (ask)':'Ultima chiusura';c.timeHeading.textContent=a.mode==='live'?'Data e ora ask (Roma)':'Seduta / data barra';
+    c.sort.textContent='Netto atteso € '+(a.order==='asc'?'↑':'↓');c.sort.parentElement.setAttribute('aria-sort',a.order==='asc'?'ascending':'descending');
+    const coverage=(algFeed.complete?'Classificati ':'Classifica parziale: ')+a.ranks.size+' su '+a.rows.length+' strumenti caricati · '+a.matches.length+' risultati. ';
+    const loading=algFeed.busy?'Caricamento storico verificato '+algRecords.size+(algFeed.total?' / '+algFeed.total:'')+'. ':'';
+    const native=algCatalog[a.kind]; c.status.textContent=coverage+loading+(a.busy?'Calcolo in corso. ':'')+(algFeed.error||native.error||'')+(algFeed.asOf?' · Dataset '+algWhen(algFeed.asOf):'');
+    c.status.title=algFeed.snapshot?'Snapshot '+algFeed.snapshot+' · SHA-256 '+algFeed.hash:'';
+    c.basisNote.textContent=(a.mode==='live'?'Acquisto all’ask EUR con bid/ask attuali verificati. ':'Stime all’ultima chiusura disponibile, con spread ipotizzato dello 0,20%. ')+
+      (a.basis==='price'?'Il confronto usa il solo prezzo dopo costi e imposte. Dividendi esclusi.':'Il confronto include solo le distribuzioni documentate o ETF ad accumulo.')+' Il P10 è il rendimento sotto cui cade il 10% degli esiti del modello.';
+    a.pageRows=a.matches.slice(a.page*ALG_PAGE_SIZE,(a.page+1)*ALG_PAGE_SIZE);
+    while(c.body.children.length>a.pageRows.length) c.body.lastElementChild.remove();
+    a.pageRows.forEach((row,i)=>{
+      let tr=c.body.children[i]; if(!tr) {tr=el('tr');c.body.appendChild(tr);}
+      if(tr.dataset.algIsin!==row.isin) tr.dataset.algIsin=row.isin;
+      const {values,tips}=algCells(a,row);
+      values.forEach((value,k)=>{let td=tr.children[k]; if(!td) {td=el('td');tr.appendChild(td);} const label=String(value),title=tips[k]||''; if(td.textContent!==label)td.textContent=label; if(td.title!==title)td.title=title;});
+    });
+    c.empty.hidden=!!a.pageRows.length; c.empty.textContent=query?'Nessun risultato per questa ricerca.':a.onlyRanked?'Nessuna stima disponibile con questi criteri.':'Catalogo non ancora disponibile.';
+  }
+  function algBars(response, isin, exchange, cadence, now, home) {
+    if (!response || !cryptoResponseExchange(response,exchange) || home?.exchangeId!==exchange) return null;
+    const currency=cryptoCurrencyEvidence([['aggregateHistoryLight',response],['homeInstrumentExchange',home]]).currency;
+    if(currency!=='EUR') return null;
+    const meta=response.metadata||response;
+    const basis=meta.priceBasis==='split_adjusted_price' ? meta.priceBasis : meta.priceBasis==='unadjusted_price' && meta.splitCoverage==='observed' && Array.isArray(meta.splits) ? meta.priceBasis : 'native_price_observed';
+    const bars=response.aggregates;
+    if (!Array.isArray(bars)||bars.length<22) return null;
+    const timestamps=bars.map(x=>Number(x.time));
+    const gaps=timestamps.slice(1).map((t,i)=>t-timestamps[i]);
+    if(gaps.some(g=>!Number.isFinite(g)||g<=0)) return null;
+    const sorted=gaps.slice().sort((a,b)=>a-b), median=sorted[Math.floor(sorted.length/2)]/864e5;
+    if(cadence==='weekly' ? median<5||median>9 : median<.8||median>1.5) return null;
+    // The following bar proves the preceding bar has closed. Drop both incomplete boundaries.
+    const complete=bars.slice(1,-1).map((b,i)=>({t:timestamps[i+2],close:Number(b.close)})).filter(b=>b.t<=now);
+    if(complete.some(b=>!(b.close>0) || !Number.isFinite(b.close))) return null;
+    return {isin,currency,exchange,cadence,priceBasis:basis,bars:complete,splitCoverage:meta.splitCoverage,
+      historySource:'Trade Republic aggregateHistoryLight',splits:meta.splits,dividendCoverage:basis!=='native_price_observed' && meta.dividendCoverage==='observed'&&Array.isArray(meta.dividends)?'observed':'unknown',dividends:meta.dividends||[]};
+  }
+  let algRestoredNative=false;
+  async function algReadNativeFits() {
+    if(algRestoredNative || typeof ALGSTO_ENGINE==='undefined')return;algRestoredNative=true;
+    try {
+      const db=await algDB();if(!db)return;
+      const prefix='native:'+ALGSTO_ENGINE.modelId+':',req=db.transaction('verified').objectStore('verified').openCursor(IDBKeyRange.bound(prefix,prefix+'\uffff'));
+      let changed=false;
+      req.onsuccess=()=>{const it=req.result;if(!it){if(changed)algFeed.revision++;return;}
+        const id=String(it.key).slice(prefix.length),r=it.value;if(algIsin(id)&&r?.fits&&algKind(r.kind)&&!algFits.has(id)){algFits.set(id,r);changed=true;}it.continue();};
+    } catch { /* a private browser can continue with the bundled or network snapshot */ }
+  }
+  async function algRefreshHistory(a,now) {
+    if(algNativeBusy || document.hidden || !ws || ws.readyState!==1 || !a.pageRows.length || now<algNativeNext || typeof ALGSTO_ENGINE==='undefined') return;
+    const candidates=[...a.pageRows,...(a.fitted||[]).slice(Math.floor(now/45000)%Math.max(1,a.fitted?.length||1),Math.floor(now/45000)%Math.max(1,a.fitted?.length||1)+1)];
+    const row=candidates.find(r=>!algExcluded(r) && !(algFitsFor(r,a.h).fit?.historyAt>now-864e5)&&now-(algAttempts.get(r.isin)||0)>6*3600e3);
+    if(!row)return;
+    algNativeBusy=true;algNativeNext=now+45000;algAttempts.set(row.isin,now);
+    try {
+      const home=await q({type:'homeInstrumentExchange',id:row.isin},6500), exchange=home?.exchangeId;
+      if(!exchange||algActive!==a) return;
+      const old=algRecords.get(row.isin), fits={};
+      for(const [range,cadence] of [['5y','weekly'],['1y','daily']]) {
+        if(algActive!==a || document.hidden) break;
+        const response=await q({type:'aggregateHistoryLight',range,id:row.isin+'.'+exchange},8000);
+        const series=algBars(response,row.isin,exchange,cadence,Date.now(),home); if(!series)continue;
+        const prepared=ALGSTO_ENGINE.prepare(series);
+        for(const [h] of ALG_PERIODS){
+          const fit=ALGSTO_ENGINE.fit(prepared,h,{asOf:Date.now(),assetType:row.kind});
+          if(fit?.status==='available' && (!fits[h] || fit.historyAt>fits[h].historyAt)) fits[h]=fit;
+        }
+      }
+      if(Object.keys(fits).length) {const item={kind:row.kind,fits,historySource:'Trade Republic aggregateHistoryLight',exchange};algFits.set(row.isin,item);algFeed.revision++;await algStore('native:'+ALGSTO_ENGINE.modelId+':'+row.isin,item);}
+    } catch { /* keep the last verified fit */ } finally { algNativeBusy=false; }
+  }
+  const ALG_BOARD_PATH='/boards/cdbb92c0-93ba-41cc-bb23-518c7a279cab';
+  function algLayout() {
+    const a=algActive; if(!a||!algPanel)return;
+    if(!a.widget.isConnected || location.pathname.replace(/\/$/,'')!==ALG_BOARD_PATH) {algClose(false);return;}
+    const widget=a.widget.getBoundingClientRect(), group=a.group.getBoundingClientRect();
+    const top=Math.max(0,group.bottom+3), left=Math.max(0,widget.left), right=Math.min(innerWidth,widget.right), bottom=Math.min(innerHeight,widget.bottom);
+    const key=[top,left,right,bottom].join('|');if(a.layoutKey===key)return;a.layoutKey=key;
+    Object.assign(algPanel.style,{top:top+'px',left:left+'px',width:Math.max(0,right-left)+'px',height:Math.max(0,bottom-top)+'px'});
+  }
+  function algClose(forget=true) {
+    if(!algActive)return;
+    if(!algActive.busy&&algActive.mode==='close'&&algActive.rankKey)algRecent.set(algActive.kind,algActive);
+    algActive.seq++;algActive.widget.classList.remove('trsortAlgstoOpen');
+    for(const b of algActive.group.querySelectorAll('[data-algsto-kind]')) b.setAttribute('aria-selected','false');
+    if(forget) algRemember('open.'+ALG_BOARD_PATH,'');
+    algActive=null; if(algPanel) algPanel.hidden=true;
+  }
+  function algOpen(widget,group,kind,index,remember=true) {
+    if(!ALG_TABS[kind] || (algActive?.widget===widget && algActive.kind===kind))return;
+    algClose(false);if(typeof cryptoClose==='function')cryptoClose();algPreparePanel();
+    const h=algRead('h.'+kind,'1y'), basis=algRead('basis.'+kind,'price'), mode=algRead('mode.'+kind,'close');
+    const a=algActive={widget,group,kind,h:ALG_PERIODS.some(item=>item[0]===h)?h:'1y',basis:basis==='income'?'income':'price',mode:mode==='live'?'live':'close',onlyRanked:false,
+      search:'',order:'desc',page:0,pageRows:[],ordered:[],rows:[],matches:[],ranks:new Map(),results:new Map(),byId:new Map(),cache:new Map(),catalogRevision:-1,displayRevision:0,seq:0};
+    const previous=algRecent.get(kind);
+    if(previous && a.mode==='close' && previous.rankKey===[algFeed.revision,a.h,a.mode,a.basis,PG_CAP,algWhen(Date.now())].join('|')) {
+      for(const field of ['ordered','rows','ranks','results','byId','cache','fitted','catalogRevision','displayRevision','rankKey','fresh'])a[field]=previous[field];
+    }
+    if(remember) algRemember('open.'+ALG_BOARD_PATH,JSON.stringify({kind,index}));
+    widget.classList.add('trsortAlgstoOpen'); algPanel.hidden=false;
+    for(const b of group.querySelectorAll('[data-algsto-kind]')) b.setAttribute('aria-selected',String(b.dataset.algstoKind===kind));
+    const c=algControls; c.heading.textContent=ALG_TABS[kind]; c.h.value=a.h;c.mode.value=a.mode;c.basis.value=a.basis;c.cap.value=String(PG_CAP);c.search.value='';c.only.checked=false;
+    algLayout();algRender(a); algReadNativeFits();algLoadCatalog(kind); algLoadAssets(); algRank(a,Date.now());
+  }
+  function algPreparePanel() {
+    if(algPanel)return;
+    const style=el('style',{textContent:`
+      [data-algsto-kind]{font:inherit;background:transparent;color:inherit;border:0;border-bottom:2px solid transparent;padding:4px 8px;cursor:pointer;white-space:nowrap}
+      [data-algsto-kind][aria-selected=true]{border-bottom-color:currentColor;font-weight:650}
+      #trsort-algsto{position:fixed;z-index:714;background:Canvas;color:CanvasText;box-sizing:border-box;overflow:auto;overscroll-behavior:contain;border:1px solid #8886;padding:8px;font:13px system-ui,sans-serif}
+      #trsort-algsto[hidden]{display:none} #trsort-algsto h2{margin:0 12px 0 0;font:650 16px system-ui} #trsort-algsto p{margin:6px 0;max-width:95ch}
+      #trsort-algsto .alg-controls,#trsort-algsto .alg-pages{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap}
+      #trsort-algsto label{display:inline-flex;align-items:center;gap:4px} #trsort-algsto button,#trsort-algsto select,#trsort-algsto input{font:inherit;max-width:100%;padding:4px} #trsort-algsto input[type=number]{width:75px}
+      #trsort-algsto .alg-table{max-width:100%;overflow:auto;max-height:calc(100% - 112px);min-height:110px} #trsort-algsto table{border-collapse:separate;border-spacing:0;font:inherit;width:max-content;min-width:100%}
+      #trsort-algsto th,#trsort-algsto td{white-space:nowrap;padding:6px 9px;border-bottom:1px solid #8884;text-align:right;font-variant-numeric:tabular-nums} #trsort-algsto th{position:sticky;top:0;background:Canvas;z-index:1} #trsort-algsto th:nth-child(2),#trsort-algsto td:nth-child(2){text-align:left}
+      #trsort-algsto .alg-pages{padding:5px 0} @media(max-width:600px){#trsort-algsto{font-size:12px;padding:5px} #trsort-algsto .alg-table{max-height:65vh}}
+    `}); document.head.appendChild(style);
+    const panel=algPanel=el('section',{id:'trsort-algsto',hidden:true});panel.setAttribute('aria-label','Classifiche Algsto');
+    const controls=el('div',{className:'alg-controls'}), heading=el('h2'); controls.appendChild(heading);
+    const select=(label,items,field)=>{
+      const input=el('select');input.setAttribute('aria-label',label);
+      for(const [value,textContent] of items) input.appendChild(el('option',{value,textContent}));
+      input.onchange=()=>{const a=algActive;if(!a)return; a[field]=input.value;a.order='desc';a.page=0;a.seq++;a.rankKey='';a.ranks=new Map();a.results=new Map();a.ordered=[];a.displayRevision++;algRemember(field==='h'?'h.'+a.kind:field+'.'+a.kind,input.value);algRender(a);algRank(a,Date.now());};
+      controls.appendChild(el('label',{},[label,input]));return input;
+    };
+    const h=select('Orizzonte',ALG_PERIODS,'h'),mode=select('Prezzo di riferimento',[['close','Ultima chiusura'],['live','Live (ask)']],'mode');
+    const basis=select('Calcolo netto',[['price','Solo prezzo'],['income','Con distribuzioni documentate']],'basis');
+    const cap=el('input',{type:'number',min:'1',step:'1'});cap.setAttribute('aria-label','Capitale in euro');
+    cap.onchange=()=>{if(!setPgCapital(Number(cap.value))) {cap.value=String(PG_CAP);return;} if(algActive){algActive.seq++;algActive.rankKey='';algRank(algActive,Date.now());}};controls.appendChild(el('label',{},['Capitale €',cap]));
+    const search=el('input',{type:'search',placeholder:'Nome o ISIN'}); search.setAttribute('aria-label','Cerca nome o ISIN');search.oninput=()=>{if(algActive){algActive.search=search.value;algActive.page=0;algRender(algActive);}};controls.appendChild(search);
+    const only=el('input',{type:'checkbox'});only.onchange=()=>{if(algActive){algActive.onlyRanked=only.checked;algActive.page=0;algRender(algActive);}};controls.appendChild(el('label',{},[only,'Solo classificati']));
+    const close=el('button',{type:'button',textContent:'Torna allo screener'});close.onclick=()=>algClose();controls.appendChild(close);panel.appendChild(controls);
+    const status=el('p'), basisNote=el('p');panel.appendChild(status);panel.appendChild(basisNote);
+    const page=el('span'), prev=el('button',{type:'button',textContent:'Precedente'}), next=el('button',{type:'button',textContent:'Successiva'});
+    prev.onclick=()=>{if(algActive&&algActive.page>0){algActive.page--;algRender(algActive);}};next.onclick=()=>{if(algActive){algActive.page++;algRender(algActive);}};
+    panel.appendChild(el('div',{className:'alg-pages'},[prev,page,next]));
+    const table=el('table'), head=el('thead'), hr=el('tr');let priceHeading,timeHeading;
+    const sort=el('button',{type:'button',textContent:'Netto atteso € ↓'});sort.setAttribute('aria-label','Ordina per netto atteso in euro');sort.onclick=()=>{const a=algActive;if(a){a.order=a.order==='asc'?'desc':'asc';a.page=0;algRender(a);}};
+    ['#','Strumento','ISIN','Prezzo di riferimento','Data e ora prezzo','Prezzo stimato','Rialzo stimato','Netto atteso € ↓','Netto atteso %','Prob. utile netto','P10 netto','Storico verificato','Copertura del modello','Verifica passata','Netto previsto allora','Netto osservato','Scarto'].forEach((label,i)=>{const th=el('th',{textContent:label});th.setAttribute('scope','col');if(i===3)priceHeading=th;if(i===4)timeHeading=th;if(i===7){th.replaceChildren(sort);}hr.appendChild(th);});
+    head.appendChild(hr);const body=el('tbody');table.appendChild(head);table.appendChild(body);panel.appendChild(el('div',{className:'alg-table'},[table]));
+    const empty=el('p');panel.appendChild(empty);document.body.appendChild(panel);
+    algControls={heading,h,mode,basis,cap,search,only,status,basisNote,page,prev,next,body,empty,priceHeading,timeHeading,sort};
+    for(const event of ['click','mousedown','keydown','wheel']) panel.addEventListener(event,e=>e.stopPropagation());
+  }
+  function algNativeKind(node) {
+    const text=String(node?.labels?.[0]?.textContent || node?.closest?.('label')?.textContent || node?.textContent || '').trim().toLowerCase();
+    return Object.keys(ALG_TABS).find(k=>ALG_TABS[k]===text) || null;
+  }
+  function algMount(group,index) {
+    const widget=group.closest('.widgetScreener'); if(!widget)return;
+    let state=algGroups.get(group);
+    if(!state) {
+      state={native:null};algGroups.set(group,state);
+      group.addEventListener('click',e=>{if(algActive?.group===group&&e.target.closest('[data-trsort-crypto-tab]'))algClose();},true);
+      group.addEventListener('click',event=>{
+        const local=event.target.closest('[data-algsto-kind]');if(local) return;
+        const native=algNativeKind(event.target.closest('label,[role=radio],input[type=radio]'));
+        if(native){algOpen(widget,group,native,index);return;}
+        if(algActive?.group===group) algClose();
+      });
+    }
+    const radios=[...group.querySelectorAll('input[type=radio],[role=radio]')], types=new Set(radios.map(algNativeKind));
+    for(const [kind,name] of Object.entries(ALG_TABS)) {
+      const button=group.querySelector('[data-algsto-kind="'+kind+'"]');
+      if(types.has(kind)){if(button)button.remove();continue;}
+      if(button) continue;
+      const b=el('button',{type:'button',textContent:name});b.dataset.algstoKind=kind;b.setAttribute('role','tab');b.setAttribute('aria-selected','false');
+      b.onclick=e=>{e.stopPropagation();algOpen(widget,group,kind,index);}; group.appendChild(b);
+    }
+    const current=algNativeKind(radios.find(n=>n.checked||n.getAttribute('aria-checked')==='true'));
+    if(current!==state.native){state.native=current;if(current)algOpen(widget,group,current,index);}
+  }
+  function algUiTick() {
+    if(location.pathname.replace(/\/$/,'')!==ALG_BOARD_PATH){algClose(false);return;}
+    if(document.hidden)return;
+    const groups=[...document.querySelectorAll('.widgetScreener [role="radiogroup"]')]; groups.forEach(algMount);
+    if(algActive&&!algActive.widget.isConnected)algClose(false);
+    if(!algActive && groups.length){
+      let prev=null;try{prev=JSON.parse(algRead('open.'+ALG_BOARD_PATH,'null'));}catch{}
+      if(prev && ALG_TABS[prev.kind] && groups[prev.index]) algOpen(groups[prev.index].closest('.widgetScreener'),groups[prev.index],prev.kind,prev.index,false);
+    }
+    const a=algActive;if(!a)return;algLayout();if(algActive!==a)return;
+    const now=Date.now();algLoadAssets();algLoadCatalog(a.kind);algRank(a,now);algRefreshHistory(a,now);
+  }
+  setInterval(algUiTick,1000);
+  addEventListener('resize',()=>{if(algActive)algLayout();});
+  document.addEventListener('scroll',e=>{if(algActive&&!algPanel.contains(e.target))algLayout();},{capture:true,passive:true});
+  window.__trsortAlgsto=()=>({kind:algActive?.kind||null,horizon:algActive?.h||null,valuation:algActive?.mode||null,capitalEUR:PG_CAP,
+    universe:algActive?.rows.length||0,ranked:algActive?.ranks.size||0,verifiedFits:algRecords.size,loadedShards:algFeed.loaded.size,complete:!!algFeed.complete,error:algFeed.error});
+
   const cryptoCacheReady = cryptoCacheLoad().catch(() => { cryptoLoaded = true; });
   setInterval(cryptoUiTick, 1500);
   window.__trsortCryptoScreener = () => ({ version: CRYPTO_UI_VERSION, catalog: cryptoCatalog, count: cryptoRows.size, active: !!cryptoActiveWidget, busy: cryptoBusy, error: cryptoError, taxRate: cryptoTax, horizonYears: CRYPTO_UI_H[cryptoHorizon][0], capital: PG_CAP });

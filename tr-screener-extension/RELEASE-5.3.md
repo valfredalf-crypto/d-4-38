@@ -1,5 +1,12 @@
 # Note di rilascio
 
+## 5.4.1 · previsioni storiche su azioni ed ETF
+
+Le schede **azioni algsto** e **etfalgsto** ricalcolano rendimento del prezzo, netto atteso, probabilità di utile e decimo percentile del netto a una settimana, tre mesi, sei mesi e un anno. Il selettore distingue la quotazione denaro/lettera corrente dalla valutazione all’ultima chiusura e l’utente può cambiare il capitale.
+
+Il modello combina finestre di uno, tre e cinque anni quando la storia lo consente. Ogni riga riporta origine dei prezzi, copertura e confronto alla scadenza. La graduatoria si aggiorna con il prezzo e con nuove chiusure ammissibili. Il confronto con il 9 dicembre 2025 usa un universo ricostruito dal catalogo corrente. Le previsioni sono simulazioni retrospettive, con ipotesi su costi, fiscalità e distribuzioni. Il rapporto pubblicato accanto al manifest presenta anche l’errore della previsione a prezzo invariato.
+
+
 ## 5.3.11 — verifica del rendimento al limite di perdita
 
 Quando il netto del modello precedente si arrotonda a −100,00%, la verifica controlla il patrimonio finale prima dell’arrotondamento e la coerenza con il valore mostrato. Un patrimonio negativo o privo dei dati necessari fa fallire il controllo.

@@ -1,10 +1,10 @@
 {
   "name": "tr-screener-extension",
-  "version": "5.3.11",
+  "version": "5.4.1",
   "private": true,
   "description": "Trade Republic Chrome screener extension: conditional, unvalidated forecasts",
   "scripts": {
-    "test": "node --test tests/*.test.mjs && node tests/data-regression.mjs",
+    "test": "node --test tests/*.test.mjs tests/algsto-model.test.cjs && node tests/data-regression.mjs",
     "check": "node --check content.js && node --check bridge.js && node --check bg.js && node --check autorun/tr-push-host.mjs && node --check autorun/tr-push.mjs && node --check autorun/observed-action.mjs && node --check autorun/select-segnali-device.mjs && node --check portfolio-mobile.js && node --check autorun/mobile/segnali/mobile-host.mjs && node --check autorun/mobile/segnali/mobile-sync.mjs"
   },
   "engines": {

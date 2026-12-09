@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.3.5
-// @description  Screener Trade Republic con variazioni di prezzo a 15, 20, 60, 90 e 120 minuti nelle schede Azioni rialzi recenti ed ETF rialzi recenti.
+// @version      5.3.6
+// @description  Rialzi recenti per azioni ed ETF e stime della variazione di prezzo a 7 giorni, 1 mese, 3 mesi e 1 anno.
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
 // @inject-into  page
@@ -326,6 +326,13 @@
   const riaServiti = new Set(); // screener azioni «rialzi recenti» gia serviti con l'elenco completo
   const RIA_OBSERVED = new Set([15, 20, 60, 90, 120]);
   const isObservedRiaKey = id => typeof id === 'string' && /^rz(15|20|60|90|120)$/.test(id);
+  const RIA_EXPECTED_H = [
+    {id: 'rzExpected1w', h: 7 / 365.25, lbl: '7 giorni'},
+    {id: 'rzExpected1m', h: 1 / 12, lbl: '1 mese'},
+    {id: 'rzExpected3m', h: 0.25, lbl: '3 mesi'},
+    {id: 'rzExpected1y', h: 1, lbl: '1 anno'}
+  ];
+  const isExpectedRiaKey = id => typeof id === 'string' && id.startsWith('rzExpected');
   const RIA_H = [[15, '15 min'], [20, '20 min'], [30, '30 min'], [60, '60 min'], [90, '90 min'], [120, '120 min'], [180, '3 h'], [360, '6 h'], [540, '9 h'], [720, '12 h'], [1080, '18 h']];
   const isRiaId = (id) => { const x = selList.map.get(String(id)); return !!(x && x.type === 'SCREENER' && RIA_RE.test(String(x.name || ''))); };
   const isRiaEtf = (ast) => !!(ast && !isServer(ast) && ast.props.screener && RIA_RE.test(String(ast.props.screener.name || '')) && ast.props.columns.some((c) => c.id === 'ter'));
@@ -645,12 +652,17 @@
       if (pb && pb.stato === 'discorde, escluso') return no('P/B discordante tra fonti: proiezione sospesa');
     }
     if (!Number.isFinite(h) || h <= 0) return no('Orizzonte non valido');
-    const stamp = [h, PG_CAP, m2Bump, VALX.ver, Math.floor(now / 3000), quote.bid, quote.ask, quote.bidAt, quote.askAt].join('|');
+    const stamp = [PG_CAP, m2Bump, VALX.ver, Math.floor(now / 3000), quote.exchange,
+      quote.base, quote.bid, quote.ask, quote.bidAt, quote.askAt].join('|');
     let memo = pgLiveMemo.get(r);
-    if (memo && memo.stamp === stamp) return memo.value;
-    // Copia effimera: SN/P/E/yield sono rivalutati sullo STESSO mid; nessuna
-    // modifica ai dati originali o al prezzo dell'ultimo scambio.
-    const modelRow = Object.assign({}, r);
+    if (!memo || memo.stamp !== stamp) {
+      memo = { stamp, modelRow: Object.assign({}, r), horizons: new Map() };
+      pgLiveMemo.set(r, memo);
+    }
+    if (memo.horizons.has(h)) return memo.horizons.get(h);
+    // La stessa quotazione alimenta tutti gli orizzonti; i fondamentali sono calcolati
+    // sulla copia di lavoro, così la cache può riusarli senza cambiare la riga nativa.
+    const modelRow = memo.modelRow;
     pgQuoteOverride.set(modelRow, { px: quote.mid, base: quote.base, t: now, tt: quote.quoteAt, sp: quote.quotedSpread,
       spreadTime: quote.quoteAt, source: 'bid/ask midpoint, same exchange EUR' });
     let result;
@@ -678,11 +690,14 @@
           futureSpreadAssumption: 'Same relative bid/ask spread as observed now; future executable price is unknown',
           dividends: 'Deterministic after-tax cash dividends reinvested at mid, without extra reinvestment fees; excluded from pricePerformancePct' } };
     } finally { pgQuoteOverride.delete(modelRow); }
-    pgLiveMemo.set(r, { stamp, value: result });
+    memo.horizons.set(h, result);
     return result;
   }
   const pgLiveMargin = (r) => { const x = pgLiveScenario(r); return x.available ? x.meanNetPct : null; };
-  const pgLivePrice = (r, h) => { const x = pgLiveScenario(r, h); return x.available ? x.pricePerformancePct : null; };
+  const pgLivePrice = (r, h, now = Date.now()) => {
+    const x = pgLiveScenario(r, h, now);
+    return x.available ? x.pricePerformancePct : null;
+  };
   function pgObservedRisk(r) {
     const e = r && trC[String(r.isin || r.id || '')];
     if (!e || e.f) return { volatility: null, maxDrawdown: null, span: null, retrievedAt: null };
@@ -703,6 +718,12 @@
     return { available, total: rows.length, scopeLabel: status + 'Bid/ask freschi ' + available + '/' + rows.length +
       (available < rows.length ? ' · classifica live parziale, dati mancanti esclusi' : ' · copertura quotazioni; stime non validate') };
   }
+  function riaExpectedValue(row, h) {
+    const z = pgLiveScenario(row, h);
+    if (!z.available) return null;
+    trackObservedExpiry(z.quote.quoteAt + PG_EXECUTABLE_MAX_AGE + 1);
+    return z.pricePerformancePct;
+  }
   function paintLiveMetric(c, pc, r) {
     let text = 'n.d.', tip = '', color = '';
     const num = (v) => fmtN(v) + '%', compact = (v) => Number(v).toExponential(3).replace('.', ','),
@@ -719,7 +740,14 @@
       if (!z.available) tip = z.why;
       else {
         const q = z.quote;
-        if (pc.fmt === 'livePrice') {
+        if (pc.fmt === 'riaExpected') {
+          text = num(z.pricePerformancePct);
+          color = z.pricePerformancePct > 0 ? '#138a43' : z.pricePerformancePct < 0 ? '#d32f2f' : '';
+          trackObservedExpiry(q.quoteAt + PG_EXECUTABLE_MAX_AGE + 1);
+          tip = 'Proiezione cumulata del modello fondamentale a ' + pc.lbl + ' dal prezzo di acquisto (ask) attuale.' +
+            '\nPrezzo medio futuro stimato ' + tipEur(q.mid * z.model.priceOnlyGrossMean) + ' / ask ' + tipEur(q.ask) + ' − 1 = ' + text +
+            '\nSolo variazione del prezzo. Dividendi distribuiti, imposte e commissioni esclusi. Accuratezza previsionale non dimostrata sul periodo scelto.';
+        } else if (pc.fmt === 'livePrice') {
           text = num(z.pricePerformancePct);
           tip = 'Performance futura STIMATA del solo prezzo: (prezzo medio futuro del modello / ask attuale − 1) × 100.' +
             '\nCumulativa per ' + pc.lbl + ', percorso fondamentale ricalcolato anno per anno. Dividendi pagati in contanti esclusi; imposte, commissioni e spread di vendita esclusi. Non è il rendimento netto.';
@@ -1213,7 +1241,9 @@
       const usa = (id) => /^(exp|ra)/.test(String(id || '')) || id === 'convLive' || id === 'rzVol';
       const tutte = sel || (!!st && (usa(st.key) || activeFilters(st).some(([id]) => usa(id))));
       const hi = selH;
-      const rows = sel && selVar(ast) !== 2 ? baseRows(ast).filter((r) => evalEtf(r, hi).hard) : baseRows(ast).filter((r) => etfStatic(r) && (tutte || hot.has(String(r.isin || r.id))));
+      const rows = !tutte && isRiaEtf(ast) ? riaForecastRows(ast, now)
+        : sel && selVar(ast) !== 2 ? baseRows(ast).filter((r) => evalEtf(r, hi).hard)
+        : baseRows(ast).filter((r) => etfStatic(r) && (tutte || hot.has(String(r.isin || r.id))));
       for (const r of rows) {
         const i = String(r.isin || r.id || '');
         if (!i || seen.has(i)) continue;
@@ -1449,6 +1479,13 @@
   }
   // barra «Rialzi recenti» (sopra la barra dei selezionati): l'orizzonte scelto ordina la scheda dal rialzo piu alto
   let riaH = (() => { const v = parseInt(localStorage.getItem('trsort.ria.h') || '60', 10); return RIA_H.some((h) => h[0] === v) ? v : 60; })();
+  let riaExpectedId = (() => {
+    try {
+      const id = localStorage.getItem('trsort.ria.expected');
+      if (RIA_EXPECTED_H.some(period => period.id === id)) return id;
+    } catch (e) { /* storage unavailable */ }
+    return RIA_EXPECTED_H[0].id;
+  })();
   const riaAperte = () => astCache.filter((a) => !a.isUnmounted && isRiaAst(a));
   function setRiaH(min) {
     if (!RIA_H.some(([m]) => m === min)) return;
@@ -1467,6 +1504,23 @@
     riaBar();
     try { paintPerf(); } catch (e) { /* al prossimo giro */ }
   }
+  function setRiaExpectedH(id) {
+    if (id === riaExpectedId || !RIA_EXPECTED_H.some(period => period.id === id)) return;
+    riaExpectedId = id;
+    try { localStorage.setItem('trsort.ria.expected', id); } catch (e) { /* storage unavailable */ }
+    for (const ast of riaAperte()) {
+      const st = getState(ast);
+      refreshProp(ast, 'columns');
+      const dt = findDT(ast);
+      if (dt) { refreshProp(dt, 'columnVisibility'); refreshProp(dt, 'columnOrder'); }
+      const hiddenFilters = Object.keys(st.filters || {}).filter(key => isExpectedRiaKey(key) && key !== id);
+      for (const key of hiddenFilters) delete st.filters[key];
+      const sortingExpected = isExpectedRiaKey(st.key);
+      if (sortingExpected) st.key = id;
+      if (sortingExpected || hiddenFilters.length) { st.box = null; save(ast, st); applyView(ast, true); }
+    }
+    requestPerfPaint();
+  }
   let riaContaT = 0, riaContaTxt = '';
   function riaBar() {
     const rs = riaAperte();
@@ -1484,6 +1538,11 @@
         b.addEventListener('click', (e) => { e.stopPropagation(); setRiaH(m); });
         bar.appendChild(b);
       });
+      const expected = el('select', { id: 'trsort-ria-expected' });
+      for (const period of RIA_EXPECTED_H) expected.appendChild(el('option', {value: period.id, textContent: period.lbl}));
+      expected.value = riaExpectedId;
+      expected.onchange = () => setRiaExpectedH(expected.value);
+      bar.appendChild(el('label', { className: 'trs-expected' }, ['Rialzo atteso ', expected]));
       bar.appendChild(el('span', { className: 'trs-n' }));
       ['mousedown', 'click', 'wheel', 'keydown'].forEach((ev) => bar.addEventListener(ev, (e) => e.stopPropagation()));
       document.body.appendChild(bar);
@@ -2967,7 +3026,7 @@
     selBar();
     return true;
   }
-  window.__trsortNetUi = { version: 'netmean-live-quality-5.3.5', capital: () => PG_CAP };
+  window.__trsortNetUi = { version: 'netmean-live-quality-5.3.6', capital: () => PG_CAP };
   const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
   // Cella: media netta in % ed euro, probabilita sullo stesso payoff e mediana distinta.
   const pgTxt = (z) => fmtN(z.g) + '% · ' + pgEur(z.g) + ' · prob. ' + fmtN(z.v).replace('+', '') + '% · mediana ' + fmtN(z.median) + '%';
@@ -3276,6 +3335,28 @@
     return out;
   }
   const usaIntra = (st) => !!st && (/^dIn/.test(st.key || '') || activeFilters(st).some(([id]) => /^dIn/.test(id)));
+  // Le schede Rialzi possono essere le sole aperte. Gli stessi candidati alimentano
+  // gli storici e i fondamentali, con un gruppo a rotazione per ogni singola scheda.
+  const riaInputRotation = new WeakMap();
+  function riaForecastRows(ast, now) {
+    const rows = baseRows(ast);
+    if (ast.isUnmounted || !rows.length) return [];
+    const size = Math.min(12, rows.length);
+    let cursor = riaInputRotation.get(ast);
+    if (!cursor || now - cursor.at >= 60000) {
+      cursor = { start: cursor ? (cursor.start + cursor.size) % rows.length : 0, size, at: now };
+      riaInputRotation.set(ast, cursor);
+    }
+    const streamed = [], visible = [], rotating = [];
+    for (const r of rows) {
+      const id = String(r.isin || r.id || '');
+      if (pgStreamIds.has(id)) streamed.push(r);
+      else if (hot.has(id) && visible.length < 60) visible.push(r);
+    }
+    for (let j = 0; j < size; j++) rotating.push(rows[(cursor.start + j) % rows.length]);
+    return [...new Set([...streamed, ...visible, ...rotating])].filter((r) =>
+      ISIN_RE.test(String(r.isin || r.id || '')) && riaOk(ast, r));
+  }
   const riaGraphCursor = new WeakMap();
   function riaGraphDiscovery(serve) {
     const found = new Set();
@@ -4643,6 +4724,7 @@
     for (const ast of astCache) if (isSelEtf(ast) || isSelStockAst(ast)) for (const r of (state.get(ast) && state.get(ast).view) || baseRows(ast)) add(String(r.isin || r.id || ''), 0);
     // per ultimi e senza ripassare i grafici brevi: serve solo lo storico lungo (ogni 12 ore)
     for (const ast of astCache) if (serveStorico(ast)) for (const r of baseRows(ast)) add(String(r.isin || r.id || ''), 0, true);
+    for (const ast of riaAperte()) for (const r of riaForecastRows(ast, now)) add(String(r.isin || r.id || ''), 0, true);
     // dopo la pulizia degli storici si rileggono una volta anche gli strumenti esclusi dai criteri della scheda
     for (const ast of astCache) if (isSelEtf(ast) || isSelStockAst(ast)) for (const r of baseRows(ast)) {
       const i = String(r.isin || r.id || ''), e = trC[i];
@@ -4834,22 +4916,27 @@
   }
   // elenco da leggere, in ordine: righe a schermo (2), lista mostrata nella scheda (1), tutto il resto (0)
   function raDaLeggere() {
-    const now = Date.now(), etf = new Map(), az = new Map(), inLista = new Set();
+    const now = Date.now(), etf = new Map(), az = new Map(), inLista = new Set(), riaLive = new Set();
+    let selezione = false;
     for (const ast of astCache) {
-      if (ast.isUnmounted || !(isSelEtf(ast) || isSelStockAst(ast))) continue;
+      if (ast.isUnmounted) continue;
+      const ria = isRiaAst(ast);
+      if (!ria && !(isSelEtf(ast) || isSelStockAst(ast))) continue;
+      if (!ria) selezione = true;
       const st = state.get(ast);
       for (const r of ((st && st.view) || []).slice(0, 150)) inLista.add(String(r.isin || r.id || ''));
-      for (const r of baseRows(ast)) {
+      for (const r of ria ? riaForecastRows(ast, now) : baseRows(ast)) {
         const i = String(r.isin || r.id || '');
+        if (ria && pgStreamIds.has(i)) riaLive.add(i);
         if (ISIN_RE.test(i)) (isEtfR(r) ? etf : az).set(i, r);
       }
     }
-    for (const r of m2ScItems || []) { const i = String(r.isin || ''); if (ISIN_RE.test(i) && !az.has(i)) az.set(i, r); }
+    if (selezione) for (const r of m2ScItems || []) { const i = String(r.isin || ''); if (ISIN_RE.test(i) && !az.has(i)) az.set(i, r); }
     const out = [], presi = new Set(); // presi: un solo ETF per indice in coda
     const scegli = (m, tipo) => {
       for (const [i, r] of m) {
         if (raProvate.get(i) > now || raVuoti[i] > now || raDiag[tipo].fermo > now) continue;
-        const pri = hot.has(i) ? 2 : inLista.has(i) ? 1 : 0;
+        const pri = riaLive.has(i) ? 3 : hot.has(i) ? 2 : inLista.has(i) ? 1 : 0;
         if (tipo === 'az') {
           if (fwdC[i] && now - fwdC[i].t < (pri ? RA_FRESCO : RA_NORMALE)) continue;
           if (m2Up(r) === null) continue; // senza obiettivo non c'e nulla da pesare
@@ -4908,7 +4995,7 @@
   async function raObiettivi() {
     if (raTgBusy || Date.now() - raTgT < 15 * 60e3) return;
     await loadSelList();
-    const id = raScreener();
+    const id = raScreener() || [...selList.map].find(([, x]) => x.type === 'SCREENER' && RIA_RE.test(x.name))?.[0];
     if (!id) return;
     raTgBusy = true; raTgT = Date.now();
     try {
@@ -4936,7 +5023,7 @@
     // perche non ha le schede selezione, ci pensa una finestra visibile che le ha
     if (raBusy || !ws || ws.readyState !== 1) return;
     if (!isLeader && (document.visibilityState !== 'visible' || performance.now() < 120e3 || Date.now() - (+localStorage.getItem('trsort.raguida') || 0) < 5 * 60e3)) return;
-    if (!astCache.some((a) => isSelEtf(a) || isSelStockAst(a))) return;
+    if (!astCache.some((a) => !a.isUnmounted && (isSelEtf(a) || isSelStockAst(a) || isRiaAst(a)))) return;
     const segna = () => { if (isLeader) { try { localStorage.setItem('trsort.raguida', String(Date.now())); } catch (e) { /* spazio pieno */ } } };
     segna();
     raBusy = true;
@@ -5061,6 +5148,9 @@
     ...RIA_H.map(([n, l]) => ({ id: 'rz' + n, calc: (r) => riaVal(r, n), min: n, lab: l, fmt: 'ria', sel: 3,
       unit: RIA_OBSERVED.has(n) ? 'percent_price_return' : undefined,
       size: 145, label: 'Rialzo ultimi ' + l + (RIA_OBSERVED.has(n) ? ' (%)' : '') })),
+    ...RIA_EXPECTED_H.map(period => ({ ...period, fmt: 'riaExpected', sel: 3, size: 165,
+      label: 'Rialzo atteso ' + period.lbl + ' (%)', unit: 'estimated_price_return_pct_from_ask',
+      calc: r => riaExpectedValue(r, period.h) })),
     { id: 'rzVol', calc: (r) => volAnnua(r), fmt: 'vol', sel: 3, size: 112, label: 'Volatilità annua (%)' }, // utente 9/12/2026
     ...[15, 30, 60].map((n) => ({ id: 'dIn' + n, calc: (r) => intraVal(r, n), min: n, fmt: 'intra', no3: true, size: 130, label: 'Rialzo ultimi ' + n + ' min (punti %)' })),
     { id: 'raTgt', calc: (r) => tpVal(r, 1), fmt: 'tp', size: 200, label: 'Target price (€ · da qui al target %)' },
@@ -5072,10 +5162,10 @@
     { id: 'raVadP', calc: vadVal(ptVad), fmt: 'vadP', size: 170, label: 'Punti SMA 200G + calo dal massimo (0-4)' },
     { id: 'raPma', calc: pmaVal, fmt: 'pma', size: 200, label: 'Differenza dal PMA teorico (%)' },
     ...[1, 3, 5].map((n) => ({ id: 'raSf' + n, calc: (r) => sfUtVal(r, n), hs: n, fmt: 'sf', size: 210, label: 'CAGR netto atteso ' + (n === 1 ? '1 anno' : n + ' anni') + ' (% e € all\'anno)' })),
-    { id: 'ra1w', calc: (r) => raVal(r, 1 / 52), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 settimana (%)' },
-    { id: 'ra1m', calc: (r) => raVal(r, 1 / 12), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 mese (%)' },
-    { id: 'ra3m', calc: (r) => raVal(r, 0.25), fmt: 'ra', size: 176, label: 'Rialzo atteso 3 mesi (%)' },
-    { id: 'ra1y', calc: (r) => raVal(r, 1), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 anno (%)' },
+    { id: 'ra1w', no3: true, calc: (r) => raVal(r, 1 / 52), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 settimana (%)' },
+    { id: 'ra1m', no3: true, calc: (r) => raVal(r, 1 / 12), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 mese (%)' },
+    { id: 'ra3m', no3: true, calc: (r) => raVal(r, 0.25), fmt: 'ra', size: 176, label: 'Rialzo atteso 3 mesi (%)' },
+    { id: 'ra1y', no3: true, calc: (r) => raVal(r, 1), fmt: 'ra', size: 176, label: 'Rialzo atteso 1 anno (%)' },
     ...PG_H.map(([h, lbl], i) => ({ id: 'pg' + ['1w', '1m', '3m', '1y', '3y', '5y'][i], calc: (r) => pgVal(r, h), h, lbl, fmt: 'pg', size: 390, label: 'Stima netta modello ' + lbl + ' (% · € · probabilità · mediana)' })),
     ...[2, 3, 5].map((n) => ({ id: 'ra' + n + 'y', calc: (r) => raAnniVal(r, n), anni: n, fmt: 'raN', size: 210, label: 'Rialzo atteso ' + n + ' anni (%)' })),
     { id: 'tsTR', calc: (r) => crVal(r, 'tr'), g: 'tr', fmt: 'cresc', size: 130, label: 'TR tot 1g-1a (1-10)' },
@@ -5192,6 +5282,10 @@
     return [...state].filter(([ast, st]) => !ast.isUnmounted &&
       (isObservedRiaKey(st.key) || (st.filters && activeFilters(st).some(([id]) => isObservedRiaKey(id)))) && isRiaAst(ast));
   }
+  function expectedRankingViews() {
+    return [...state].filter(([ast, st]) => !ast.isUnmounted &&
+      (isExpectedRiaKey(st.key) || (st.filters && activeFilters(st).some(([id]) => isExpectedRiaKey(id)))) && isRiaAst(ast));
+  }
   let observedExpiryAt = Infinity, observedExpiryTimer = null;
   function trackObservedExpiry(expiresAt) {
     const now = Date.now();
@@ -5220,8 +5314,9 @@
       const views = new Set();
       if (margin) for (const [ast] of pgActiveRanks()) views.add(ast);
       if (observed) for (const [ast] of observedRankingViews()) views.add(ast);
+      for (const [ast] of expectedRankingViews()) views.add(ast);
       for (const ast of views) applyView(ast, true);
-      if (views.size || observed) requestPerfPaint();
+      requestPerfPaint();
     }, 350);
   }
   function pgRankLive(rows, dir, metric, now, scenario = pgLiveScenario) {
@@ -5301,11 +5396,13 @@
     pgStreamChecked = now;
     const ranks = document.hidden ? [] : pgActiveRanks();
     const open = !document.hidden && marketOpen(now);
-    const active = open ? [...new Map([...ranks, ...observedRankingViews()])] : [];
+    const active = open ? [...new Map([...ranks, ...observedRankingViews(), ...expectedRankingViews()])] : [];
     // Displayed instruments take priority even when another mounted table supplies the rotation pool.
     const visibleOnly = new Set();
-    if (open && RIA_OBSERVED.has(riaH)) {
-      for (const cell of document.querySelectorAll('[role="gridcell"][data-column-id="rz' + riaH + '"]')) {
+    if (open) {
+      const visibleSelector = '[role="gridcell"][data-column-id^="rzExpected"]' +
+        (RIA_OBSERVED.has(riaH) ? ', [role="gridcell"][data-column-id="rz' + riaH + '"]' : '');
+      for (const cell of document.querySelectorAll(visibleSelector)) {
         const row = cell.closest('[data-row-id]'), id = row && row.getAttribute('data-row-id');
         if (/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(id) && cell.getClientRects().length) visibleOnly.add(id);
         if (visibleOnly.size >= 24) break;
@@ -6275,6 +6372,7 @@
   let sel2View = (() => { try { return cleanSel2View(JSON.parse(localStorage.getItem(SEL2_VIEW_KEY) || 'null')); } catch (e) { return cleanSel2View(null); } })();
   function visibleColFor(p, sel) {
     if (!p || !perSel(p, sel)) return false;
+    if (sel === 3 && p.fmt === 'riaExpected') return p.id === riaExpectedId;
     if (sel === 3 && p.fmt === 'ria') return p.min === riaH;
     if (sel !== 2) return visCol(p);
     // Il netto standard del periodo rimane disponibile anche quando manca la quotazione live.
@@ -6314,6 +6412,7 @@
   }
   // mai ordinati da una colonna nascosta; chi ordinava per il vecchio Rialzo passa al rialzo atteso a 1 anno
   const chiaveOk = (k, sel = 0) => {
+    if (sel === 3 && /^(rialzo|ra1w|ra1m|ra3m|ra1y)$/.test(k || '')) return riaExpectedId;
     if (k === 'rialzo') return 'ra1y';
     if (/^expRib[135]_[15]$/.test(String(k || ''))) k = k.slice(0, -1) + '3';
     return k && !(PERF_BY_ID[k] && !visibleColFor(PERF_BY_ID[k], sel)) ? k : null;
@@ -6482,7 +6581,7 @@
      }
     const v = pc.calc ? pc.calc(row) : perfVal(row, pc.key);
     const sc = pc.fmt === 'score', nv = pc.fmt === 'nav', cv = pc.fmt === 'conv';
-    if (['liveMargin', 'livePrice', 'observedVol', 'observedMdd', 'dataQuality'].includes(pc.fmt)) { paintLiveMetric(c, pc, row); return; }
+    if (['liveMargin', 'livePrice', 'riaExpected', 'observedVol', 'observedMdd', 'dataQuality'].includes(pc.fmt)) { paintLiveMetric(c, pc, row); return; }
     if (pc.fmt === 'm2' || pc.fmt === 'm2s') { paintM2(c, pc, row); return; }
     if (pc.fmt === 'tp') { paintTp(c, pc, row); return; }
     if (pc.fmt === 'intra') { paintIntra(c, pc, row); return; }
@@ -6722,6 +6821,8 @@
       #trsort-ria .trs-t { font-weight: 700; margin-right: 4px; }
       #trsort-ria button { background: #f2f2f2; color: #1a1a1a; border: 1px solid #c8c8c8; border-radius: 4px; padding: 3px 9px; cursor: pointer; font: 12px sans-serif; }
       #trsort-ria button.on { background: #138a43; border-color: #138a43; color: #fff; font-weight: 700; }
+      #trsort-ria .trs-expected { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+      #trsort-ria .trs-expected select { padding: 3px; border: 1px solid #c8c8c8; border-radius: 4px; background: #fff; color: #1a1a1a; font: inherit; }
       #trsort-ria .trs-n { color: #1565c0; margin-left: 6px; }
       .trsort-pv { display: block; width: 100%; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
       .trsort-giorno { display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: flex-end !important; line-height: 11px !important; }
@@ -7953,6 +8054,13 @@
   // Values, composite sort keys and multi-part display components have different meanings.
   // Never publish an ordering penalty (e.g. -1e6 for 'evitare') as a financial percentage.
   function exportIndicatorRecord(c, r, evaluatedAt) {
+    if (c.fmt === 'riaExpected') {
+      const z = pgLiveScenario(r, c.h, evaluatedAt);
+      return { value: z.available ? z.pricePerformancePct : null, status: z.available ? 'conditional_uncalibrated' : 'missing',
+        sortKey: null, details: z.available ? { horizon: c.lbl, horizonYears: c.h, unit: c.unit, entryAsk: z.quote.ask,
+          expectedPrice: z.quote.mid * z.model.priceOnlyGrossMean, quoteAt: z.quote.quoteAt, exchange: z.quote.exchange,
+          currency: 'EUR', calculatedAt: z.model.calculatedAt, modelVersion: z.model.version, calibrated: false } : { horizon: c.lbl, reason: z.why } };
+    }
     if (c.fmt === 'ria' && RIA_OBSERVED.has(c.min)) {
       const o = observedIntraday(r, c.min, evaluatedAt);
       const available = Number.isFinite(o.v);

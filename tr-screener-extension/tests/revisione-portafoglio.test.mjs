@@ -23,3 +23,12 @@ test('snapshot assente, duplicati e notizie senza data non producono valori inve
   assert.equal(r.positions.length,0);assert.equal(r.news.length,0);assert.match(r.summary,/aggiornare/);
  }
 });
+test('leader distinti a 7 giorni e 1 anno, prezzi superati esclusi e soglia di costo verificata',async()=>{
+ const {priceLeaders}=await import('../autorun/revisione-portafoglio.mjs');
+ const candidates=new Map([[ids[0],['ETF selezione 2']],[ids[1],['ETF selezione 2']],[ids[2],['Azioni selezione 2']]]);
+ const row={isin:ids[0],name:'A',horizonDays:7,capitalEUR:5000,exchange:'TIB',bid:99.99,ask:100,askSize:100,quoteAt:at-3000,currency:'EUR',netEUR:28,priceGrowthPct:2,p10EUR:-80,probability:.62};
+ const markets={7:{rows:[row,{...row,isin:ids[1],netEUR:24,priceGrowthPct:3},{...row,isin:ids[2],netEUR:500,quoteAt:at-150000}]},365:{rows:[{...row,horizonDays:365,netEUR:1.5}]}};
+ const actual=priceLeaders({markets,ids:candidates,asOf:at});
+ assert.deepEqual(actual.map(x=>[x.horizonDays,x.metric,x.status]),[[7,'net','available'],[7,'growth','available'],[365,'both','unavailable']]);
+ assert.equal(actual[0].isin,ids[0]);assert.equal(actual[1].isin,ids[1]);
+});

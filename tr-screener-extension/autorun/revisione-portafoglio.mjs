@@ -17,7 +17,34 @@ function provenScreen(screen,label) {
 async function external(module,fn,params,empty) {
  try {return await (await import(module))[fn](params) || empty;} catch {return empty;}
 }
-export async function buildReview({source,refs,market,context,asOf,root,resolve,readHeld}){
+export function priceLeaders({markets,ids,asOf}){
+ const opportunities=[];
+ for(const horizonDays of [7,365]){
+  const market=markets?.[horizonDays];
+  const eligible=[];
+  for(const row of market?.rows||[]){
+   const bid=row.bid,ask=row.ask,quoteAt=row.quoteAt,capital=row.capitalEUR,net=row.netEUR,growth=row.priceGrowthPct;
+   const probability=finite(row.probability)?row.probability:finite(row.probabilityPct)?row.probabilityPct/100:null;
+   if(!ids.has(row.isin)||row.horizonDays!==horizonDays||capital!==5000||row.currency!=='EUR'||
+      !row.exchange || !(bid>0 && ask>=bid) || !fresh(quoteAt,asOf,120000) ||
+      !(growth>0 && probability>.5 && probability<=1) || !finite(net)||!finite(row.p10EUR)||row.p10EUR < -capital ||
+      net<=Math.max(2,capital*(ask-bid)/ask))continue;
+   if(finite(row.askSize) && row.askSize*ask < capital-1)continue;
+   eligible.push({horizonDays,status:'available',isin:row.isin,name:row.name,sourceScreen:ids.get(row.isin).join(' / '),
+    capitalEUR:capital,netEUR:net,p10EUR:row.p10EUR,probability,growthPct:growth,bid,ask,quoteAt,
+    exchange:row.exchange,currency:'EUR',netMarginPct:100*net/capital,priceLabel:'Margine stimato positivo al prezzo lettera'});
+  }
+  if(!eligible.length){
+   opportunities.push({horizonDays,metric:'both',status:'unavailable',reason:'Nessuna alternativa verificata delle due schede supera i controlli di prezzo, costi e probabilità su questa durata.'});continue;
+  }
+  const ordered=(key)=>eligible.slice().sort((a,b)=>b[key]-a[key]||b.p10EUR-a.p10EUR||a.isin.localeCompare(b.isin))[0];
+  const net=ordered('netEUR'),growth=ordered('growthPct');
+  opportunities.push({...net,metric:net.isin===growth.isin?'both':'net'});
+  if(growth.isin!==net.isin)opportunities.push({...growth,metric:'growth'});
+ }
+ return opportunities;
+}
+export async function buildReview({source,refs,market,markets,context,asOf,root,resolve,readHeld}){
  const slotAt=asOf-asOf%HALF_HOUR;
  const sourceAt=source?.source?.collectedAt;
  const stamped=Number.isSafeInteger(sourceAt) && sourceAt<=asOf+1000;
@@ -45,6 +72,7 @@ export async function buildReview({source,refs,market,context,asOf,root,resolve,
   const label=n=>Number.isSafeInteger(n)&&n>=0?n:'n.d.';
   screenCoverage[name]=unique.size+' ISIN verificati su '+label(screen.expected)+' attesi; '+label(screen.ranked)+' con stima alla fonte';
  }
+ const opportunities=priceLeaders({markets,ids,asOf});
  const allowedRows=(market?.rows||[]).filter(r=>ids.has(r.isin));
  const checkedMarket={...market,rows:allowedRows,examined:allowedRows.length,reason:available.size?'Nessuna alternativa delle schede con dati comparabili, recenti e adatti al profilo.':'Appartenenza alle schede da verificare.'};
  const readMarket=async()=>checkedMarket,readPortfolio=async()=>source;
@@ -83,24 +111,25 @@ export async function buildReview({source,refs,market,context,asOf,root,resolve,
  const coverage=bookCoverage+' alternative delle due schede con book recente nel confronto. '+
   (held.some(p=>p.costBasisKnown!==true)?'Costo fiscale mancante per una o più vendite. ':'')+
   (news.length?'Notizie con fonte e data.':'Nessuna notizia recente verificata in questo ciclo.');
- return {slotAt,asOf,sourceAt:stamped?sourceAt:null,positions,summary,coverage,news,screenCoverage,marketContext:context||null,portfolioFresh:recent};
+ return {slotAt,asOf,sourceAt:stamped?sourceAt:null,positions,summary,coverage,news,screenCoverage,opportunities,marketContext:context||null,portfolioFresh:recent};
 }
 export async function runReview({directory=nativeRoot,preview=false,now=Date.now}={}){
  const root=path.join(directory,'push');
  let source=null;try{source=JSON.parse(await fs.readFile(path.join(directory,'mobile','private','portfolio-source.json'),'utf8'));}catch{}
  const initial=now();const positions=Array.isArray(source?.positions)?source.positions:[];
- const [refs,market,context,engine,holding]=await Promise.all([
+ const candidateMarket=horizonDays=>external('./balanced-candidates.mjs','getBalancedCandidates',{root,asOf:initial,excludeIsins:[],capitalEUR:5000,horizonDays,deadlineMs:6500},{});
+ const [refs,market,shortMarket,context,engine,holding]=await Promise.all([
   external('./screener-reference.mjs','readScreenReferences',{nativeRoot:directory,now:initial},{}),
-  external('./balanced-candidates.mjs','getBalancedCandidates',{root,asOf:initial,excludeIsins:positions.map(p=>p.id),capitalEUR:5000,deadlineMs:6500},{}),
+  candidateMarket(365),candidateMarket(7),
   external('./review-market-context.mjs','getReviewMarketContext',{nativeRoot:directory,positions,asOf:initial},{}),
   import('./rivaluta-alternative.mjs').catch(()=>null),import('./balanced-holdings.mjs').catch(()=>null)
  ]);
- const asOf=now(),review=await buildReview({source,refs,market,context,asOf,root,resolve:engine?.resolveRivaluta,readHeld:holding?.readHeldScenario});
+ const asOf=now(),review=await buildReview({source,refs,market,markets:{7:shortMarket,365:market},context,asOf,root,resolve:engine?.resolveRivaluta,readHeld:holding?.readHeldScenario});
  const dir=path.join(directory,'mobile','private','revisioni-portafoglio');await fs.mkdir(dir,{recursive:true,mode:0o700});
  const file=path.join(dir,new Date(review.asOf).toISOString().replace(/:/g,'-')+'.json'),temp=file+'.'+process.pid+'.tmp';
  await fs.writeFile(temp,JSON.stringify(review),{mode:0o600});await fs.rename(temp,file);
  const result=preview?{status:'preview',sent:0}:await (await import('./portfolio-review-push.mjs')).sendPortfolioReview({root,review,now:asOf});
- return {slotAt:review.slotAt,asOf,sourceAt:review.sourceAt,positions:review.positions.length,screens:review.screenCoverage,news:review.news.length,status:result.status,sent:result.sent,delivery:result};
+ return {slotAt:review.slotAt,asOf,sourceAt:review.sourceAt,positions:review.positions.length,screens:review.screenCoverage,opportunities:review.opportunities.map(x=>({horizonDays:x.horizonDays,metric:x.metric,status:x.status,isin:x.isin})),news:review.news.length,status:result.status,sent:result.sent,delivery:result};
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  try{

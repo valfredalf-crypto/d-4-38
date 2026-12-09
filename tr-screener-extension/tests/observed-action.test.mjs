@@ -25,6 +25,12 @@ test('private comparison survives repeated decoration and never appears on lock 
  assert.match(alternativeText({...once,tag}),/ETF test · ISIN IE00B4L5Y983/);
  assert.match(alternativeText({...once,tag}),/frequenza di guadagno negli scenari 60%/);
  assert.match(alternativeText({...once,tag}),/Quotazione del/);
+ const sourceScenario={netEUR:10,p10EUR:-440,probability:.55,fitAt:asOf-86400000,quoteAt:asOf-200,exchange:'TIB',venueVerified:false};
+ const compare=decorateObservedAlert({...input,alternative:{...alternative,sourceScenario,sri:3,recommendedYears:5,class:'global_multi_asset',exchange:'TIB',venueVerified:true}});
+ const detail=alternativeText({...compare,tag});assert.match(detail,/Se investissi oggi la stessa cifra/);
+ assert.match(detail,/TIB pubblica/);assert.match(detail,/TIB verificata per il conto/);
+ assert.match(detail,/rischio SRI 3\/7/);assert.match(detail,/detenzione raccomandato 5 anni/);
+ assert.deepEqual(decorateObservedAlert({...compare,tag}),compare);
  const swapped=decorateObservedAlert({...input,alternative:{...alternative,kind:'switch',quality:'validated',incrementalEUR:150,holdNetEUR:-50,saleTaxEUR:12,costsEUR:4}});
  assert.match(alternativeText({...swapped,tag}),/vantaggio netto stimato rispetto a mantenere DE000A0H08L5/);
  for(const bad of [{toIsin:'IE00B4L5Y984'},{toIsin:alternative.sourceIsin},{capitalEUR:-5},{probability:3},{quoteAt:NaN}]){

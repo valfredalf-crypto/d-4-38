@@ -123,7 +123,8 @@ export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now
     Object.entries(members).some(([id,qty])=>qty && previousMembers[id] && qty!==previousMembers[id]) ||
     (cashHash && cashHash!==state.cashHash));
   const refreshDue=sameTarget && sourceAt>state.sourceAt && now-state.sourceAt>=10*60000;
-  if(!force && sameTarget && state.schema===2 && !structural && !refreshDue){
+  const firstScreenDelivery=sameTarget && state.screenRanksDelivered!==true && prepared.snapshot.rankings.length>0;
+  if(!force && sameTarget && state.schema===2 && !structural && !refreshDue && !firstScreenDelivery){
     if(state.contentHash===contentHash)return {status:'unchanged',sent:0,channel:'segnali',deviceReceiptVerified:false};
     if(now-state.sentAt<5*60000)return {status:'throttled',sent:0,nextAt:state.sentAt+5*60000,channel:'segnali',deviceReceiptVerified:false};
   }
@@ -137,7 +138,7 @@ export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now
   try{const r=await sendPush(sub,prepared.message,keys,{subject:'https://valfredalf-crypto.github.io/d-4-38/',ttl:900,topic:createHash('sha256').update('tr-segnali-mobile-sync').digest('base64url').slice(0,24)});lastHttp=Number.isInteger(r.status)?r.status:null;if(r.ok===true&&lastHttp>=200&&lastHttp<300)sent=1;else failed=1;}catch{failed=1;}
   if(sent){
     for(const id of Object.keys(members))if(!members[id] && previousMembers[id])members[id]=previousMembers[id];
-    const next={schema:2,sentAt:now,sourceAt,contentHash,snapshotId:summary.id,endpointHash,membershipHash,members,cashHash:cashHash || (sameTarget?state.cashHash:null) || null};
+    const next={schema:2,sentAt:now,sourceAt,contentHash,snapshotId:summary.id,endpointHash,membershipHash,members,screenRanksDelivered:(sameTarget && state.screenRanksDelivered===true)||prepared.snapshot.rankings.length>0,rankingsIncluded:prepared.snapshot.rankings.length,cashHash:cashHash || (sameTarget?state.cashHash:null) || null};
     const tmp=stateFile+'.'+process.pid+'.'+randomUUID()+'.tmp';
     try{await fs.writeFile(tmp,JSON.stringify(next),{mode:0o600,flag:'wx'});await fs.rename(tmp,stateFile);}
     finally{await fs.unlink(tmp).catch(()=>{});}

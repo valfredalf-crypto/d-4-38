@@ -142,7 +142,13 @@ export async function refreshBalancedCandidates({root=nativeRoot()}={}){
   const report={schema:1,asOf,scopeCounts,routedCounts,screenCoverage,examined,rows,eligible:rows.length,errors,held,
     reason:rows.length?'live_price_scenarios':!ref?'balanced_cache_unavailable':'no_eligible_alternative'};
   await write(file,{date:today,rows:stored});await write(path.join(d,'screen-live.json'),report);
-  return {asOf,scopeCounts,routedCounts,examined,eligible:rows.length,held,errors:Object.keys(errors).length};
+  let mobile;
+  try {
+    const {updateScreenSnapshot}=await import('./mobile/segnali/mobile-host.mjs');
+    const result=await updateScreenSnapshot(path.dirname(root),report);
+    mobile={status:result.pushStatus,rankingsPrepared:result.rankingsPrepared??null,rankingsSent:result.rankingsSent??null};
+  } catch(e) { mobile={status:'snapshot_unavailable',reason:String(e.message).slice(0,120)}; }
+  return {asOf,scopeCounts,routedCounts,examined,eligible:rows.length,held,errors:Object.keys(errors).length,mobile};
 }
 export async function getBalancedCandidates({root=nativeRoot(),asOf=clock(),excludeIsins=[],capitalEUR=CAPITAL,horizonDays=365}={}){
   const no={scopeCounts:{etf2:null,stock2:null},rows:[],examined:0,eligible:0,reason:'balanced_cache_unavailable'};

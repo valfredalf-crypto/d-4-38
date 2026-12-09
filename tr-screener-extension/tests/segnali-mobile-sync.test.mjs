@@ -99,3 +99,19 @@ test('selected device receives exact verified and current named-screen outcomes 
  const stale=summarize(source(),now+123000,report);assert.equal(stale.rankings.length,0);
  assert.equal(stale.coverage.rankGroups.find(r=>r.horizonDays===365&&r.assetType==='stock').status,'stale_book');
 });
+
+test('quote-side refresh reuses the actual portfolio timestamp and delivers the first ranked snapshot immediately',async t=>{
+ const {updateScreenSnapshot}=await import('../autorun/mobile/segnali/mobile-host.mjs');
+ const f=await setup(t),native=path.join(f.dir,'native'),push=path.join(native,'push'),priv=path.join(native,'mobile/private');
+ await fs.mkdir(push,{recursive:true});await fs.mkdir(priv,{recursive:true});
+ await fs.cp(f.cache,path.join(push,'data/cache'),{recursive:true});await fs.cp(path.join(f.dir,'lib'),path.join(push,'lib'),{recursive:true});
+ const input=path.join(priv,'portfolio-source.json');await fs.copyFile(f.input,input);
+ assert.equal((await sendSnapshot(input,push,{now})).sent,1);
+ const at=now+10000,stock='Azioni selezione 2';
+ const report={schema:1,asOf:at,examined:1,screenCoverage:[{name:stock,received:20,expected:40,selectedLive:1,membershipAsOf:now}],rows:[{isin:'US29084Q1004',name:'Sample',assetType:'stock',horizonDays:365,sourceScreen:stock,membershipAsOf:now,quoteAt:at,capitalEUR:5000,currency:'EUR',exchange:'TIB',venueVerified:true,validation:'scenario_only',incomeBasis:'price_only',bid:10,ask:10.2,netEUR:23,p10EUR:-12,probability:.61}]};
+ const cache=path.join(push,'data/cache/balanced-candidates');await fs.mkdir(cache);await fs.writeFile(path.join(cache,'screen-live.json'),JSON.stringify(report));
+ const first=await updateScreenSnapshot(native,report,at);assert.equal(first.rankingsSent,1);assert.equal(first.sent,1);
+ const s=JSON.parse(await fs.readFile(path.join(priv,'portfolio-snapshot.json')));assert.equal(s.rankings.length,1);assert.equal(s.generatedAt,at);assert.equal(s.source.collectedAt,now);
+ assert.equal((await updateScreenSnapshot(native,report,at)).pushStatus,'unchanged');
+ assert.equal((await updateScreenSnapshot(native,report,at+900001)).pushStatus,'source_expired');
+});

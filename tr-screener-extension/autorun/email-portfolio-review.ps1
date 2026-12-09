@@ -73,6 +73,8 @@ function GetWindow {
 }
 function Compose($w){
  $dialogs=@(OfType $w $kind::Window)
+ $prepared=@($dialogs|Where-Object {$s=Named $_ 'Oggetto';$s -and (Val $s) -ceq $script:subject})
+ if($prepared.Count -eq 1){return $prepared[0]}
  if($AdoptPreparedDraft){
   $empty=@($dialogs|Where-Object {$s=Named $_ 'Oggetto';$b=Named $_ 'Corpo del messaggio';$s -and $b -and [string]::IsNullOrWhiteSpace((Val $s)) -and [string]::IsNullOrWhiteSpace((Val $b))})
   if($empty.Count -eq 1){return $empty[0]}
@@ -130,11 +132,20 @@ try{
  $window=GetWindow
  $draft=Compose $window
  $to=Named $draft 'Destinatari diretti';$sub=Named $draft 'Oggetto';$editor=Named $draft 'Corpo del messaggio'
- if(!$to -or !$sub -or !$editor -or ![string]::IsNullOrWhiteSpace((Val $sub)) -or ![string]::IsNullOrWhiteSpace((Val $editor))){throw 'Draft controls not empty or unavailable'}
+ if(!$sub -or !$editor){throw 'Subject or editor unavailable'}
+ $previousSubject=Val $sub;$previousBody=Val $editor
+ if((![string]::IsNullOrWhiteSpace($previousSubject) -and $previousSubject -cne $subject) -or (![string]::IsNullOrWhiteSpace($previousBody) -and (Norm $previousBody) -cne (Norm $body))){throw 'Draft contains other content'}
  $existing=@((OfType $draft $kind::Text)|Where-Object {$_.Current.Name -match '^[^\s@]+@[^\s@]+\.[^\s@]+$'})
- if($existing.Count -eq 0){$to.GetCurrentPattern($vp).SetValue($cfg.recipient);$sub.SetFocus();Start-Sleep -Milliseconds 550}
- $recipients=@((OfType $draft $kind::Text)|Where-Object {$_.Current.Name -match '^[^\s@]+@[^\s@]+\.[^\s@]+$'})
- if($recipients.Count -ne 1 -or $recipients[0].Current.Name -ne $cfg.recipient -or ![string]::IsNullOrWhiteSpace((Val $to))){throw 'Single recipient unconfirmed'}
+ if($existing.Count -eq 0){
+  if(!$to){throw 'Recipient control unavailable'}
+  $to.SetFocus();$to.GetCurrentPattern($vp).SetValue($cfg.recipient);$sub.SetFocus()
+ }
+ for($i=0;$i -lt 12;$i++){
+  $recipients=@((OfType $draft $kind::Text)|Where-Object {$_.Current.Name -match '^[^\s@]+@[^\s@]+\.[^\s@]+$'})
+  if($recipients.Count -gt 0){break}
+  Start-Sleep -Milliseconds 250
+ }
+ if($recipients.Count -ne 1 -or $recipients[0].Current.Name -ne $cfg.recipient){throw 'Single recipient unconfirmed'}
  $sub.GetCurrentPattern($vp).SetValue($subject)
  $editor.GetCurrentPattern($vp).SetValue($body)
  if((Val $sub) -cne $subject -or (Norm (Val $editor)) -cne (Norm $body)){throw 'Full draft text verification failed'}

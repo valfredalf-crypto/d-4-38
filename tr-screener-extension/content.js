@@ -5123,9 +5123,12 @@
     } else if (was !== undefined && was !== sel) { refreshProp(dt, 'columnVisibility'); refreshProp(dt, 'columnOrder'); }
   }
 
+  // celle delle colonne aggiunte: ogni colonna di PERF_COLS deve rientrare qui (la verifica automatica lo controlla)
+  const PAINT_SEL = '[role="gridcell"][data-column-id^="perf"], [role="gridcell"][data-column-id^="exp"], [role="gridcell"][data-column-id="pxNav"], [role="gridcell"][data-column-id^="trend"], [role="gridcell"][data-column-id^="m2"], [role="gridcell"][data-column-id^="ra"], [role="gridcell"][data-column-id^="dIn"], [role="gridcell"][data-column-id^="pg"], [role="gridcell"][data-column-id^="tsRec"], [role="gridcell"][data-column-id^="tsInt"], [role="gridcell"][data-column-id^="tsLun"], [role="gridcell"][data-column-id="tsTR"], [role="gridcell"][data-column-id="tsTL"]';
+  const paintMancanti = () => typeof document.createElement('div').matches !== 'function' ? [] : Object.keys(PERF_BY_ID).filter((id) => { const d = document.createElement('div'); d.setAttribute('role', 'gridcell'); d.setAttribute('data-column-id', id); return !d.matches(PAINT_SEL) && !d.matches(GIORNO_SEL); });
   let paintErr = ''; // ultimo errore di disegno: lo riporta la verifica automatica
   function paintPerf() {
-    document.querySelectorAll('[role="gridcell"][data-column-id^="perf"], [role="gridcell"][data-column-id^="exp"], [role="gridcell"][data-column-id="pxNav"], [role="gridcell"][data-column-id^="trend"], [role="gridcell"][data-column-id^="m2"], [role="gridcell"][data-column-id^="ra"], [role="gridcell"][data-column-id^="dIn"], [role="gridcell"][data-column-id^="tsRec"], [role="gridcell"][data-column-id^="tsInt"], [role="gridcell"][data-column-id^="tsLun"], [role="gridcell"][data-column-id="tsTR"], [role="gridcell"][data-column-id="tsTL"]').forEach((c) => {
+    document.querySelectorAll(PAINT_SEL).forEach((c) => {
       const pc = PERF_BY_ID[c.getAttribute('data-column-id')];
       if (!pc) return;
       const r = c.closest('[data-row-id]');
@@ -6335,6 +6338,8 @@
       if (nCsAz) add('EPS nella convenienza delle azioni', nEps >= nCsAz * 0.7 ? 'ok' : 'warn', nEps + ' azioni su ' + nCsAz + ' con la crescita EPS (per le altre Trade Republic non la fornisce)');
       regola('trend', 'Trend 1-10 e andamento totale', 'tutti coerenti');
       if (regole.errore) add('Errori di calcolo', 'err', regole.errore.length + ': ' + es(regole.errore, 3));
+      { let man9 = []; try { man9 = paintMancanti(); } catch (e) { man9 = ['controllo non riuscito: ' + String((e && e.message) || e).slice(0, 80)]; }
+        add('Colonne disegnate a schermo', man9.length ? 'err' : 'ok', man9.length ? 'colonne mai disegnate (celle vuote): ' + man9.join(', ') : 'tutte le ' + Object.keys(PERF_BY_ID).length + ' colonne aggiunte hanno il disegno delle celle'); }
       add('Celle e riquadri', celle.length ? 'err' : 'ok', celle.length ? celle.length + ' strumenti con problemi: ' + es([...voci].sort((a, b) => b[1] - a[1]).map(([v, q2]) => v + ' x' + q2), 5) + ' (es. ' + es(celle, 3) + ')' : colsFor(0).length + '+ colonne disegnate senza errori per ' + n + ' strumenti');
       add('Netto atteso: convenienza live e massimo ribasso', nc > (n - nb) * 0.7 && nm >= ne * 0.8 ? 'ok' : 'warn', 'convenienza su ' + nc + '/' + (n - nb) + ' non obbligazionari, massimo ribasso dallo storico su ' + nm + '/' + ne + ' ETF');
       const open = marketOpen(Date.now()), ids = [...tutti.keys()], now = Date.now();

@@ -1,7 +1,7 @@
 import {decorateObservedAlert} from './observed-action.mjs';
 import {SNAPSHOT_KIND,decodeSnapshotMessage,safeNotification} from './mobile/snapshot.mjs';
 import {saveSnapshot,saveAlert} from './mobile/storage.mjs';
-// Scoped routing version 20261209.
+// Scoped routing and signed account balance, 20261209.2.
 // Service worker dell'app «TR Segnali»: riceve le notifiche push spedite dal PC (scripts/segnali.js), le mostra e le
 // conserva in un piccolo archivio locale che la pagina legge per l'elenco dei segnali ricevuti.
 const STORE = 'tr-segnali';

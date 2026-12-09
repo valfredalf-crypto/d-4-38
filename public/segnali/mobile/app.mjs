@@ -14,12 +14,15 @@ function metric(parent,label,value){const d=node('div');d.append(node('span',lab
 function renderPortfolio(){
   const state=snapshotState(snapshot);displayedFreshness=state.status;$('sync-status').textContent=state.label;
   $('sync-status').className=state.status==='fresh'?'positive':'';
-  if(!snapshot){$('sync-detail').textContent='Il portafoglio viene letto dalla sessione Trade Republic del tuo PC.';$('portfolio-count').textContent='';$('portfolio-value').textContent='—';$('cash-value').textContent='—';$('concentration-note').textContent='';$('portfolio-note').textContent='Nessun dato di esempio: attendi la prima sincronizzazione o importa un export compatibile.';empty($('positions'),'Il telefono non ha ancora ricevuto le tue posizioni.');return;}
+  if(!snapshot){$('sync-detail').textContent='Il portafoglio viene letto dalla sessione Trade Republic del tuo PC.';$('portfolio-count').textContent='';$('portfolio-value').textContent='—';$('cash-value').textContent='—';$('cash-note').hidden=true;$('concentration-note').textContent='';$('portfolio-note').textContent='Nessun dato di esempio: attendi la prima sincronizzazione o importa un export compatibile.';empty($('positions'),'Il telefono non ha ancora ricevuto le tue posizioni.');return;}
   $('sync-detail').textContent='Dati del '+when(snapshot.source.collectedAt)+' · inviati '+when(snapshot.generatedAt)+(snapshot.source.portfolioComplete===true?'':' · copertura non confermata');
   const pos=snapshot.positions,known=pos.filter(p=>Number.isFinite(p.marketValueEUR));
   $('portfolio-count').textContent=pos.length+' posizioni';
   $('portfolio-value').textContent=known.length===pos.length && (pos.length>0 || snapshot.source.portfolioComplete===true)?euro(known.reduce((s,p)=>s+p.marketValueEUR,0)):'n.d.';
   $('cash-value').textContent=euro(snapshot.cashEUR);
+  const debit=Number.isFinite(snapshot.cashEUR) && snapshot.cashEUR<0;
+  $('cash-note').hidden=!debit;
+  $('cash-note').textContent=debit?'Disponibile per acquisti dal saldo: '+euro(0):'';
   $('positions').replaceChildren();
   for(const p of pos){const row=node('article',undefined,'item'),head=node('div',undefined,'item-head'),left=node('div');left.append(node('h3',p.name || p.id),node('div',p.id+' · '+({stock:'Azione',etf:'ETF',crypto:'Crypto'}[p.assetType || p.type] || 'Strumento'),'meta'));head.append(left,node('strong',euro(p.marketValueEUR),'amount'));row.append(head,node('div','Quantità: '+(Number.isFinite(p.quantity)?p.quantity.toLocaleString('it-IT',{maximumFractionDigits:8}):'n.d.')+' · costo fiscale: '+(p.costBasisKnown===true?euro(p.unitCostBasisEUR)+' / unità':'da verificare'),'meta'));$('positions').append(row);}
   const observedTotal=known.reduce((sum,p)=>sum+p.marketValueEUR,0),largest=observedTotal>0 && known.length===pos.length?known.reduce((a,b)=>a.marketValueEUR>=b.marketValueEUR?a:b):null;
@@ -57,6 +60,10 @@ function renderIndicativePlan(){
 function renderPlan(){
   const root=$('proposals');root.replaceChildren();const state=snapshotState(snapshot),plan=snapshot?.reallocation;
   $('plan-status').textContent=!snapshot?'Attendi uno snapshot del portafoglio.':!plan?'Il PC non ha ancora inviato un confronto di riallocazione.':!state.canUseProposals?'Confronto da aggiornare: dati non recenti o portafoglio incompleto.':'Scenari del modello, da verificare prima di decidere. Non sono previsioni validate.';
+  if(Number.isFinite(snapshot?.cashEUR) && snapshot.cashEUR<0){
+    $('plan-status').textContent='Saldo negativo. Nessuna liquidità disponibile per nuovi acquisti.';
+    $('constraints').textContent='';return;
+  }
   const c=plan?.status==='blocked'?null:plan?.constraints;
   $('constraints').textContent=c?'Limiti usati nel calcolo: '+[c.maxPositionWeightPct!=null?'singola posizione '+percent(c.maxPositionWeightPct):null,c.maxCryptoWeightPct!=null?'crypto '+percent(c.maxCryptoWeightPct):null,c.maxTurnoverPct!=null?'capitale spostato '+percent(c.maxTurnoverPct):null,c.minCashWeightPct!=null?'liquidità '+percent(c.minCashWeightPct):null].filter(Boolean).join(' · ')+' · modificabili nel motore sul PC.':'';
   if(!plan){empty(root,'Nessuna proposta calcolata sui tuoi importi.');return;}

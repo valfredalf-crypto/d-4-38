@@ -137,7 +137,7 @@ def main():
     origins=[month_shift(anchor,x).isoformat() for x in (0,3,6,9) if month_shift(anchor,x)<instant.date()]
     rows=load_catalog(args.catalog); ids={r['isin'] for r in rows}
     args.state=args.state.resolve();args.output=args.output.resolve()
-    job_files=['refresh.py','collect_tr.py','collect_exchange.py','alternate_exchange.py','normalize.py','recalculate.cjs','publish.py','algsto-model.cjs','confirmed-non-funds.json','provider-exclusions.json']
+    job_files=['refresh.py','collect_tr.py','collect_exchange.py','alternate_exchange.py','normalize.py','recalculate.cjs','publish.py','algsto-model.cjs','confirmed-non-funds.json','confirmed-non-fund-evidence.json','provider-exclusions.json']
     code_digest=digest(b''.join(name.encode()+bytes.fromhex(checksum(HERE/name)) for name in sorted(job_files)))
     catalog_digest=digest(encoded(sorted((r['isin'],r['type']) for r in rows)))
     run_id=instant.strftime('%Y%m%dT%H%M%S')+'-'+digest(encoded([asof,origins,catalog_digest,args.source]))[:12]
@@ -153,7 +153,13 @@ def main():
         sup=day/'algsto-supplement'
         for local,path in [('confirmed-non-funds.json',sup/'confirmed-non-funds.json'),('provider-exclusions.json',sup/'justetf/qa-precision.json')]:
             path.parent.mkdir(parents=True,exist_ok=True)
-            if not path.exists():replace(path,(HERE/local).read_bytes())
+            if local=='confirmed-non-funds.json' and path.exists():
+                # Keep exchange-discovered classifications and apply newly verified exclusions on retries.
+                saved=json.loads(path.read_bytes())
+                merged={**saved, **json.loads((HERE/local).read_bytes())}
+                if merged!=saved:replace(path,encoded(merged))
+            elif not path.exists():
+                replace(path,(HERE/local).read_bytes())
         if args.offline and not any((day/sub).is_file() for sub in ('algsto-bulk/manifest.jsonl','algsto-supplement/exchange/manifest.jsonl')):
             raise ValueError('Nessuna raccolta archiviata per questo cutoff/catalogo/fonte')
         if not args.offline:

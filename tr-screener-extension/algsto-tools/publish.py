@@ -29,6 +29,7 @@ def main():
     folder=args.out/'snapshots'/args.snapshot;folder.mkdir(parents=True,exist_ok=True)
     class_path=ROOT.parent/'algsto-supplement/confirmed-non-funds.json'
     excluded=json.loads(class_path.read_bytes()) if class_path.exists() else {}
+    class_evidence=json.loads(Path(__file__).with_name('confirmed-non-fund-evidence.json').read_bytes())
     full={r['isin']:r for r in json.loads((ROOT.parent/'algsto-bulk/catalog.json').read_text())['items']}
     report=defaultdict(bucket);roll=defaultdict(bucket);eligible=Counter();stored=Counter();years=Counter();status=Counter(); sources=Counter()
     shards=[];shard={};totalbytes=0; samples={};methods=set();model_ids=set();asof=args.as_of
@@ -47,6 +48,10 @@ def main():
             if isin in excluded:
                 e['excludedAssetClass']=excluded[isin]
                 e['historyReason']='Titolo di debito '+excluded[isin]+' secondo i master di borsa, fuori classifica fondi ETF'
+                evidence=class_evidence.get(isin)
+                if evidence and evidence['assetClass']==excluded[isin]:
+                    e['name']=evidence['name']
+                    e['historyReason']=evidence['reason']
         for h in HORIZONS:
             f=e['fits'].get(h,{})
             if f.get('status')=='available':

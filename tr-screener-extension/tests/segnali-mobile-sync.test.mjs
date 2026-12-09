@@ -84,3 +84,18 @@ test('first observed debit is sent immediately and cannot fund any reallocation'
   assert.match(snapshot.reallocation.blockedReasons.join(' '),/Saldo negativo/);
   assert.deepEqual(snapshot.reallocation.proposals,[]);
 });
+
+test('selected device receives exact verified and current named-screen outcomes for each available horizon',async t=>{
+ const f=await setup(t),label='Azioni selezione 2',membershipAsOf=now-3600000, base={isin:'US29084Q1004',name:'Emcor',assetType:'stock',sourceScreen:label.toUpperCase(),membershipAsOf,horizonDays:365,quoteAt:now-1600,
+  bid:225,ask:225.2,currency:'EUR',exchange:'TIB',venueVerified:true,netEUR:467.53,p10EUR:-234,probability:.71,capitalEUR:5000,validation:'scenario_only',incomeBasis:'price_only',priceGrowthPct:12.331};
+ const report={schema:1,asOf:now-1000,examined:3,screenCoverage:[{name:label,expected:45,received:30,selectedLive:3,membershipAsOf}],rows:[base,{...base,horizonDays:91},{...base,isin:'US9581021055',quoteAt:now-125000},
+  {...base,isin:'DE000A0H08L5',sourceScreen:'Other'},{...base,isin:'IE00BP3QZB59',validation:'unavailable'}]};
+ await fs.mkdir(path.join(f.cache,'balanced-candidates'));await fs.writeFile(path.join(f.cache,'balanced-candidates/screen-live.json'),JSON.stringify(report));
+ let r=await sendSnapshot(f.input,f.dir,{now});assert.equal(r.rankingsIncluded,2);assert.equal(r.sent,1);
+ const msg=JSON.parse((await fs.readFile(f.calls,'utf8')).trim()).message,snapshot=JSON.parse(gunzipSync(Buffer.from(msg.data,'base64')));
+ assert.deepEqual(snapshot.rankings.map(r=>[r.id,r.horizonDays,r.rank,r.netP90EUR,r.quoteAt]),[[base.isin,91,1,null,base.quoteAt],[base.isin,365,1,null,base.quoteAt]]);
+ assert.equal(snapshot.coverage.screeners[0].examined,3);assert.equal(snapshot.coverage.rankGroups.find(r=>r.horizonDays===7&&r.assetType==='stock').status,'no_eligible');
+ assert.equal(snapshot.reallocation.proposals.length,0);assert.equal((await sendSnapshot(f.input,f.dir,{now:now+10})).status,'unchanged');
+ const stale=summarize(source(),now+123000,report);assert.equal(stale.rankings.length,0);
+ assert.equal(stale.coverage.rankGroups.find(r=>r.horizonDays===365&&r.assetType==='stock').status,'stale_book');
+});

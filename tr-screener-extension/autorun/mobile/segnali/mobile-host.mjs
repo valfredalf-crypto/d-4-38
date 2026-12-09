@@ -1,6 +1,7 @@
 /** Native-host adapter. All runtime artifacts remain under mobile/private on the PC. */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {readScreenReport} from './screen-rankings.mjs';
 import {randomUUID} from 'node:crypto';
 import {summarize,sendSnapshot,acquireCaptureLock} from './mobile-sync.mjs';
 export {acquireCaptureLock};
@@ -43,13 +44,14 @@ export async function receivePortfolio(raw,nativeDirectory,{now=Date.now()}={}){
  const sourceAt=source.source.collectedAt;
  if(now-sourceAt>15*60000 || sourceAt<previous?.source?.collectedAt)
    return {ok:false,stored:false,pushStatus:now-sourceAt>15*60000?'source_expired':'older_source',sourceAt,sent:0,needsFreshCapture:true,deviceReceiptVerified:false};
- const snapshot=summarize(source,now);
+ const screenReport=await readScreenReport(path.join(nativeDirectory,'push'));
+ const snapshot=summarize(source,now,screenReport);
  await writePrivate(file,source);await writePrivate(snapshotFile,snapshot);
  let result;
- try{result=await sendSnapshot(file,path.join(nativeDirectory,'push'),{now});}
+ try{result=await sendSnapshot(file,path.join(nativeDirectory,'push'),{now,screenReport});}
  catch(e){result={status:'not_sent',reason:String(e.message).slice(0,180),deviceReceiptVerified:false};}
  const response={ok:true,stored:true,positions:source.positions.length,sourceAt:source.source.collectedAt,pushStatus:result.status,
-  pushReason:result.reason || null,nextAt:result.nextAt || null,sent:result.sent || 0,failed:result.failed || 0,lastHttp:result.lastHttp || null,payloadBytes:result.payloadBytes || null,deviceReceiptVerified:false,scope:'brokerage_visible_panel',proposalsAvailable:false};
+  pushReason:result.reason || null,nextAt:result.nextAt || null,sent:result.sent || 0,failed:result.failed || 0,lastHttp:result.lastHttp || null,payloadBytes:result.payloadBytes || null,deviceReceiptVerified:false,scope:'brokerage_visible_panel',rankingsPrepared:snapshot.rankings.length,rankingsSent:result.sent?result.rankingsIncluded:null,proposalsAvailable:false};
  await writePrivate(path.join(privateDir,'sync-status.json'),response);return response;
  } finally {await release();}
 }

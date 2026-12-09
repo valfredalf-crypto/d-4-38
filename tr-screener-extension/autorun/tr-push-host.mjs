@@ -261,6 +261,11 @@ process.stdin.on('data', (d) => {
   process.stdin.pause();
   let m = null;
   try { m = JSON.parse(buf.subarray(4, 4 + n).toString('utf8')); } catch (e) { m = null; }
+  if(m?.favoritesObserved){
+    import('./favorites-source.mjs').then(({receiveFavoritesObserved})=>receiveFavoritesObserved(m.favoritesObserved,dir))
+      .then(reply).catch(()=>reply({ok:false,err:'favorites_storage_unavailable',retainedLastValidSource:true}));
+    return;
+  }
   if(m?.mobileCompanion){
     const {role,phase}=m.mobileCompanion;
     const allowed={board:['requested'],worker:['created','reused','create_failed','waiting_login','login_recovered'],companion:['loaded','waiting_header','opening_investimenti','opening_widget','opening_conto_titoli','portfolio_visible','reconciliation_pending','captured','unmanaged']};

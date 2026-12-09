@@ -117,6 +117,53 @@
     try { chrome.runtime.sendMessage({ dati: d }, () => { void chrome.runtime.lastError; }); } catch (e) { /* estensione ricaricata */ }
   });
 
+  // Observed favorites use a separate bounded transaction. Raw JSON bytes are
+  // split, never rows/strings truncated; the native host checks the full digest.
+  async function favoritesObservedBridge(snapshot) {
+    if (snapshot?.schema===1 && snapshot.kind==='favorites-observed-snapshot' && !snapshot.favoritesSource &&
+        ['blocked_auth','source_unavailable'].includes(snapshot.sourceStatus)) {
+      return new Promise(resolve=>{
+        try{chrome.runtime.sendMessage({favoritesObserved:{id:'fav-'+crypto.randomUUID(),phase:'status',status:snapshot.sourceStatus,observedAt:snapshot.capturedAt}},r=>{
+          const error=chrome.runtime.lastError;resolve(error?{ok:false,err:error.message}:r||{ok:false,err:'favorites_native_no_response'});
+        });}catch{resolve({ok:false,err:'favorites_extension_unavailable'});}
+      });
+    }
+    if (!snapshot || snapshot.schema !== 1 || snapshot.kind !== 'favorites-observed-snapshot' ||
+        !Array.isArray(snapshot.instruments) || !Array.isArray(snapshot.favoritesSource?.items) ||
+        snapshot.instruments.length > 50000 || snapshot.favoritesSource.items.length > 50000)
+      return {ok:false,err:'favorites_snapshot_incomplete',retainedLastValidSource:true};
+    const bytes = new TextEncoder().encode(JSON.stringify(snapshot));
+    if (bytes.length > 24 * 1024 * 1024) return {ok:false,err:'favorites_snapshot_over_24_mib',retainedLastValidSource:true};
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    const sha256 = [...digest].map(b => b.toString(16).padStart(2, '0')).join('');
+    const id = 'fav-' + crypto.randomUUID(), size = 540000, chunks = Math.ceil(bytes.length / size);
+    const send = payload => new Promise(resolve => {
+      try { chrome.runtime.sendMessage({favoritesObserved:{...payload,id}}, r => {
+        const error=chrome.runtime.lastError; resolve(error?{ok:false,err:error.message}:r||{ok:false,err:'favorites_native_no_response'});
+      }); } catch { resolve({ok:false,err:'favorites_extension_unavailable'}); }
+    });
+    let ack = await send({phase:'begin',expectedBytes:bytes.length,expectedChunks:chunks,expectedRows:snapshot.instruments.length,expectedMembers:snapshot.favoritesSource.items.length,sha256});
+    if (!ack.ok) return ack;
+    const failed = async r => { await send({phase:'abort'}); return {...r,retainedLastValidSource:true}; };
+    for (let index=0; index<chunks; index++) {
+      const part=bytes.subarray(index*size,Math.min((index+1)*size,bytes.length));let binary='';
+      for (let p=0; p<part.length; p+=8192) binary+=String.fromCharCode(...part.subarray(p,p+8192));
+      ack=await send({phase:'chunk',index,data:btoa(binary)});
+      if (!ack.ok) return failed(ack);
+    }
+    ack=await send({phase:'finish',chunks});
+    return ack.ok ? ack : failed(ack);
+  }
+  let favoritesSending=false;
+  addEventListener('message', ev => {
+    if (location.origin!=='https://app.traderepublic.com' || ev.source!==window || ev.origin!==location.origin) return;
+    const snapshot=ev.data?.__trsortFavorites;if (!snapshot || typeof snapshot!=='object') return;
+    const ack=r=>window.postMessage({__trsortFavoritesR:{id:snapshot.id,capturedAt:snapshot.capturedAt,r}},location.origin);
+    if (favoritesSending) { ack({ok:false,err:'favorites_import_in_progress',retainedLastValidSource:true}); return; }
+    favoritesSending=true;
+    favoritesObservedBridge(snapshot).then(ack,()=>ack({ok:false,err:'favorites_transport_failed',retainedLastValidSource:true})).finally(()=>{favoritesSending=false;});
+  });
+
   // Trasporto completo in blocchi: il background serializza le scritture dell'host fra tutte le finestre.
   async function esterniCompleti(q) {
     const send = (o) => new Promise((resolve) => {

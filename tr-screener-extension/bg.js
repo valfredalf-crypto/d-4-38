@@ -2,6 +2,15 @@ if(typeof importScripts==='function')importScripts('portfolio-companion-bg.js');
 // Service worker: inoltra gli avvisi portafoglio della pagina Trade Republic all'host locale it.trsort.push,
 // che li spedisce al telefono (app TR Segnali). Accetta solo messaggi dalle pagine app.traderepublic.com.
 let esterniQueue = Promise.resolve();
+let favoritesQueue = Promise.resolve();
+function favoritesTransportOwner(sender) {
+  if (sender?.id!==chrome.runtime.id || sender.frameId!==0 || !Number.isInteger(sender.tab?.id) || sender.tab.id<0) return null;
+  try {
+    const url=new URL(sender.url);
+    if(url.origin!=='https://app.traderepublic.com' || sender.origin && sender.origin!==url.origin) return null;
+    return {extensionId:sender.id,tabId:sender.tab.id,frameId:0,origin:url.origin,documentId:sender.documentId || url.href};
+  } catch { return null; }
+}
 const PUBLICATION_KEY='trsort.desktopPortfolioPublication';
 const preferSourceFor=5*60000;
 const observationLifetime=15*60000;
@@ -56,6 +65,22 @@ async function publishPortfolio(msg,sender) {
   return result;
 }
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg?.favoritesObserved) {
+    const owner=favoritesTransportOwner(sender);
+    if(!owner){reply({ok:false,err:'favorites_sender_rejected'});return false;}
+    const raw=msg.favoritesObserved;
+    if(!raw || typeof raw!=='object' || new TextEncoder().encode(JSON.stringify(raw)).length>749000){reply({ok:false,err:'favorites_frame_too_large'});return false;}
+    // Ownership is supplied by Chrome's sender, never accepted from the page.
+    const payload={};for(const key of ['id','phase','expectedBytes','expectedChunks','expectedRows','expectedMembers','sha256','index','data','chunks','status','observedAt'])if(Object.hasOwn(raw,key))payload[key]=raw[key];
+    payload.owner=owner;
+    const run=()=>new Promise(resolve=>{
+      try{chrome.runtime.sendNativeMessage('it.trsort.push',{favoritesObserved:payload},r=>{
+        const e=chrome.runtime.lastError;resolve(e?{ok:false,err:e.message}:r||{ok:false,err:'favorites_native_no_response'});
+      });}catch{resolve({ok:false,err:'favorites_native_unavailable'});}
+    });
+    const pending=favoritesQueue.then(run);favoritesQueue=pending.catch(()=>{});
+    pending.then(reply,()=>reply({ok:false,err:'favorites_transport_failed'}));return true;
+  }
   if(msg?.type==='desktopPortfolioScopeEnded'){
     if(sender?.id!==chrome.runtime.id || !['login','board','marked'].includes(visitKind(sender.url)) ||
       sender.frameId!==0 || !Number.isInteger(sender.tab?.id))return false;

@@ -1,4 +1,4 @@
-# Trade Republic Screener 5.4.3
+# Trade Republic Screener 5.4.4
 
 The “Azioni selezione 2” and “ETF selezione 2” views group net returns, profit probabilities and downside estimates for the available investment horizons. The live net margin uses the selected capital and holding period with the current EUR quote. The 10th percentile is the threshold below which 10% of modeled outcomes fall.
 

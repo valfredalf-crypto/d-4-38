@@ -11,7 +11,8 @@ const end = Date.UTC(2026, 11, 8, 23, 59, 59);
 const excluded = { isin: 'JE00BDD9Q956', kind: 'etf', name: 'ETC verificato' };
 const ordinary = { isin: 'US02079K3059', kind: 'stock', name: 'Alphabet' };
 
-function setup(network = {}) {
+function setup(network = {}, clock = null) {
+  const Clock=class extends Date { static now(){return clock??Date.now();} };
   const calls = [];
   const quotes = new Map();
   const fit = { isin: ordinary.isin, horizonId:'1y', modelId:'fixture', status:'available', referenceCloseEUR:100,
@@ -26,8 +27,8 @@ function setup(network = {}) {
       [excluded.isin]:{kind:'etf',name:excluded.name,excludedAssetClass:'ETC',historyReason:'Titolo di debito',fits:{}}}},
     ALGSTO_ENGINE:{modelId:'fixture', priceAtClose:(...args)=>val('close',...args),price:(...args)=>val('live',...args)},
     pgExecutableQuote:r=>{calls.push(['quote',r.isin]);return quotes.get(r.isin)||{ok:false,why:'Quotazione scaduta'};},
-    document:{addEventListener(){},hidden:false},window:{},setInterval(){},addEventListener(){},
-    Intl,Date,Map,Set,performance,crypto:webcrypto,TextDecoder,URL,Blob,DecompressionStream,atob,
+    document:{addEventListener(){},hidden:false},window:{},setInterval(){},setTimeout(){},clearTimeout(){},addEventListener(){},PG_EXECUTABLE_MAX_AGE:120000,
+    Intl,Date:Clock,Map,Set,performance,crypto:webcrypto,TextDecoder,URL,Blob,DecompressionStream,atob,
     fetch:async url=>({ok:!!network[url],status:network[url]?200:404,arrayBuffer:async()=>new TextEncoder().encode(network[url]).buffer})
   });
   const a = {h:'1y',mode:'close',basis:'price',results:new Map(),ranks:new Map()};
@@ -35,7 +36,7 @@ function setup(network = {}) {
 }
 
 test('la data UTC della chiusura non diventa un orario di quotazione del giorno successivo', () => {
-  const {api,a,fit,quotes}=setup();
+  const {api,a,fit,quotes}=setup({},end+60000);
   let result=api.algProject(ordinary,'1y','close',end+10,5000,'price');
   a.results.set(ordinary.isin,result);
   let cells=api.algCells(a,ordinary);

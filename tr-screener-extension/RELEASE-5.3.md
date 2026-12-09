@@ -1,5 +1,9 @@
 # Note di rilascio
 
+## 5.4.4 · classifiche live
+
+Le schede si aprono sul prezzo live e conservano la vista anche quando la board sposta lo screener a schermo intero. La graduatoria mostra la copertura e l’orario di mercato dell’ultima quotazione classificata. Il selettore del prezzo consente di consultare anche le stime all’ultima chiusura.
+
 ## 5.4.3 · classifiche nello screener a schermo intero
 
 Le classifiche azioni algsto ed etfalgsto si aprono nel livello visibile della board anche quando Trade Republic espande lo screener. I collegamenti diretti selezionano lo screener in primo piano. Per le osservazioni esterne l’app verifica anche i pacchetti datati di ogni mezz’ora.

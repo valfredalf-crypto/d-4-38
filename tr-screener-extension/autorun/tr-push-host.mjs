@@ -21,6 +21,41 @@ const push = (title, body, tag) => {
   return { ok: r.status === 0, out };
 };
 
+// Registro prezzi Trade Republic (utente 9/12/2026: «registra variazioni giornaliere e salvale in memoria»): solo su questo PC.
+//  prezzi\AAAA-MM-GG.csv   ora;ISIN.BORSA;prezzo (ogni prezzo TR che l'app riceve; si tengono 120 giorni)
+//  variazioni\AAAA-MM-GG.json  per strumento: prezzo, chiusura di ieri, variazione del giorno %, ora, borsa (ultimo valore del giorno)
+//  rialzi-recenti.json     classifiche ETF e azioni per rialzo negli ultimi 15 min ... 18 h (le ultime calcolate)
+const giornoLoc = (t) => { const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+function onPrezzi(p) {
+  const P = path.join(dir, 'prezzi'), V = path.join(dir, 'variazioni');
+  fs.mkdirSync(P, { recursive: true }); fs.mkdirSync(V, { recursive: true });
+  const perG = new Map();
+  let n = 0;
+  for (const z of Array.isArray(p.c) ? p.c.slice(0, 40000) : []) {
+    if (!Array.isArray(z) || !/^[A-Z]{2}[A-Z0-9]{9}[0-9]\.[A-Z0-9]{1,8}$/.test(String(z[0])) || !(Number(z[1]) > 1e12) || !(Number(z[2]) > 0)) continue;
+    const g = giornoLoc(Number(z[1]));
+    if (!perG.has(g)) perG.set(g, []);
+    perG.get(g).push(new Date(Number(z[1])).toISOString() + ';' + z[0] + ';' + Number(z[2]));
+    n++;
+  }
+  for (const [g, righe] of perG) fs.appendFileSync(path.join(P, g + '.csv'), righe.join('\n') + '\n');
+  const oggi = giornoLoc(Number(p.t) || Date.now()), fv = path.join(V, oggi + '.json');
+  let vg = {}; try { vg = JSON.parse(fs.readFileSync(fv, 'utf8')) || {}; } catch (e) { vg = {}; }
+  let nv = 0;
+  for (const [i, a] of Object.entries(p.vg && typeof p.vg === 'object' ? p.vg : {})) {
+    if (!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(i) || !Array.isArray(a) || !(Number(a[0]) > 0) || !(Number(a[1]) > 0) || giornoLoc(Number(a[2])) !== oggi) continue;
+    const old = vg[i];
+    if (old && old.t > Number(a[2])) continue;
+    vg[i] = { px: Number(a[0]), pre: Number(a[1]), d: Math.round((Number(a[0]) / Number(a[1]) - 1) * 10000) / 100, t: Number(a[2]), ex: String(a[3] || '').slice(0, 8) };
+    nv++;
+  }
+  if (nv) fs.writeFileSync(fv, JSON.stringify(vg));
+  if (p.classifiche && typeof p.classifiche === 'object') fs.writeFileSync(path.join(dir, 'rialzi-recenti.json'), JSON.stringify({ t: Number(p.t) || Date.now(), aperto: !!p.aperto, classifiche: p.classifiche }));
+  // prezzi grezzi oltre 120 giorni: via (le variazioni giornaliere restano)
+  try { const lim = giornoLoc(Date.now() - 120 * 86400e3); for (const f of fs.readdirSync(P)) if (/^\d{4}-\d\d-\d\d\.csv$/.test(f) && f.slice(0, 10) < lim) fs.unlinkSync(path.join(P, f)); } catch (e) { /* al prossimo giro */ }
+  return { ok: true, prezzi: n, variazioni: nv };
+}
+
 function onTest(t) {
   const checks = Array.isArray(t.checks) ? t.checks.slice(0, 40).map((c) => [String(c[0]).slice(0, 80), ['ok', 'warn', 'err'].includes(c[1]) ? c[1] : 'err', String(c[2] || '').slice(0, 300)]) : [];
   const rep = { t: Number(t.t) || Date.now(), ricevuta: Date.now(), ok: !checks.some((c) => c[1] === 'err'), err: checks.filter((c) => c[1] === 'err').length,
@@ -109,6 +144,10 @@ process.stdin.on('data', (d) => {
   if (m && m.dati && Array.isArray(m.dati.righe)) { // dati ETF per la verifica a parte: solo su questo PC
     try { fs.writeFileSync(path.join(dir, 'dati-etf.json'), JSON.stringify(m.dati)); return reply({ ok: true, righe: m.dati.righe.length }); }
     catch (e) { log('dati ETF: ' + e.message); return reply({ ok: false, err: e.message }); }
+  }
+  if (m && m.prezzi && typeof m.prezzi === 'object') { // registro prezzi TR e classifiche «Rialzi recenti»: solo su questo PC
+    let r; try { r = onPrezzi(m.prezzi); } catch (e) { log('prezzi: ' + e.message); r = { ok: false, err: e.message }; }
+    return reply(r);
   }
   if (m && m.esterni && typeof m.esterni === 'object') { // dati esterni validati (tr-esterni.mjs): richieste e lettura
     let r; try { r = onEsterni(m.esterni); } catch (e) { log('esterni: ' + e.message); r = { ok: false, err: e.message }; }

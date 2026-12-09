@@ -15,6 +15,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     chrome.runtime.sendNativeMessage('it.trsort.push', { esterni: msg.esterni }, (r) => { const e = chrome.runtime.lastError; reply(e ? { ok: false, err: e.message } : r || { ok: false }); });
     return true;
   }
+  // registro prezzi TR e classifiche «Rialzi recenti»: file sul PC (cartelle prezzi e variazioni)
+  if (msg && msg.prezzi && sender && String(sender.url || '').startsWith('https://app.traderepublic.com/')) {
+    chrome.runtime.sendNativeMessage('it.trsort.push', { prezzi: msg.prezzi }, (r) => { const e = chrome.runtime.lastError; reply(e ? { ok: false, err: e.message } : r || { ok: false }); });
+    return true;
+  }
   if (msg && msg.dati && sender && String(sender.url || '').startsWith('https://app.traderepublic.com/')) {
     chrome.runtime.sendNativeMessage('it.trsort.push', { dati: msg.dati }, (r) => { const e = chrome.runtime.lastError; reply(e ? { ok: false, err: e.message } : r || { ok: false }); });
     return true;

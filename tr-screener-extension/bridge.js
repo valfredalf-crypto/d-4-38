@@ -95,6 +95,14 @@
     try { chrome.runtime.sendMessage(msg, (r) => { const e = chrome.runtime.lastError; fine(e ? { ok: false, err: e.message } : r || null); }); } catch (e) { fine({ ok: false, err: 'estensione ricaricata' }); }
   });
 
+  // Registro prezzi TR e classifiche «Rialzi recenti» (content.js, ogni 2 minuti) -> bg.js -> host locale: file solo sul PC
+  addEventListener('message', (ev) => {
+    if (ev.source !== window || ev.origin !== location.origin) return;
+    const p = ev.data && ev.data.__trsortPrezzi;
+    if (!p || typeof p !== 'object' || !Array.isArray(p.c)) return;
+    try { chrome.runtime.sendMessage({ prezzi: { t: p.t, c: p.c.slice(0, 40000), vg: p.vg || {}, classifiche: p.classifiche || {}, aperto: !!p.aperto } }, () => { void chrome.runtime.lastError; }); } catch (e) { /* estensione ricaricata */ }
+  });
+
   // App desktop (finestra PWA): all'apertura torna all'ultima pagina usata (bacheca e scheda), anche dopo l'accesso.
   // Vale solo per la prima pagina raggiunta in una nuova finestra: F5 e navigazione normale non vengono toccati.
   const isApp = matchMedia('(display-mode: standalone), (display-mode: window-controls-overlay), (display-mode: minimal-ui)').matches;

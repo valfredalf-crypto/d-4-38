@@ -112,6 +112,10 @@ test('matched alternatives at five terms are funded by only the released net cas
  assert.deepEqual(incomplete.map(r=>r.comparison.status),['unavailable','available','unavailable','available','unavailable']);
  assert.ok(incomplete.every(r=>r.status==='available'));
  const wrongBatch=switchTargetPerformance(row,{...a,report:{...a.report,held:{asOf:now-1}}});assert.ok(wrongBatch.every(r=>r.comparison.status==='unavailable'));
+ const noTarget={...a,targetData:{asOf:now,rows:{[id]:{30:{status:'unavailable',reason:'Storia target breve'}}}}};
+ const heldOnly=switchTargetPerformance(row,noTarget)[0].comparison;
+ assert.equal(heldOnly.status,'unavailable');assert.equal(heldOnly.targetReason,'Storia target breve');assert.equal(heldOnly.heldStatus,'available');
+ assert.equal(heldOnly.holdNetEUR,performance[0].comparison.holdNetEUR);assert.equal(heldOnly.deltaEUR,undefined);
  const incorrectPosition=switchTargetPerformance({...row,portfolioAt:now-5},a);assert.ok(incorrectPosition.every(r=>r.comparison.status==='unavailable'));
  from.costBasisKnown=false;
  const uncertain=switchTargetPerformance(row,a)[1].comparison;assert.equal(uncertain.taxBasisKnown,false);

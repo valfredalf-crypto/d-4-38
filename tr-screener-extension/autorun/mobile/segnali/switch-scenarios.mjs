@@ -115,7 +115,15 @@ export function switchTargetPerformance(row,{source,heldData,heldTargetData,cand
   if(!target.leg){
    const missing=missingPerformance(horizon,horizonDays,round(capital),target.reason);
    missing.comparison.targetReason=target.reason;
-   if(held.reason)missing.comparison.heldReason=held.reason;
+   if(held.leg){
+    const old=held.leg,sale=row.sellQty*old.book.bid;
+    const known=position.costBasisKnown===true&&finite(position.unitCostBasisEUR)&&position.unitCostBasisEUR>=0;
+    const base=known?row.sellQty*position.unitCostBasisEUR:Math.max(0,sale-(old.assetType==='stock'?fee:0));
+    const value=terminal(old,row.sellQty,base,old.assetType,cache,0,position.quantity);
+    Object.assign(missing.comparison,{heldStatus:'available',baseEUR:round(sale),holdNetEUR:round(value.mean-sale),holdNetPct:round(100*(value.mean-sale)/sale),
+     holdP10EUR:round(value.p10-sale),taxBasisKnown:known,fromQuoteAt:old.quoteAt,fromFitAt:old.fitAt,
+     validUntil:Math.min(old.quoteAt,old.book.bidAt,old.book.askAt,report.held.asOf)+120000});
+   }else missing.comparison.heldReason=held.reason;
    return missing;
   }
   const leg=target.leg,metadata=target.metadata;

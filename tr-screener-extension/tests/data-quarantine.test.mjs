@@ -1,0 +1,30 @@
+import fs from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+const file=process.argv[2]||'/workspace/tr-sort/quarantine-work/content.js',s=fs.readFileSync(file,'utf8');
+function between(a,b){const i=s.indexOf(a),j=s.indexOf(b,i);assert(i>=0&&j>i,a);return s.slice(i,j);}
+const ctx={Date,Math,Number,String,Object,Array,JSON,perf:{},trC:{},isLev:r=>!!r.leveraged,VALX:{stato:new Map()},peFix:()=>null,VAL_K:{},valida:()=>{throw Error('quarantine bypass')},clamp:(v,a,b)=>Math.max(a,Math.min(v,b))};vm.createContext(ctx);
+vm.runInContext(between('  // Audit primario 09/12/2026:','  // momento del caricamento;').split('  // P/E')[0],ctx);
+vm.runInContext(between('  const BROAD_RE =','  function vadPass('),ctx);
+vm.runInContext(between('  const CR =','  /* ===== DATI ESTERNI'),ctx);
+vm.runInContext(between('  function perfVal(','  const adapters ='),ctx);
+vm.runInContext(between('  function SNb(r, k) {','  // Un solo prezzo compatibile'),ctx);
+const evalx=x=>vm.runInContext(x,ctx);
+ctx.row={isin:'IE00B4L5Y983',name:'Core MSCI World',underlyingIndex:'MSCI World Index (Net)',index:'Cloud thematic',sector:'Large/Mid Caps, Tra i diversi settori',region:'Globale'};
+assert.equal(evalx('etfKind(row)'),2);assert.equal(ctx.row.index,'Cloud thematic');
+assert.equal(evalx("etfKind({name:'Fund',index:'Cloud thematic'})"),0);
+const sp={isin:'IE00B6YX5B26',pbRatio:1.638,yield:.0633,peRatio:9.94};ctx.sp=sp;const before=JSON.stringify(sp);
+assert.equal(evalx("SN0(sp,'pbRatio')"),null);assert.equal(evalx("SNb(sp,'pbRatio')"),null);assert.equal(evalx("SN0(sp,'yield')"),null);assert.equal(evalx("SN0(sp,'peRatio')"),9.94);assert.equal(JSON.stringify(sp),before);
+ctx.g={isin:'IE00082MOBL9'};ctx.p={t:Date.UTC(2026,11,9),w:1,m:3,m3:5,y:12,y3:100,y5:250,rng:2};ctx.perf[ctx.g.isin]=ctx.p;ctx.trC[ctx.g.isin]={span:460};
+assert.equal(evalx("perfVal(g,'y3')"),null);assert.equal(evalx("perfVal(g,'y5')"),null);assert.equal(evalx("perfVal(g,'y')"),12);assert.equal(ctx.p.y3,100);
+assert.match(evalx("historyQuarantine(g,'y3',p,trC[g.isin])"),/2025-09-02/);
+const G=evalx('raCrescita(g.isin)');ctx.p.y3=9000;ctx.p.y5=8000;assert.equal(evalx('raCrescita(g.isin).G2'),G.G2);assert.equal(evalx("historyQuarantine(g,'pg5',p,trC[g.isin])"),null);
+assert.equal(evalx("historyQuarantine({isin:'other'},'y5',{t:Date.UTC(2026,11,9)},{span:2000})"),null);
+assert.match(evalx("historyQuarantine({isin:'other'},'y3',{t:Date.UTC(2026,11,9)},{span:500})"),/500/);
+// Exercise actual renderer's quarantine branch, before the remainder dispatches other indicator renderers.
+vm.runInContext(between('  function paintCell(c, pc, rid, row) {','    const sc = pc.fmt')+'\n}',ctx);ctx.cell={};evalx("paintCell(cell,{key:'y3'},g.isin,g)");assert.equal(ctx.cell.textContent,'n.d.');assert.match(ctx.cell.title,/Storico insufficiente/);
+vm.runInContext(between('  function probGuad(r, h) {',"    return m2Cached(r, 'pgmean")+'\nreturn {v:42};\n}',ctx);
+assert.equal(evalx('probGuad(sp,1).v'),null);assert.match(evalx('probGuad(sp,1).why'),/P\/B/);assert.equal(evalx('probGuad(g,5).v'),42);
+assert(s.includes('dataQuality: qualityFlags(r)'));assert(s.includes('historicalPerformanceStatus:'));
+assert(s.includes('const v = pc.calc ? pc.calc(row) : perfVal(row, pc.key)'));
+console.log('PASS 8 groups: index priority/raw, numeric quarantine, short history, growth bypass, generic span, renderer n.d., PG field gate vs forward horizon, export evidence');

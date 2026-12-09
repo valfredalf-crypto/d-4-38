@@ -114,19 +114,134 @@ function onEsterni(q) {
   if (!inCorso && mancano) {
     try { spawn(process.execPath, [path.join(dir, 'tr-esterni.mjs')], { cwd: dir, detached: true, stdio: 'ignore', windowsHide: true }).unref(); inCorso = true; } catch (e) { log('esterni: avvio fallito ' + e.message); }
   }
-  const dati = {};
+  const dati = {}, lettura = { mancanti: [], troppoGrandi: [], restanti: [] };
+  const richieste = Array.isArray(q.leggi) ? q.leggi : [], gruppo = richieste.slice(0, 600);
+  lettura.restanti = richieste.slice(600);
   let size = 0;
-  for (const i of Array.isArray(q.leggi) ? q.leggi.slice(0, 600) : []) {
-    const o = db.dati[i]; if (!o || !ISIN_RE.test(i)) continue;
+  for (let pos = 0; pos < gruppo.length; pos++) {
+    const i = gruppo[pos], o = db.dati[i];
+    if (!o || !ISIN_RE.test(i)) { lettura.mancanti.push(i); continue; }
     // risposta compatta (Chrome accetta al massimo 1 MB dall'host): senza indirizzi, 6 notizie, 10 giudizi
     const c = o.etf ? { etf: 1, s: o.s, nome: o.nome, cur: o.cur, px: o.px, pe: o.pe, pb: o.pb, dy: o.dy, ter: o.ter, hold: o.hold, azioni: o.azioni, td: o.td, fonti: o.fonti, err: o.err } : { s: o.s, nome: o.nome, fd: o.fd, cur: o.cur, px: o.px, tg: o.tg, rec: o.rec, eps: o.eps, ern: o.ern, td: o.td, tn: o.tn, fonti: o.fonti, err: o.err,
       gr: (o.gr || []).slice(0, 10), fatti: (o.fatti || []).slice(0, 6).map((f) => ({ tipo: f.tipo, cat: f.cat, fonti: f.fonti, n: f.n, t: f.t, titoli: (f.titoli || []).slice(0, 2) })),
-      news: (o.news || []).slice(0, 6).map((n) => [n[0], n[1], n[2], n[3]]) };
-    const sz = JSON.stringify(c).length;
-    if (size + sz > 900000) break;
+      news: (o.news || []).slice(0, 6).map((n) => [n[0], n[1], n[2], n[3], n[4], n[5]]) };
+    const sz = Buffer.byteLength(JSON.stringify({ [i]: c }), 'utf8') + 1;
+    if (sz > 900000) { lettura.troppoGrandi.push(i); continue; }
+    if (size + sz > 900000) { lettura.restanti = gruppo.slice(pos).concat(lettura.restanti); break; }
     size += sz; dati[i] = c;
   }
-  return { ok: true, dati, stato: { t: db.t, n: Object.keys(db.dati).length, richiesti: Object.keys(ric.isin).length, mancano, inCorso } };
+  return { ok: true, dati, lettura, stato: { t: db.t, n: Object.keys(db.dati).length, richiesti: Object.keys(ric.isin).length, mancano, inCorso } };
+}
+
+// Explicit complete-screener export, isolated from legacy ETF files, Drive and notifications.
+function exportCsvCell(value) {
+  if (value === null || value === undefined) return '';
+  let text;
+  if (typeof value === 'number') text = Number.isFinite(value) ? String(value).replace('.', ',') : '';
+  else if (typeof value === 'boolean') text = value ? 'true' : 'false';
+  else {
+    text = typeof value === 'string' ? value : JSON.stringify(value);
+    // Text may not become an Excel formula, including leading whitespace/control characters.
+    if (/^[\s\u0000-\u0020]*[=+@-]/u.test(text) || /^[\t\r\n]/u.test(text)) text = "'" + text;
+  }
+  return /[;"\r\n]/u.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
+function exportFlat(row, prefix = '', out = Object.create(null)) {
+  for (const [key, value] of Object.entries(row || {})) {
+    const name = prefix ? prefix + '.' + key : key;
+    if (value && typeof value === 'object' && !Array.isArray(value)) exportFlat(value, name, out);
+    else {
+      const v = Array.isArray(value) ? JSON.stringify(value) : value;
+      if (typeof v === 'string' && v.length > 28000) {
+        const parts = [];
+        for (let i = 0; i < v.length;) {
+          let end = Math.min(v.length, i + 28000);
+          if (end < v.length && v.charCodeAt(end - 1) >= 0xD800 && v.charCodeAt(end - 1) <= 0xDBFF) end--;
+          parts.push(v.slice(i, end)); i = end;
+        }
+        out[name + '.__parts'] = parts.length;
+        parts.forEach((part, i) => { out[name + '.__part_' + String(i + 1).padStart(3, '0')] = part; });
+      } else out[name] = v;
+    }
+  }
+  return out;
+}
+function completeExportRows(root, manifest, count, each) {
+  let total = 0; const seen = new Set();
+  for (let index = 0; index < count; index++) {
+    const filename = path.join(root, String(index).padStart(6, '0') + '.json');
+    if (!fs.existsSync(filename)) throw new Error('Blocco mancante: ' + index);
+    const rows = JSON.parse(fs.readFileSync(filename, 'utf8'));
+    if (!Array.isArray(rows) || !rows.length) throw new Error('Blocco vuoto/non valido: ' + index);
+    for (const row of rows) {
+      if (!row || typeof row.isin !== 'string' || !row.isin || seen.has(row.isin)) throw new Error('ISIN mancante o duplicato');
+      seen.add(row.isin); each(row, total++);
+    }
+  }
+  if (total !== manifest.expectedRows) throw new Error('Conteggio incompleto: ' + total + '/' + manifest.expectedRows);
+  return total;
+}
+function onCompleteScreenerExport(d) {
+  if (!d || d.kind !== 'complete-screener-export' || !/^exp-[A-Za-z0-9_-]{1,70}$/.test(d.id || '')) throw new Error('Identificativo esportazione non valido');
+  const base = path.join(dir, 'esportazioni'), root = path.join(base, '.partial-' + d.id), manifestPath = path.join(root, 'manifest.json');
+  fs.mkdirSync(base, { recursive: true });
+  if (d.phase === 'begin') {
+    if (!Number.isInteger(d.expectedRows) || d.expectedRows < 1 || d.expectedRows > 100000 || !d.metadata || typeof d.metadata !== 'object') throw new Error('Manifest esportazione non valido');
+    const manifest = { kind: d.kind, id: d.id, expectedRows: d.expectedRows, metadata: d.metadata, receivedAt: Date.now() };
+    fs.mkdirSync(root, { recursive: false });
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest), { flag: 'wx' });
+    return { ok: true, id: d.id, phase: 'begin' };
+  }
+  if (!fs.existsSync(manifestPath)) throw new Error('Inizio esportazione non ricevuto');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  if (d.phase === 'chunk') {
+    if (!Number.isInteger(d.index) || d.index < 0 || d.index > 100000 || !Array.isArray(d.righe) || !d.righe.length) throw new Error('Blocco esportazione non valido');
+    const filename = path.join(root, String(d.index).padStart(6, '0') + '.json'), body = JSON.stringify(d.righe);
+    if (Buffer.byteLength(body, 'utf8') > 900000) throw new Error('Blocco oltre 900 kB');
+    if (d.index > 0 && !fs.existsSync(path.join(root, String(d.index - 1).padStart(6, '0') + '.json'))) throw new Error('Blocco fuori sequenza');
+    if (fs.existsSync(filename)) {
+      if (fs.readFileSync(filename, 'utf8') !== body) throw new Error('Blocco duplicato con contenuto diverso');
+    } else fs.writeFileSync(filename, body, { flag: 'wx' });
+    return { ok: true, id: d.id, phase: 'chunk', index: d.index, rows: d.righe.length };
+  }
+  if (d.phase !== 'finish' || !Number.isInteger(d.chunks) || d.chunks < 1 || d.chunks > 100000) throw new Error('Fine esportazione non valida');
+  const receiptPath = path.join(root, 'receipt.json');
+  if (fs.existsSync(receiptPath)) return JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+  const actualChunks = fs.readdirSync(root).filter((f) => /^\d{6}\.json$/.test(f)).length;
+  if (actualChunks !== d.chunks) throw new Error('Numero blocchi non corrispondente');
+  const allColumns = new Set(['isin', 'assetType', 'name', 'capitalEUR', 'modelVersion']);
+  const metadataColumns = exportFlat({ exportMetadataJSON: JSON.stringify(manifest.metadata) });
+  for (const k of Object.keys(metadataColumns)) allColumns.add(k);
+  const makeFlat = (row) => {
+    const flat = exportFlat(row);
+    // Exact JSON values supplement flattened display columns (including literal keys with dots).
+    Object.assign(flat, exportFlat({ originalRawJSON: JSON.stringify(row.raw || {}) }));
+    return flat;
+  };
+  completeExportRows(root, manifest, d.chunks, (row) => { for (const key of Object.keys(makeFlat(row))) allColumns.add(key); });
+  const columns = [...allColumns];
+  if (columns.length > 16384) throw new Error('Troppi campi per Excel: ' + columns.length + '; nessun CSV troncato');
+  const stem = 'trade-republic-' + d.id, jsonPath = path.join(base, stem + '.json'), csvPath = path.join(base, stem + '.csv');
+  const jsonTemp = path.join(root, 'output.json'), csvTemp = path.join(root, 'output.csv');
+  const jf = fs.openSync(jsonTemp, 'w'), cf = fs.openSync(csvTemp, 'w');
+  let total;
+  try {
+    fs.writeSync(jf, JSON.stringify({ kind: manifest.kind, id: manifest.id, metadata: manifest.metadata }).slice(0, -1) + ',"righe":[');
+    fs.writeSync(cf, '\uFEFF' + columns.map(exportCsvCell).join(';') + '\r\n');
+    total = completeExportRows(root, manifest, d.chunks, (row, index) => {
+      fs.writeSync(jf, (index ? ',' : '') + JSON.stringify(row));
+      const flat = makeFlat(row); if (!index) Object.assign(flat, metadataColumns);
+      fs.writeSync(cf, columns.map((key) => exportCsvCell(flat[key])).join(';') + '\r\n');
+    });
+    fs.writeSync(jf, ']}'); fs.fsyncSync(jf); fs.fsyncSync(cf);
+  } finally { fs.closeSync(jf); fs.closeSync(cf); }
+  // Both outputs are fully generated before publication; unique IDs never overwrite a prior export.
+  if (fs.existsSync(jsonPath) || fs.existsSync(csvPath)) throw new Error('File finale già esistente; nessun file sovrascritto');
+  fs.renameSync(jsonTemp, jsonPath); fs.renameSync(csvTemp, csvPath);
+  const receipt = { ok: true, id: d.id, righe: total, columns: columns.length, csvPath, jsonPath, jsonBytes: fs.statSync(jsonPath).size, csvBytes: fs.statSync(csvPath).size,
+    completeAvailableEndpoints: manifest.metadata.completeAvailableEndpoints === true, completeGlobalBrokerCatalog: false };
+  fs.writeFileSync(receiptPath, JSON.stringify(receipt));
+  return receipt;
 }
 
 let buf = Buffer.alloc(0);
@@ -140,8 +255,12 @@ process.stdin.on('data', (d) => {
   let m = null;
   try { m = JSON.parse(buf.subarray(4, 4 + n).toString('utf8')); } catch (e) { m = null; }
   if (m && typeof m.stato === 'string') { // stato della finestra TR per il watchdog (accesso richiesto, dati aggiornati)
-    try { fs.writeFileSync(path.join(dir, 'app-stato.json'), JSON.stringify({ t: Date.now(), titolo: m.stato.slice(0, 200) })); } catch (e) { /* disco */ }
+    try { fs.writeFileSync(path.join(dir, 'app-stato.json'), JSON.stringify({ t: Date.now(), titolo: m.stato.slice(0, 200) })); } catch (e) { return reply({ ok: false, err: e.message }); }
     return reply({ ok: true });
+  }
+  if (m && m.dati && m.dati.kind === 'complete-screener-export') {
+    try { return reply(onCompleteScreenerExport(m.dati)); }
+    catch (e) { return reply({ ok: false, err: String(e && e.message || e) }); }
   }
   if (m && m.dati && Array.isArray(m.dati.righe)) { // dati ETF per la verifica a parte: solo su questo PC
     try { fs.writeFileSync(path.join(dir, 'dati-etf.json'), JSON.stringify(m.dati)); return reply({ ok: true, righe: m.dati.righe.length }); }
@@ -161,9 +280,10 @@ process.stdin.on('data', (d) => {
   }
   if (!m || typeof m.title !== 'string' || typeof m.body !== 'string') { log('messaggio non valido'); return reply({ ok: false, err: 'non valido' }); }
   const tag = String(m.tag || 'tr-portafoglio').replace(/[^\w-]/g, '').slice(0, 60);
-  // utente 8/12/2026 sera: gli avvisi d'acquisto «Sotto il PMA» hanno portato ad acquisti subito in perdita: sospesi
-  // finche l'algoritmo non e rivisto (restano nel log, non arrivano al telefono)
+  // Avvisi d'acquisto «Sotto il PMA» sospesi in attesa di revisione del modello.
+  // Restano nel log locale e non vengono inviati al telefono.
   if (tag.startsWith('tr-best')) { log('[' + tag + '] SOSPESO (non inviato): ' + m.title + (m.body ? '\n    ' + m.body.split('\n').join('\n    ') : '')); return reply({ ok: true, out: 'sospeso' }); }
   reply(push(m.title, m.body, tag));
 });
 process.stdin.on('end', () => { if (buf.length < 4) process.exit(0); });
+

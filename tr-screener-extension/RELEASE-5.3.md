@@ -1,0 +1,15 @@
+# Versione 5.3.0
+
+Le schede «Azioni selezione 2» ed «ETF selezione 2» ordinano per guadagno netto medio atteso, con capitale modificabile. La probabilità di guadagno è calcolata sullo stesso esito dopo imposte e costi: non moltiplica una seconda volta il rendimento. Media, mediana e quantili sono distinti.
+
+Il bollo PG è separato dalla base imponibile e sottratto dopo le imposte. Rimane una stima sui valori attesi alle scadenze annuali/finali, pagata a parte senza simulare disinvestimenti. Il costo dello spread osservato sul prezzo medio è convertito nel rapporto denaro/lettera. Gli altri indicatori conservano le proprie ipotesi e, quando previsto, il capitale originale.
+
+La scheda crypto utilizza un modello separato, con dati EUR e borsa coerenti, bid/ask recenti e un'aliquota di scenario modificabile. I controlli walk-forward selezionano un segnale storico; non costituiscono calibrazione indipendente delle probabilità. La barra mostra «Stime non validate».
+
+L'export raccoglie l'universo disponibile degli endpoint e delle cache, conserva le varianti originali e dichiara coperture parziali. Le righe ETF ricevute vengono conservate prima del merge con vecchie cache. Conteggi, dati mancanti, provenienza e stato della validazione sono inclusi nel CSV/JSON. Il trasferimento usa blocchi confermati dall'host; dieci minuti senza avanzamento causano un timeout, mentre la creazione finale dei file resta visibile.
+
+La quarantena documentata mantiene i dati grezzi, escludendo dai calcoli alias d'indice contestati, rendimenti storici antecedenti a una data di lancio verificata e specifici campi fondamentali non riconciliati. Le fonti sono in `DATA_QUALITY_EVIDENCE` e nell'export. Una storia insufficiente non viene scambiata per un rendimento effettivo a tre/cinque anni; un orizzonte futuro non viene disabilitato automaticamente per questo motivo.
+
+Validazione portabile: `npm test` esegue 54 test e 17 gruppi di regressione dati/quarantena; `npm run check` verifica la sintassi dei quattro file JavaScript. Le fixture sono sintetiche o frammenti di codice, senza dati dell'account. Questi test verificano aritmetica, gestione dei dati e interfaccia: **la capacità predittiva PG non è dimostrata**.
+
+Questo commit conserva i sorgenti. Non avvia installazioni, ordini o caricamenti dei dati locali. Un commento personale nel vecchio host nativo è stato sostituito con una descrizione tecnica, senza modificare il comportamento.

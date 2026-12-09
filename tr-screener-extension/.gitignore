@@ -1,0 +1,23 @@
+# Runtime data belong to the local account and must not be published.
+node_modules/
+.env
+.env.*
+esportazioni/
+prezzi/
+variazioni/
+verifiche/
+dati-etf.json
+esterni.json
+esterni-richieste.json
+app-stato.json
+ultima-verifica.json
+rialzi-recenti.json
+portafoglio*.json
+portafoglio*.log
+*.csv
+*.zip
+*.log
+*.part
+*.orig
+*.rej
+config*.json

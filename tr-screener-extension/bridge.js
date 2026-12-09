@@ -77,22 +77,86 @@
     try { chrome.runtime.sendMessage({ test: Object.assign({}, t, { checks: t.checks.slice(0, 60) }) }, () => { void chrome.runtime.lastError; }); } catch (e) { /* estensione ricaricata */ }
   });
 
+  // Dedicated export protocol; bounded UTF-8 chunks fit native messaging even for the full universe.
+  async function completeScreenerExportBridge(d) {
+    const send = (payload) => new Promise((resolve) => {
+      try { chrome.runtime.sendMessage({ dati: payload }, (r) => { const e = chrome.runtime.lastError; resolve(e ? { ok: false, err: e.message } : r || { ok: false, err: 'Host locale senza risposta' }); }); }
+      catch (e) { resolve({ ok: false, err: String(e && e.message || e) }); }
+    });
+    const base = { kind: 'complete-screener-export', id: d.id };
+    const progress = (phase, rows) => window.postMessage({ __trsortDatiR: { id: d.id, progress: { phase, rows, total: d.righe.length } } }, location.origin);
+    let ack = await send({ ...base, phase: 'begin', expectedRows: d.righe.length, metadata: d.metadata });
+    if (!ack.ok) return ack;
+    progress('begin', 0);
+    const enc = new TextEncoder(); let index = 0, rows = [], bytes = 2, acknowledgedRows = 0;
+    const flush = async () => {
+      const r = await send({ ...base, phase: 'chunk', index, righe: rows });
+      if (r.ok) { acknowledgedRows += rows.length; index++; rows = []; bytes = 2; progress('chunk', acknowledgedRows); }
+      return r;
+    };
+    for (const row of d.righe) {
+      const size = enc.encode(JSON.stringify(row)).length + 1;
+      if (size > 850000) return { ok: false, err: 'Record troppo grande: ' + String(row && row.isin || '?') + '; esportazione non completata' };
+      if (bytes + size > 850000 && rows.length) { ack = await flush(); if (!ack.ok) return ack; }
+      rows.push(row); bytes += size;
+    }
+    if (rows.length) { ack = await flush(); if (!ack.ok) return ack; }
+    progress('finish', acknowledgedRows);
+    return send({ ...base, phase: 'finish', chunks: index });
+  }
+
   // Dati ETF per la verifica a parte (content.js) -> bg.js -> host locale: file dati-etf.json solo sul PC
   addEventListener('message', (ev) => {
     if (ev.source !== window || ev.origin !== location.origin) return;
     const d = ev.data && ev.data.__trsortDati;
     if (!d || !Array.isArray(d.righe)) return;
+    if (d.kind === 'complete-screener-export') {
+      completeScreenerExportBridge(d).then((r) => window.postMessage({ __trsortDatiR: { id: d.id, r } }, location.origin), (e) => window.postMessage({ __trsortDatiR: { id: d.id, r: { ok: false, err: String(e && e.message || e) } } }, location.origin));
+      return;
+    }
     try { chrome.runtime.sendMessage({ dati: d }, () => { void chrome.runtime.lastError; }); } catch (e) { /* estensione ricaricata */ }
   });
 
+  // Trasporto completo in blocchi: il background serializza le scritture dell'host fra tutte le finestre.
+  async function esterniCompleti(q) {
+    const send = (o) => new Promise((resolve) => {
+      try { chrome.runtime.sendMessage({ esterni: o }, (r) => { const e = chrome.runtime.lastError; resolve(e ? { ok: false, err: e.message } : r || { ok: false, err: 'nessuna risposta' }); }); }
+      catch (e) { resolve({ ok: false, err: 'estensione ricaricata: ' + e.message }); }
+    });
+    const chiedi = Array.isArray(q.chiedi) ? q.chiedi : [], leggi = Array.isArray(q.leggi) ? q.leggi : [];
+    const out = { ok: true, dati: {}, stato: null, lettura: { mancanti: [], troppoGrandi: [] } };
+    let last = null;
+    for (let i = 0; i < chiedi.length; i += 5000) {
+      last = await send({ chiedi: chiedi.slice(i, i + 5000), leggi: [] });
+      if (!last || !last.ok) return last || { ok: false, err: 'richiesta esterni non completata' };
+    }
+    for (let i = 0; i < leggi.length; i += 600) {
+      let pending = leggi.slice(i, i + 600);
+      while (pending.length) {
+        last = await send({ chiedi: [], leggi: pending });
+        if (!last || !last.ok) return last || { ok: false, err: 'lettura esterni non completata' };
+        Object.assign(out.dati, last.dati || {});
+        const info = last.lettura;
+        if (!info) return { ok: false, err: 'host esterni precedente: aggiornare il protocollo di completezza' };
+        out.lettura.mancanti.push(...(info.mancanti || []));
+        out.lettura.troppoGrandi.push(...(info.troppoGrandi || []));
+        const rest = Array.isArray(info.restanti) ? info.restanti : [];
+        if (rest.length >= pending.length || rest.some((isin) => !pending.includes(isin))) return { ok: false, err: 'lettura esterni incompleta: nessun avanzamento' };
+        pending = rest;
+      }
+    }
+    if (!last) last = await send({ chiedi: [], leggi: [] });
+    if (!last || !last.ok) return last || { ok: false, err: 'host esterni non disponibile' };
+    out.stato = Object.assign({}, last.stato || {}, { mancantiRisposta: out.lettura.mancanti.length, recordTroppoGrandi: out.lettura.troppoGrandi.length });
+    return out;
+  }
   // Dati esterni validati (content.js) -> bg.js -> host locale -> risposta alla pagina (utente 8/12/2026 sera)
   addEventListener('message', (ev) => {
     if (ev.source !== window || ev.origin !== location.origin) return;
     const q = ev.data && ev.data.__trsortEsterni;
     if (!q || typeof q !== 'object') return;
-    const msg = { esterni: { chiedi: Array.isArray(q.chiedi) ? q.chiedi.slice(0, 5000) : [], leggi: Array.isArray(q.leggi) ? q.leggi.slice(0, 600) : [] } };
     const fine = (r) => { try { window.postMessage({ __trsortEsterniR: { id: q.id, r } }, location.origin); } catch (e) { /* pagina chiusa */ } };
-    try { chrome.runtime.sendMessage(msg, (r) => { const e = chrome.runtime.lastError; fine(e ? { ok: false, err: e.message } : r || null); }); } catch (e) { fine({ ok: false, err: 'estensione ricaricata' }); }
+    esterniCompleti(q).then(fine, (e) => fine({ ok: false, err: String(e && e.message || e) }));
   });
 
   // Registro prezzi TR e classifiche «Rialzi recenti» (content.js, ogni 2 minuti) -> bg.js -> host locale: file solo sul PC
@@ -123,3 +187,4 @@
     setInterval(check, 3000);
   }
 })();
+

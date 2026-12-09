@@ -125,7 +125,7 @@ async function load(file) {
   catch(e) { if (e.code==='ENOENT') return null; throw e; }
 }
 
-class Wire {
+export class Wire {
   #pending=new Map(); #seq=100; #next=0;
   constructor() {
     this.ws=new WebSocket(SOCKET,{headers:{Origin:'https://app.traderepublic.com'}});

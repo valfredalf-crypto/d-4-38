@@ -2,13 +2,25 @@
 param(
     [ValidateSet('Status','Install')]
     [string]$Mode = 'Status',
-    [ValidateSet('Tactical','Balanced')]
+    [ValidateSet('Tactical','Balanced','Review')]
     [string]$Workload = 'Tactical',
     [string]$NativeDirectory = 'C:\Users\utente\Documents\TR-Screener-Autorun'
 )
 $ErrorActionPreference = 'Stop'
 $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-if ($Workload -eq 'Balanced') {
+$intervalMinutes = 1
+$starts = (Get-Date).AddMinutes(1)
+if ($Workload -eq 'Review') {
+    $taskName = 'TR-Segnali-Revisione-Portafoglio-30min'
+    $entry = Join-Path $NativeDirectory 'revisione-portafoglio.mjs'
+    $arguments = '"' + $entry + '"'
+    $dependencies = @('balanced-candidates.mjs', 'balanced-holdings.mjs', 'portfolio-review-push.mjs', 'review-market-context.mjs', 'rivaluta-alternative.mjs', 'screener-reference.mjs')
+    $deadline = New-TimeSpan -Minutes 3
+    $description = 'TR Segnali. Rivede le posizioni ogni mezz''ora e invia la revisione del periodo al dispositivo associato.'
+    $intervalMinutes = 30
+    $now = Get-Date
+    $starts = $now.Date.AddMinutes(30 * (1 + [math]::Floor($now.TimeOfDay.TotalMinutes / 30)))
+} elseif ($Workload -eq 'Balanced') {
     $taskName = 'TR-Segnali-Candidati-Bilanciati-1min'
     $entry = Join-Path $NativeDirectory 'balanced-candidates.mjs'
     $arguments = '"' + $entry + '" --refresh'
@@ -41,12 +53,13 @@ if ($Mode -eq 'Install') {
     if ($localProfile.Count -ne 1) { throw 'Profilo del proprietario non identificabile' }
     $principal = New-ScheduledTaskPrincipal -UserId $localProfile[0].SID -LogonType Interactive -RunLevel Limited
     $action = New-ScheduledTaskAction -Execute $node -Argument $arguments -WorkingDirectory $NativeDirectory
-    $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
+    $trigger = New-ScheduledTaskTrigger -Once -At $starts -RepetitionInterval (New-TimeSpan -Minutes $intervalMinutes)
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit $deadline -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     $definition = New-ScheduledTask -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description $description
     if (!$task) {
         Register-ScheduledTask -TaskName $taskName -TaskPath '\' -InputObject $definition | Out-Null
-    } elseif ($task.Triggers[0].Repetition.Interval -ne 'PT1M' -or
+    } elseif ($task.Triggers[0].Repetition.Interval -ne ('PT' + $intervalMinutes + 'M') -or
+              ($Workload -eq 'Review' -and ([datetime]$task.Triggers[0].StartBoundary).Minute % 30 -ne 0) -or
               [string]$task.Settings.MultipleInstances -ne 'IgnoreNew' -or
               [string]$task.Principal.RunLevel -ne 'Limited' -or
               [string]$task.Principal.LogonType -ne 'Interactive' -or

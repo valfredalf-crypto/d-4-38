@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {calculateSwitchScenarios} from '../autorun/mobile/segnali/switch-scenarios.mjs';
+import {calculateSwitchScenarios,collectSwitchHistory,includeLastComparisons} from '../autorun/mobile/segnali/switch-scenarios.mjs';
 const now=Date.now(),sourceIds=['LU1681037518','LU1829219390','IE00BP3QZB59','US29084Q1004'],targets=['IE00B4L5Y983','IE00B4WXJJ64','IE00B6R52259','IE00BDBRDM35'];
 const days=[7,91,365];
 function setup(){
@@ -29,4 +29,21 @@ test('with known basis each route has a singleton fiscal sensitivity; a losing a
  const a=setup();for(const p of a.source.positions){p.quantity=30;p.costBasisKnown=true;p.unitCostBasisEUR=80;}
  for(const r of Object.values(a.candidateData.rows))for(const k of Object.values(r))k.gross.factors=Array(48).fill(.85);
  const o=calculateSwitchScenarios(a);for(const row of o.scenarios){assert.ok(row.quantityKnown&&row.taxBasisKnown&&row.saleTaxEUR>0);assert.equal(row.deltaMinEUR,row.deltaMaxEUR);assert.equal(row.decision,'keep');assert.ok(row.incrementalEUR<0);}
+});
+
+test('historical groups keep original times, never fill a partial or live group and do not cross portfolio observations',()=>{
+ const at=Date.UTC(2026,11,9,16),observed=at-60000;
+ const from=sourceIds[0],to=targets.slice(0,3),key=from+'|365';
+ const original={source:{kind:'trade-republic-session',scope:'brokerage_visible_panel',collectedAt:observed,portfolioWidgetComplete:true},cashEUR:-.03,generatedAt:at,positions:[{id:from,quantity:null,costBasisKnown:false}],reallocation:{byPosition:[{fromId:from,horizons:[{horizonDays:365,scenarios:to.map(toId=>({fromId:from,toId,horizonDays:365,quoteAt:at-20000,portfolioAt:observed,decision:'conditional_review',executable:false}))}]}]}};
+ const history=collectSwitchHistory(original,{},at);assert.equal(history.groups[key].validUntil,Date.UTC(2026,11,9,23));
+ const current=structuredClone(original);current.generatedAt=at+180000;const group=current.reallocation.byPosition[0].horizons[0];group.scenarios=[];
+ includeLastComparisons(current,{history,priorSnapshot:original},current.generatedAt);
+ assert.equal(group.scenarios.length,0);assert.equal(group.lastComparison.sampledAt,at);assert.equal(group.lastComparison.portfolioAt,observed);
+ assert.ok(group.lastComparison.scenarios.every(s=>s.decision==='keep'&&s.quoteAt===at-20000));
+ delete group.lastComparison;group.scenarios=original.reallocation.byPosition[0].horizons[0].scenarios.slice(0,1);includeLastComparisons(current,{history},current.generatedAt);assert.equal(group.lastComparison,undefined);
+ group.scenarios=[];current.source.collectedAt++;includeLastComparisons(current,{history},current.generatedAt);assert.equal(group.lastComparison,undefined);
+ current.source.collectedAt=observed;includeLastComparisons(current,{history},Date.UTC(2026,11,9,23));assert.equal(group.lastComparison,undefined);
+ const known=structuredClone(original);known.positions[0].quantity=82;const hKnown=collectSwitchHistory(known,{},at);const fresh=structuredClone(known);fresh.generatedAt+=180000;fresh.source.collectedAt+=180000;fresh.reallocation.byPosition[0].horizons[0].scenarios=[];
+ includeLastComparisons(fresh,{history:hKnown},fresh.generatedAt);assert.equal(fresh.reallocation.byPosition[0].horizons[0].lastComparison.portfolioAt,observed);
+ delete fresh.reallocation.byPosition[0].horizons[0].lastComparison;fresh.positions[0].quantity++;includeLastComparisons(fresh,{history:hKnown},fresh.generatedAt);assert.equal(fresh.reallocation.byPosition[0].horizons[0].lastComparison,undefined);
 });

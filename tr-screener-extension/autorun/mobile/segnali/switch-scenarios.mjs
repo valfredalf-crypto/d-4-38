@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {createHash} from 'node:crypto';
 import {BALANCED_DEFAULTS} from '../reallocation.mjs';
 
 const DAYS=[7,91,365],tax=.26,fee=1,annualStamp=.002;
@@ -130,7 +131,57 @@ export function calculateSwitchScenarios({source,report,heldData,candidateData,n
  Object.assign(output.scenarioCoverage,{qualifiedPairs:pairResults.size,lotSearch:exhaustive?'all_integer_sales_and_exact_purchase_breakpoints':'sampled_sales_and_exact_purchase_breakpoints',unavailableHorizons:DAYS.filter(h=>!best.has(h)),reason:output.scenarios.length?'Scenari indipendenti su lotti interi. Prezzi dei titoli, dividendi esclusi. Fiscalità italiana ipotizzata al 26%, bollo annuo 0,2%.':'Nessuna coppia con due book verificati entro 120 secondi, stime comparabili e lotti finanziabili coi proventi della vendita.'});
  return output;
 }
+const dayInRome=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Rome',dateStyle:'short'});
+function expiresAt(sampledAt){
+ const day=dayInRome.format(sampledAt);let lo=sampledAt,hi=sampledAt+26*3600000;
+ while(hi-lo>1){const mid=Math.floor((lo+hi)/2);if(dayInRome.format(mid)===day)lo=mid;else hi=mid;}
+ return Math.min(hi,sampledAt+86400000);
+}
+function portfolioKey(s){
+ if(!Array.isArray(s?.positions)||!Number.isSafeInteger(s?.source?.collectedAt))return null;
+ const positions=s.positions.map(p=>[p.id,finite(p.quantity)?p.quantity:null,p.costBasisKnown===true?p.unitCostBasisEUR:null]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])));
+ if(new Set(positions.map(p=>p[0])).size!==positions.length||positions.some(p=>!isId(p[0])))return null;
+ // Without verified quantities, only the identical original portfolio observation can qualify.
+ const observation=positions.some(p=>p[1]===null)?s.source.collectedAt:null;
+ return createHash('sha256').update(JSON.stringify([s.source.kind,s.source.scope,s.source.portfolioWidgetComplete===true,s.source.portfolioComplete===true,s.cashEUR,observation,positions])).digest('hex');
+}
+function recentTriple(record,id,days,now){
+ const rows=record?.scenarios,at=record?.sampledAt;
+ return age(at,now,86400000)&&now<record.validUntil&&dayInRome.format(at)===dayInRome.format(now)&&Array.isArray(rows)&&rows.length===3&&new Set(rows.map(s=>s.toId)).size===3&&
+  rows.every(s=>s.fromId===id&&s.horizonDays===days&&isId(s.toId)&&s.portfolioAt===record.portfolioAt&&age(s.quoteAt,at,120000)&&s.executable===false);
+}
+export function collectSwitchHistory(snapshot,inputs,now){
+ const signature=portfolioKey(snapshot),groups={};
+ if(!signature)return {schema:1,signature:null,groups};
+ const ids=new Set(snapshot.positions.map(p=>p.id));
+ const add=(id,days,record)=>{const key=id+'|'+days;
+  if(ids.has(id)&&DAYS.includes(days)&&recentTriple(record,id,days,now)&&(!groups[key]||groups[key].sampledAt<record.sampledAt))groups[key]=record;
+ };
+ const old=inputs?.history;
+ if(old?.schema===1&&old.signature===signature)for(const [key,entry] of Object.entries(old.groups||{})){const [id,h]=key.split('|');add(id,Number(h),entry);}
+ for(const candidate of [inputs?.priorSnapshot,snapshot]){
+  if(!candidate||portfolioKey(candidate)!==signature||!age(candidate.generatedAt,now,86400000))continue;
+  const until=expiresAt(candidate.generatedAt);
+  for(const pos of candidate.reallocation?.byPosition||[])for(const group of pos.horizons||[]){
+   if(group.scenarios?.length!==3)continue;
+   add(pos.fromId,group.horizonDays,{sampledAt:candidate.generatedAt,portfolioAt:candidate.source.collectedAt,validUntil:until,scenarios:group.scenarios});
+  }
+ }
+ return {schema:1,signature,groups};
+}
+export function includeLastComparisons(snapshot,inputs,now){
+ const archive=collectSwitchHistory(snapshot,inputs,now);
+ for(const p of snapshot.reallocation?.byPosition||[])for(const group of p.horizons||[]){
+  if(group.scenarios.length)continue;
+  const entry=archive.groups[p.fromId+'|'+group.horizonDays];if(!entry)continue;
+  group.lastComparison={status:'last_observed',sampledAt:entry.sampledAt,portfolioAt:entry.portfolioAt,validUntil:entry.validUntil,
+   reason:'Ultimo confronto verificato. Aggiorna le quotazioni prima di rivalutare un cambio.',scenarios:entry.scenarios.map(s=>({...s,decision:'keep',executable:false}))};
+ }
+ return archive;
+}
 export async function readSwitchInputs(pushRoot){
- const read=async n=>{try{return JSON.parse(await fs.readFile(path.join(pushRoot,'data','cache','balanced-candidates',n),'utf8'));}catch(e){if(e.code==='ENOENT'||e instanceof SyntaxError)return null;throw e;}};
- const [heldData,candidateData]=await Promise.all([read('held-scenarios.json'),read('screen-gross.json')]);return {heldData,candidateData};
+ const read=async file=>{try{return JSON.parse(await fs.readFile(file,'utf8'));}catch(e){if(e.code==='ENOENT'||e instanceof SyntaxError)return null;throw e;}};
+ const market=path.join(pushRoot,'data','cache','balanced-candidates'),dir=path.join(path.dirname(pushRoot),'mobile','private');
+ const [heldData,candidateData,history,priorSnapshot]=await Promise.all([read(path.join(market,'held-scenarios.json')),read(path.join(market,'screen-gross.json')),read(path.join(dir,'switch-history.json')),read(path.join(dir,'portfolio-snapshot.json'))]);
+ return {heldData,candidateData,history,priorSnapshot};
 }

@@ -1,7 +1,7 @@
 /** Native-host adapter. All runtime artifacts remain under mobile/private on the PC. */
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {readSwitchInputs} from './switch-scenarios.mjs';
+import {readSwitchInputs,collectSwitchHistory} from './switch-scenarios.mjs';
 import {readScreenReport} from './screen-rankings.mjs';
 import {randomUUID} from 'node:crypto';
 import {summarize,sendSnapshot,acquireCaptureLock} from './mobile-sync.mjs';
@@ -69,6 +69,8 @@ export async function updateScreenSnapshot(nativeDirectory,screenReport,now=Date
 async function publishSnapshot({nativeDirectory,privateDir,file,snapshotFile,source,screenReport,now}) {
  const switchInputs=await readSwitchInputs(path.join(nativeDirectory,'push'));
  const snapshot=summarize(source,now,screenReport,switchInputs);
+ const history=collectSwitchHistory(snapshot,switchInputs,now);
+ if(history.signature)await writePrivate(path.join(privateDir,'switch-history.json'),history);
  await writePrivate(snapshotFile,snapshot);
  let result;
  try{result=await sendSnapshot(file,path.join(nativeDirectory,'push'),{now,screenReport,switchInputs});}

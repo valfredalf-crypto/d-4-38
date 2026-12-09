@@ -46,6 +46,13 @@ test('real same-slot book evidence is required; daily closes, neighbouring slot 
  assert.ok(signal);assert.equal(signal.side,'ingresso');assert.equal(signal.validation.window,'12:00');
  assert.ok(signal.netEUR>0 && signal.validation.sampleSize>=20 && signal.validation.trainSize>=24);
  assert.ok(signal.validation.winLowerAdjusted>.5 && signal.validation.meanNetEUR>signal.validation.baselineNetEUR);
+ const firstSlot={...archive,days:{...archive.days,[sessionDate(now)]:{[id]:quote}}};
+ assert.ok(evalWith(quote,history,now,firstSlot).signal);
+ assert.equal(evalWith({...quote,bid:quote.bid*.999999},history,now,firstSlot).signal,null);
+ const brokenHistory={...archive,days:Object.fromEntries(Object.entries(archive.days).map(([d,m])=>[d,{[id]:{...m[id],bid:m[id].bid*3,ask:m[id].ask*3}}]))};
+ assert.equal(evalWith(quote,history,now,brokenHistory).signal,null);
+ const wideHistory={...archive,days:Object.fromEntries(Object.entries(archive.days).map(([d,m])=>[d,{[id]:{...m[id],ask:m[id].bid*1.17}}]))};
+ assert.equal(evalWith(quote,history,now,wideHistory).signal,null);
  const changed={...archive,days:Object.fromEntries(Object.entries(archive.days).map(([d,m])=>[d,{[id]:{...m[id],bidAt:m[id].bidAt+600000}}]))};
  assert.equal(evalWith(quote,history,now,changed).signal,null);
 });

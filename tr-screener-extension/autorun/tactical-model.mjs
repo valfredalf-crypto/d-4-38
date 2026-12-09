@@ -81,6 +81,10 @@ function sampleStats(values,side) {
   // is tested for each. z=4.1 is more conservative than one-sided 5% / (62*13*2).
   return {n,winRate:rate,lower:wilson(1.959963984540054),adjusted:wilson(4.1),mean:values.reduce((sum,x)=>sum+x,0)/n};
 }
+function comparableEntry(book,previousClose) {
+  const midpoint=(book.bid+book.ask)/2;
+  return (book.ask-book.bid)/midpoint<0.15 && Math.abs(Math.log(midpoint/previousClose))<=Math.log(1.25);
+}
 function historicalPayoff(entry,exit,side,capital,horizon) {
   const qty=side==='ingresso'?(capital-1)/entry.ask:capital/entry.bid;
   if(qty<=0 || qty>(side==='ingresso'?entry.askSize:entry.bidSize) || qty>exit.bidSize)return null;
@@ -112,7 +116,7 @@ function windowSamples(series,side,horizon,capital,cache,id,venue,key) {
     if(!book[entry]||!book[exit] || entry<split&&exit>=split)continue;
     let gap=false;
     for(let i=t-4;i<=exit;i++)if(days[i]-days[i-1]>5*DAY){gap=true;break;}
-    if(gap)continue;
+    if(gap || !comparableEntry(book[entry],prices[t]))continue;
     const net=historicalPayoff(book[entry],book[exit],side,capital,horizon);
     if(net===null)continue;
     if(entry>=split && entry>lastBase){benchmark.push(net);lastBase=exit;}
@@ -134,8 +138,11 @@ export function evaluateTactical(product,history,quote,portfolio,asOf=Date.now()
   if(archive?.schema!==1 || archive.window!==key || !archive.days || Object.keys(archive.days).length<44)return unavailable('archivio bid/ask della stessa finestra insufficiente');
   const last=series.prices.length-1,previous=series.prices[last];
   if(series.days[last]-series.days[last-5]>10*DAY)return unavailable('sedute recenti incomplete');
-  const mid=(quote.bid+quote.ask)/2,spread=(quote.ask-quote.bid)/mid;
-  if(spread>=0.15 || Math.abs(Math.log(mid/previous))>Math.log(1.25))return unavailable('scala o spread non confrontabili');
+  const first=archive.days[today]?.[id];
+  if(first && (quote.rawSha256!==first.rawSha256 || quote.bidAt!==first.bidAt || quote.askAt!==first.askAt ||
+     quote.bid!==first.bid || quote.ask!==first.ask || quote.bidSize!==first.bidSize || quote.askSize!==first.askSize ||
+     quote.exchange!==first.exchange))return unavailable('prima osservazione della finestra già trascorsa');
+  if(!comparableEntry(quote,previous))return unavailable('scala o spread non confrontabili');
   const side=regime(series.prices,last);
   if(!side || side==='ingresso'&&quote.bid<=previous || side==='uscita'&&quote.ask>=previous)return unavailable('direzione giornaliera non confermata dal book');
   const holding=currentPosition(portfolio,id,asOf);

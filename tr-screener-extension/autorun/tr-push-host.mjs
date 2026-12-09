@@ -16,9 +16,14 @@ const log = (t) => { try { fs.appendFileSync(path.join(dir, 'portafoglio.log'), 
 const reply = (o) => { const b = Buffer.from(JSON.stringify(o)); const h = Buffer.alloc(4); h.writeUInt32LE(b.length, 0); process.stdout.write(Buffer.concat([h, b]), () => process.exit(0)); };
 const push = (title, body, tag) => {
   const r = spawnSync(process.execPath, [path.join(dir, 'tr-push.mjs'), title.slice(0, 120), body.slice(0, 2300), tag, '72000'], { encoding: 'utf8', timeout: 60000, windowsHide: true });
-  const out = [(r.stdout || '').trim().split('\n').pop(), (r.stderr || '').trim().replace(/\s+/g, ' ')].filter(Boolean).join(' / ') || String(r.error || '');
+  let delivery;
+  try { delivery = JSON.parse(String(r.stdout || '').trim()); } catch { /* Invalid native sender response. */ }
+  const ok = r.status === 0 && delivery?.status === 'accepted_by_push_service' && delivery.sent === 1;
+  const status = typeof delivery?.status === 'string' ? delivery.status : 'sender_error';
+  const lastHttp = Number.isInteger(delivery?.lastHttp) ? delivery.lastHttp : null;
+  const out = JSON.stringify({status, sent: ok ? 1 : 0, lastHttp});
   log(`[${tag}] ${title} -> ${out}` + (body ? "\n    " + body.split("\n").join("\n    ") : ""));
-  return { ok: r.status === 0, out };
+  return { ok, out, status, lastHttp, deviceReceiptVerified:false };
 };
 
 // Registro prezzi Trade Republic (utente 9/12/2026: «registra variazioni giornaliere e salvale in memoria»): solo su questo PC.
@@ -84,8 +89,10 @@ function onTest(t) {
     const key = checks.filter((c) => c[1] === 'err').map((c) => c[0]).join('|');
     if (key !== st.key || Date.now() - (st.t || 0) > 3 * 3600e3) {
       const body = checks.filter((c) => c[1] === 'err').map((c) => c[0] + ': ' + c[2]).join('\n');
-      push('TR Screener: verifica con ' + rep.err + (rep.err === 1 ? ' errore' : ' errori'), body, 'tr-verifica');
-      try { fs.writeFileSync(sf, JSON.stringify({ t: Date.now(), key })); } catch (e) { /* disco */ }
+      const delivery = push('TR Screener: verifica con ' + rep.err + (rep.err === 1 ? ' errore' : ' errori'), body, 'tr-verifica');
+      if (delivery.ok) {
+        try { fs.writeFileSync(sf, JSON.stringify({ t: Date.now(), key })); } catch (e) { /* disco */ }
+      }
     }
   }
   return { ok: true, esito: rep.ok ? 'ok' : 'errori', err: rep.err, warn: rep.warn };
@@ -286,7 +293,7 @@ process.stdin.on('data', (d) => {
   const tag = String(m.tag || 'tr-portafoglio').replace(/[^\w-]/g, '').slice(0, 60);
   // Avvisi d'acquisto «Sotto il PMA» sospesi in attesa di revisione del modello.
   // Restano nel log locale e non vengono inviati al telefono.
-  if (tag.startsWith('tr-best')) { log('[' + tag + '] SOSPESO (non inviato): ' + m.title + (m.body ? '\n    ' + m.body.split('\n').join('\n    ') : '')); return reply({ ok: true, out: 'sospeso' }); }
+  if (tag.startsWith('tr-best')) { log('[' + tag + '] SOSPESO (non inviato): ' + m.title + (m.body ? '\n    ' + m.body.split('\n').join('\n    ') : '')); return reply({ ok:false, status:'suspended_unvalidated_signal', out:'sospeso' }); }
   reply(push(m.title, m.body, tag));
 });
 process.stdin.on('end', () => { if (buf.length < 4) process.exit(0); });

@@ -18,10 +18,66 @@ export function allowedTag(tag){
  return /^tr-(?:notifiche-test|accesso|login|stato|watchdog|verifica)(?:-|$)/.test(tag) || /^tr-portafoglio-calo-(?:on|g\d+|[A-Z]{2}[A-Z0-9]{9}[0-9])$/.test(tag);
 }
 export function observedNotice(title,body,tag){return decorateObservedAlert({title,body,tag});}
-export async function sendSignal({title,body='',tag='tr-screener',ttl=900,root=process.env.TR_LIVE || 'C:/Users/utente/Documents/TR-Screener-Autorun/push'}={}){
- if(!title)throw Error('Titolo mancante');
- if(!allowedTag(tag))return {status:'suspended_unvalidated_signal',sent:0,failed:0,channel:'segnali'};
- const notice=observedNotice(title,body,tag); title=notice.title;body=notice.body;
+const dt = new Intl.DateTimeFormat('it-IT', {timeZone:'Europe/Rome',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+const amount = new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR',maximumFractionDigits:2});
+const price = new Intl.NumberFormat('it-IT',{maximumFractionDigits:6});
+const pct = new Intl.NumberFormat('it-IT',{style:'percent',maximumFractionDigits:1});
+
+function validIsin(id) {
+  if (typeof id !== 'string' || !/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(id)) return false;
+  const digits=Array.from(id,c=>c>='A' ? String(c.charCodeAt(0)-55) : c).join('');
+  let total=0;
+  for(let i=digits.length-1, factor=1;i>=0;i--,factor=3-factor) {
+    const n=Number(digits[i])*factor;
+    total+=n>9?n-9:n;
+  }
+  return total%10===0;
+}
+
+export function tacticalNotice(e, now=Date.now()) {
+  const validTime=(ts,age)=>Number.isFinite(ts) && ts<=now && now-ts<=age;
+  const v=e?.validation;
+  if(e?.schema!=='tr-tattico-v1' || !['ingresso','uscita'].includes(e.side) || !validIsin(e.isin)) return null;
+  if(e.validated!==true || e.productType!=='ETF' || !Number.isFinite(e.leverage) || Math.abs(e.leverage)<=1 || !/^https:\/\/[^\s]+$/.test(e.productSource||'')) return null;
+  if(![1,3].includes(e.horizonSessions) || !Number.isFinite(e.capitalEUR) || e.capitalEUR<=0 || !Number.isFinite(e.netEUR)) return null;
+  if(!validTime(e.asOf,120000) || !validTime(e.quoteAt,120000) || e.quoteAt>e.asOf || !Number.isFinite(e.bid) || !Number.isFinite(e.ask) || e.bid<=0 || e.ask<e.bid || !/^[A-Z0-9._-]{1,20}$/i.test(e.exchange||'')) return null;
+  if(e.side==='ingresso' ? (e.netEUR<=0 || e.held===true) : (e.netEUR>=0 || e.held!==true || !validTime(e.heldAt,15*60000))) return null;
+  if(v?.method!=='momentum-1d-5d-oos-v1' || !Number.isInteger(v.sampleSize) || v.sampleSize<20 || !Number.isInteger(v.trainSize) || v.trainSize<24 ||
+    !Number.isFinite(v.winLower95) || v.winLower95<=0.5 || !Number.isFinite(v.winRate) || v.winRate<v.winLower95 || v.winRate>1 ||
+    !Number.isFinite(e.probability) || e.probability<=0.5 || e.probability>1 ||
+    !Number.isFinite(v.meanNetEUR) || typeof v.source!=='string' || !v.source.trim() || !Number.isFinite(v.cutoff) || v.cutoff<1e12 || v.cutoff>e.asOf) return null;
+  if(e.side==='ingresso' ? v.meanNetEUR<=0 : v.meanNetEUR>=0) return null;
+  const [stamp,session,side,id,...extra]=String(e.eventKey).split('|');
+  if(stamp!=='tactical-v1' || !/^\d{4}-?\d{2}-?\d{2}$/.test(session) || side!==e.side || id!==e.isin || extra.length) return null;
+  const entry=e.side==='ingresso';
+  const action=entry?'Ingresso proposto':'Uscita proposta';
+  const name=String(e.name||e.isin).replace(/[\x00-\x1f\x7f]/g,' ').slice(0,70);
+  const title=action+' · '+name;
+  const horizon=e.horizonSessions+' '+(e.horizonSessions===1?'seduta':'sedute');
+  const body=[
+    e.isin+' · ETF · leva '+price.format(e.leverage)+'× · '+horizon+'.',
+    (entry?'Lettera di riferimento ':'Denaro di riferimento ')+price.format(entry?e.ask:e.bid)+' € · '+e.exchange+' · '+dt.format(e.quoteAt)+' (Roma).',
+    entry?'Su '+amount.format(e.capitalEUR)+', guadagno netto medio stimato '+amount.format(e.netEUR)+'.':'Sul valore detenuto di '+amount.format(e.capitalEUR)+', mantenere fino alla scadenza invece di vendere ora ha una differenza netta stimata di '+amount.format(e.netEUR)+'.',
+    'Nei '+v.sampleSize+' casi di verifica fuori campione, la frequenza favorevole alla direzione è '+pct.format(v.winRate)+' (limite inferiore al 95%: '+pct.format(v.winLower95)+').',
+    'La leva si ricalcola ogni giorno. Le condizioni possono cambiare prima dell’esecuzione.'
+  ].join('\n');
+  return {tag:'tr-tattico-'+e.side+'-'+e.isin,title,body,action,actionReason:null,actionVersion:'tr-tattico-v1',lockscreenTitle:'TR Segnali · '+action,lockscreenBody:'Apri TR Segnali per controllare i dettagli.'};
+}
+
+export async function sendSignal({title,body='',tag='tr-screener',evidence,ttl=900,root=process.env.TR_LIVE || 'C:/Users/utente/Documents/TR-Screener-Autorun/push'}={}){
+ let notice;
+ if(evidence!==undefined) {
+   notice=tacticalNotice(evidence);
+   if(!notice)return {status:'suspended_unvalidated_signal',sent:0,failed:0,channel:'segnali'};
+   tag=notice.tag;
+   ttl=Math.min(120,Math.floor((evidence.quoteAt+120000-Date.now())/1000));
+   if(ttl<1)return {status:'stale_quote',sent:0,failed:0,channel:'segnali'};
+ } else {
+   if(!title)throw Error('Titolo mancante');
+   if(!allowedTag(tag))return {status:'suspended_unvalidated_signal',sent:0,failed:0,channel:'segnali'};
+   notice=observedNotice(title,body,tag);
+ }
+ title=notice.title;body=notice.body;
  const read=name=>JSON.parse(fs.readFileSync(path.join(root,'data','cache',name),'utf8'));
  let config=null;try{config=read('push-segnali-target.json');}catch{}
  const selection=selectTarget(read('push-iscritti.json'),config);
@@ -35,10 +91,10 @@ export async function sendSignal({title,body='',tag='tr-screener',ttl=900,root=p
  const payload={kind:'info',src:'tr',cat:'info',tag,title:financial?(notice.lockscreenTitle || 'TR Segnali · Monitoraggio'):String(title).slice(0,120),body:financial?(notice.lockscreenBody || 'Apri TR Segnali per leggere i dettagli.'):text,at:Date.now(),url};
  if(financial)payload.detail={title:String(title).slice(0,120),body:text,action:notice.action || null,actionReason:notice.actionReason || null,actionVersion:notice.actionVersion || null};
  if(Buffer.byteLength(JSON.stringify(payload))>3000)throw Error('Avviso oltre il limite; nessun invio');
- for(const sub of selection.targets){const r=await sendPush(sub,payload,keys,{subject:SITE+'/',ttl:Math.min(3600,Math.max(60,Number(ttl)||900)),topic});lastHttp=r.status;if(r.ok)sent++;else failed++;}
+ for(const sub of selection.targets){const r=await sendPush(sub,payload,keys,{subject:SITE+'/',ttl:evidence ? ttl : Math.min(3600,Math.max(60,Number(ttl)||900)),topic});lastHttp=r.status;if(r.ok===true && lastHttp>=200 && lastHttp<300)sent++;else failed++;}
  return {status:sent?'accepted_by_push_service':'failed',sent,failed,lastHttp,channel:'segnali',deviceReceiptVerified:false};
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const [title,body,tag,ttl]=process.argv.slice(2);
- try{const r=await sendSignal({title,body,tag,ttl});console.log(JSON.stringify(r));process.exitCode=r.status==='failed'?1:0;}catch(e){console.error(e.message);process.exitCode=1;}
+ try{const r=await sendSignal({title,body,tag,ttl});console.log(JSON.stringify(r));process.exitCode=r.status==='accepted_by_push_service'?0:1;}catch(e){console.error(e.message);process.exitCode=1;}
 }

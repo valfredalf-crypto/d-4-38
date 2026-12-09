@@ -1,6 +1,0 @@
-node_modules/
-data/cache/
-data/user-instruments.json
-_site/
-.env
-codex-studio/.env

@@ -128,10 +128,11 @@ async function one(item,{wire,model,routes,stored,today,privateRows}){
     if(z.status!=='available'||!number(z.meanNetEUR)||!number(z.p10NetEUR)||z.p10NetEUR< -CAPITAL||!number(z.probabilityProfitPct)||z.probabilityProfitPct<0||z.probabilityProfitPct>100)continue;
     const paths=privatePathScenario(fit,quote,z,true);
     if(paths){privateRows[isin]??={};privateRows[isin][days]=paths;}
-    const eligibleForPurchase=balancedInstrument && depthOK && spreadBps<=75 && number(risk) && risk<=.25 && z.meanNetEUR>0 && z.p10NetEUR>=-.15*CAPITAL && z.probabilityProfitPct>50;
+    const balancedEligible=balancedInstrument && depthOK && spreadBps<=75 && number(risk) && risk<=.25 && z.meanNetEUR>0 && z.p10NetEUR>=-.15*CAPITAL && z.probabilityProfitPct>50;
+    const eligibleForPurchase=balancedEligible && z.priceReturnPct>0 && z.meanNetEUR>Math.max(2,CAPITAL*(quote.ask-quote.bid)/quote.ask);
     values.push({...item,name:identity.shortName||item.name,capitalEUR:CAPITAL,horizonDays:days,exchange:'TIB',currency:'EUR',bid:quote.bid,ask:quote.ask,bidSize:quote.bidSize,askSize:quote.askSize,quoteAt:z.quoteAt,fitAt:fit.fitAt,
       netEUR:z.meanNetEUR,p10EUR:z.p10NetEUR,probability:z.probabilityProfitPct/100,probabilityPct:z.probabilityProfitPct,priceGrowthPct:z.priceReturnPct,validation:'scenario_only',incomeBasis:'price_only',
-      spreadBps,maxDrawdownPct:number(risk)?risk*100:null,historyCount:fit.historyCount,venueVerified:true,eligibleForPurchase});
+      spreadBps,maxDrawdownPct:number(risk)?risk*100:null,historyCount:fit.historyCount,venueVerified:true,balancedEligible,eligibleForPurchase});
   }
   return values;
 
@@ -150,7 +151,7 @@ export async function refreshBalancedCandidates({root=nativeRoot()}={}){
     if(result[0].status==='fulfilled')held=result[0].value;
   }catch(e){errors.market=String(e.message).slice(0,100);}
   finally{wire.close();}
-  const asOf=clock(),rows=observed.filter(r=>r.eligibleForPurchase).sort((a,b)=>b.netEUR-a.netEUR||a.isin.localeCompare(b.isin));
+  const asOf=clock(),rows=observed.filter(r=>r.balancedEligible).sort((a,b)=>b.netEUR-a.netEUR||a.isin.localeCompare(b.isin));
   const rankingRows=latestObservations(priorObservations,observed,members,asOf);
   const report={schema:1,rankSchema:2,asOf,scopeCounts,routedCounts,screenCoverage,examined,examinedByType,rows,rankingRows,sourceGroups,eligible:rows.length,errors,held,
     reason:rows.length?'live_price_scenarios':!ref?'balanced_cache_unavailable':'no_eligible_alternative'};

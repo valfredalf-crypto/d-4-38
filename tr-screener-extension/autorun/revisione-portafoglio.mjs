@@ -1,4 +1,5 @@
 // Read-only portfolio review. The private snapshot and the full audit stay on this PC.
+import {previousCompleteAnalysis} from './mobile/segnali/last-complete-analysis.mjs';
 import {currentPortfolioCash} from './mobile/segnali/portfolio-cash.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -201,11 +202,13 @@ export async function runReview({directory=nativeRoot,preview=false,now=Date.now
  let snapshot=null;
  try{snapshot=JSON.parse(await fs.readFile(path.join(directory,'mobile','private','portfolio-snapshot.json'),'utf8'));}catch{}
  const asOf=now(),review=await buildReview({snapshot,source,refs,market,markets:{7:shortMarket,365:market},context,asOf,root,resolve:engine?.resolveRivaluta,readHeld:holding?.readHeldScenario});
+ const previous=await previousCompleteAnalysis(directory,source,snapshot,asOf);
+ if(previous)review.summary+=' Nel rapporto trovi l’ultima analisi completa del '+timeRome(previous.generatedAt)+' (Roma).';
  const dir=path.join(directory,'mobile','private','revisioni-portafoglio');await fs.mkdir(dir,{recursive:true,mode:0o700});
  const file=path.join(dir,new Date(review.asOf).toISOString().replace(/:/g,'-')+'.json'),temp=file+'.'+process.pid+'.tmp';
  await fs.writeFile(temp,JSON.stringify(review),{mode:0o600});await fs.rename(temp,file);
  const reportFile=file.slice(0,-5)+'.txt';
- await writePortfolioReport(reportFile,snapshot,review);
+ await writePortfolioReport(reportFile,snapshot,review,previous);
  const result=preview?{status:'preview',sent:0}:await (await import('./portfolio-review-push.mjs')).sendPortfolioReview({root,review,now:asOf});
  const archive=preview ? null : await mirrorVerifiedReport({nativeDirectory:directory,reportFile,slotAt:review.slotAt,asOf});
  return {archive,slotAt:review.slotAt,asOf,sourceAt:review.sourceAt,positions:review.positions.length,screens:review.screenCoverage,opportunities:review.opportunities.map(x=>({horizonDays:x.horizonDays,metric:x.metric,status:x.status,isin:x.isin})),news:review.news.length,status:result.status,sent:result.sent,delivery:result};

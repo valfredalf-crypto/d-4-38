@@ -42,7 +42,7 @@ export function formatProposalTerms(scenario,{compact=false}={}){
  });
 }
 
-export function formatPortfolioReport(snapshot,review){
+export function formatPortfolioReport(snapshot,review,lastComplete=null){
  const at=review.asOf,positions=snapshot?.positions||[];
  const output=['TR Segnali · Revisione del portafoglio',when(at)+' (Roma)',''];
  const add=(...lines)=>output.push(...lines);
@@ -108,14 +108,29 @@ export function formatPortfolioReport(snapshot,review){
   }
   add('','Le graduatorie si riferiscono agli strumenti valutati delle schede ETF selezione 2 e Azioni selezione 2. Gli scenari di riallocazione usano lotti interi, prezzi dei titoli senza dividendi, ipotesi fiscale italiana del 26% e bollo annuo dello 0,2%. Nel confronto marginale sulla vendita parziale, la chiusura futura delle quote residue del titolo originario richiede un ordine in entrambi i casi. Il cambio include anche il costo di chiusura del nuovo titolo. Le stime dipendono dal modello e dai dati indicati.');
  }
+ if(lastComplete){
+  add('','Ultima analisi completa',when(lastComplete.generatedAt)+' (Roma) · '+clean(lastComplete.id),
+   'In questo ciclo non è disponibile un confronto corrente. Le simulazioni seguenti usano il portafoglio osservato il '+when(lastComplete.source.collectedAt)+' e i prezzi alle ore indicate.');
+  for(const position of lastComplete.reallocation.byPosition){
+   for(const group of position.horizons){
+    if(!group.scenarios?.length)continue;
+    add('',clean(position.fromName)+' ('+position.fromId+') · selezione a '+(periods.get(group.horizonDays)||group.horizonDays+' giorni'));
+    for(const row of group.scenarios){
+     add(clean(row.toName)+' ('+row.toId+') · vendita simulata '+row.sellQty+' quote per '+eur(row.amountEUR)+', acquisto '+row.buyQty+' per '+eur(row.buyValueEUR)+'. Prezzi del '+when(row.quoteAt)+' (Roma).');
+     if(!row.taxBasisKnown)add('   Base fiscale sconosciuta. Ipotesi centrale senza plusvalenza alla vendita. Differenza nelle ipotesi fiscali da '+eur(row.deltaMinEUR)+' a '+eur(row.deltaMaxEUR)+'.');
+     add(...formatProposalTerms(row).map(line=>'   '+line));
+    }
+   }
+  }
+ }
  const news=review.news||[];
  if(news.length){add('','Notizie e fonti usate nella revisione');for(const n of news) add(clean(n.source)+' · '+clean(n.title)+' · '+when(typeof n.publishedAt==='string'?Date.parse(n.publishedAt):n.publishedAt)+' (Roma)  '+clean(n.url));}
  add('','TR Segnali · simulazione in sola lettura.');
  return output.join('\n')+'\n';
 }
-export async function writePortfolioReport(file,snapshot,review){
+export async function writePortfolioReport(file,snapshot,review,lastComplete=null){
  const tmp=file+'.'+randomUUID()+'.tmp';
- try{await fs.writeFile(tmp,formatPortfolioReport(snapshot,review),{mode:0o600,flag:'wx'});await fs.rename(tmp,file);}
+ try{await fs.writeFile(tmp,formatPortfolioReport(snapshot,review,lastComplete),{mode:0o600,flag:'wx'});await fs.rename(tmp,file);}
  finally{await fs.rm(tmp,{force:true});}
 }
 if(process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url){

@@ -8,6 +8,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
+import {saveCompleteAnalysis} from './last-complete-analysis.mjs';
 import {calculateSwitchScenarios,readSwitchInputs,includeLastComparisons,switchTargetPerformance} from './switch-scenarios.mjs';
 import {includeScreenRankings,readScreenReport} from './screen-rankings.mjs';
 import {gzipSync} from 'node:zlib';
@@ -224,6 +225,10 @@ export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now
     const tmp=stateFile+'.'+process.pid+'.'+randomUUID()+'.tmp';
     try{await fs.writeFile(tmp,JSON.stringify(next),{mode:0o600,flag:'wx'});await fs.rename(tmp,stateFile);}
     finally{await fs.unlink(tmp).catch(()=>{});}
+    const receipt={id:next.snapshotId,at:now,http:lastHttp,accepted:queue.next,total:queue.messages.length};
+    try{await saveCompleteAnalysis(path.dirname(root),source,prepared.snapshot,receipt);}
+    catch{console.warn('Archivio privato dell’ultima analisi completa non aggiornato.');}
+
   }
   if(complete)await fs.unlink(queueFile).catch(e=>{if(e.code!=='ENOENT')throw e;});
   return {status:complete?'accepted_by_push_service':queue.next?'partial':'failed',sent,failed,lastHttp,partsAccepted:queue.next,partsExpected:queue.messages.length,payloadBytes:prepared.payloadBytes,positions:summary.positions.length,rankingsIncluded:complete?prepared.snapshot.rankings.length:0,channel:'segnali',deviceReceiptVerified:false};

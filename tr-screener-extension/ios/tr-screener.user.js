@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.4.3
+// @version      5.4.4
 // @description  Screener Trade Republic per azioni ed ETF con netti attesi, rialzi osservati e schede Algsto su dati storici.
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -301,6 +301,7 @@
         } while (cur);
         const seen = new Set();
         ent.items = all.filter((x) => x && x.isin && !seen.has(x.isin) && seen.add(x.isin));
+        if(typeof algStoreNative==='function') algStoreNative('stock',ent.items);
         try { secPeUpdate(ent.items); } catch (e) { /* al prossimo caricamento */ }
         ent.t = Date.now();
         ent.p = null;
@@ -673,7 +674,12 @@
     pgExecutableQuotes.set(isin, { bid, ask, bidAt, askAt, exchange, bidCurrency: bidCurrency.currency, askCurrency: askCurrency.currency,
       previousClose, previousCloseAt, previousCloseCurrency: preCurrency.currency, referenceBasis: 'pre field in same ticker response; publication time unknown unless explicitly supplied',
       retrievedAt: now, source: 'Trade Republic ticker', requestId: isin + '.' + exchange, currencyEvidence: { bid: bidCurrency, ask: askCurrency } });
-    if (!previous || previous.bid !== bid || previous.ask !== ask || previous.bidAt !== bidAt || previous.askAt !== askAt || previous.bidCurrency !== bidCurrency.currency || previous.askCurrency !== askCurrency.currency) { perfDirty = true; pgQueueRanks(); }
+    if (!previous || previous.bid !== bid || previous.ask !== ask || previous.bidAt !== bidAt || previous.askAt !== askAt ||
+        previous.bidCurrency !== bidCurrency.currency || previous.askCurrency !== askCurrency.currency || previous.exchange !== exchange ||
+        previous.previousClose !== previousClose || previous.previousCloseAt !== previousCloseAt || previous.previousCloseCurrency !== preCurrency.currency) {
+      perfDirty = true; pgQueueRanks();
+      if(typeof algScheduleRanking==='function') algScheduleRanking(isin);
+    }
   }
   function pgExecutableQuote(r, now = Date.now()) {
     const no = (why) => ({ ok: false, why });
@@ -968,14 +974,18 @@
     let e = etfReceived.get(ast);
     if (!e) { e = { rows: new Map(), batches: 0, largestBatchRows: 0, largestBatchUnique: 0, largestBatchWithoutId: 0, observedAt: null, lastArray: null }; etfReceived.set(ast, e); }
     e.lastArray = rows; e.batches++; e.observedAt = Date.now();
-    const ids = new Set(); let withoutId = 0;
+    const ids = new Set(), changedRows=[]; let withoutId = 0;
     for (const r of rows) {
       const id = r && (r.isin || r.id);
       if (!id) { withoutId++; continue; }
       ids.add(String(id));
       etfSourceIds.add(String(id));
+      const before=e.rows.get(String(id));
       e.rows.set(String(id), JSON.parse(JSON.stringify(r)));
+      if(!before || before.name!==r.name || before['core.shortName']!==r['core.shortName'] ||
+         before.price!==r.price || before['technical.quoteLastPriceToday']!==r['technical.quoteLastPriceToday']) changedRows.push(r);
     }
+    if(changedRows.length && typeof algStoreNative==='function') algStoreNative('etf',changedRows);
     if (rows.length >= e.largestBatchRows) {
       e.largestBatchRows = rows.length; e.largestBatchUnique = ids.size; e.largestBatchWithoutId = withoutId;
     }
@@ -1015,6 +1025,7 @@
     const allRows = rows.map((r) => { const o = {}; for (const k in r) { const v = r[k]; if (!vuoto(v)) o[k] = v; } return o; });
     const keep = allRows.filter(etfStatic);
     etfC = { t: Date.now(), n: rows.length, v: ETFC_V, complete: true, sourceTotal: totale, sourceReceived: vivi.size, rows: keep, allRows };
+    if(typeof algStoreNative==='function') algStoreNative('etf',allRows);
     etfScrivi(etfC);
   }
   function etfMerged(cur) {
@@ -1228,6 +1239,7 @@
       } while (cur);
       const seen = new Set();
       ent.items = all.filter((x) => x && x.isin && !seen.has(x.isin) && seen.add(x.isin));
+      if(typeof algStoreNative==='function') algStoreNative('stock',ent.items);
       try { secPeUpdate(ent.items); } catch (e) { /* al prossimo caricamento */ }
       if (v === 2 && !userOps.length) { try { raUniverse(ent.items); } catch (e) { /* al prossimo caricamento */ } }
       ent.t = Date.now();
@@ -3107,6 +3119,7 @@
     if (!pgCapitalOk(v)) return false;
     if (v === PG_CAP) return true;
     PG_CAP = v;
+    if(typeof algScheduleRanking==='function') algScheduleRanking();
     if (persist) { try { localStorage.setItem(PG_CAP_KEY, String(v)); } catch (e) { /* resta in memoria */ } }
     m2Bump++;
     perfDirty = true;
@@ -3122,7 +3135,7 @@
     selBar();
     return true;
   }
-  window.__trsortNetUi = { version: 'netmean-live-quality-5.4.3', capital: () => PG_CAP };
+  window.__trsortNetUi = { version: 'netmean-live-quality-5.4.4', capital: () => PG_CAP };
   const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
   // Cella: media netta in % ed euro, probabilita sullo stesso payoff e mediana distinta.
   const pgNetText = (z) => fmtN(z.g) + '% · ' + pgEur(z.g);
@@ -5982,6 +5995,7 @@
           const old=pgExecutableQuotes.get(sub.isin);
           if (old && old.exchange===sub.exchange && old.retrievedAt<=observed) {
             pgExecutableQuotes.delete(sub.isin); perfDirty=true; pgQueueRanks();
+            if(typeof algScheduleRanking==='function') algScheduleRanking(sub.isin);
           }
         } else await pgCaptureExecutable(sub.isin,ticker,sub.exchange,observed);
         if (ticker.last) recordObservedTick(sub.isin, ticker, sub.exchange, observed);
@@ -6095,6 +6109,7 @@
       const m = ev.data.match(/^(\d+) ([ADCE])(?: ([\s\S]*))?$/);
       if (!m) return;
       const id = Number(m[1]);
+      try{algChartDelivery(s,id,m[2],m[3]||'');}catch{}
       if (pgStreamMessage(s,id,m[2],m[3] || '')) return;
       if (m[2] === 'A' && m[3] && pfSubs.has(id)) { try { pfCapture(id, m[3]); } catch (e) { /* formato inatteso */ } }
       const p = pend.get(id);
@@ -6112,6 +6127,9 @@
       if (this.readyState > 1) return; // socket chiuso: il browser scarterebbe comunque il messaggio
       if (this !== ownWs && typeof arguments[0] === 'string' && arguments[0].charCodeAt(0) === 115) { try { pfSniff(arguments[0]); } catch (e) { /* non pertinente */ } }
       if (this !== ws && this !== ownWs && String(this.url || '').indexOf('traderepublic') >= 0) attachWs(this);
+      if(typeof arguments[0]==='string' && String(this.url||'').includes('traderepublic')){
+        try{algChartSubscription(this,arguments[0]);}catch{}
+      }
       return os.apply(this, arguments);
     };
   })();
@@ -10393,7 +10411,9 @@ const ALGSTO_ENGINE = (() => {
   const algFeed = {loaded:new Set(), total:null, busy:false, error:'', nextTry:0, revision:0};
   const algCatalog = {stock:{time:0,busy:false,error:''}, etf:{time:0,busy:false,error:''}};
   const algGroups = new WeakMap(), algAttempts = new Map(), algRecent = new Map();
+  var algNativeCaptureReady = true; // Hoisted as undefined while the native screener initializes.
   let algActive = null, algPanel = null, algControls = null, algNativeBusy = false, algNativeNext = 0;
+  const algMarketClock = new Intl.DateTimeFormat('it-IT',{timeZone:'Europe/Rome',hour:'2-digit',minute:'2-digit',second:'2-digit'});
   const algNum = new Intl.NumberFormat('it-IT',{maximumFractionDigits:2});
   const algEUR = new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR'});
   const algPrice = new Intl.NumberFormat('it-IT',{maximumSignificantDigits:7});
@@ -10503,7 +10523,7 @@ const ALGSTO_ENGINE = (() => {
         if(!body.rows||Object.keys(body.rows).length!==s.count)throw Error('conteggio righe non corrispondente');
         const entries=algEntries(body.rows);
         for(const [id,r] of entries){if(staged.has(id))throw Error('ISIN duplicato tra pacchetti');staged.set(id,r);}
-        if(!replace){for(const [id,r] of entries)algRecords.set(id,r);algFeed.loaded.add(s.sha256);algFeed.revision++;}
+        if(!replace){for(const [id,r] of entries)algRecords.set(id,r);algFeed.loaded.add(s.sha256);algFeed.revision++;algScheduleRanking();}
       }
     };
     const results=await Promise.allSettled([worker(),worker()]);
@@ -10511,11 +10531,12 @@ const ALGSTO_ENGINE = (() => {
     if(cursor<jobs.length || staged.size!==total)return false;
     algRecords.clear();for(const [id,r] of staged)algRecords.set(id,r);
     algFeed.complete=true;algFeed.total=total;algFeed.snapshot=m.snapshotId;algFeed.asOf=m.asOf;algFeed.hash=hash;
-    algFeed.loaded=new Set(jobs.map(s=>s.sha256));algFeed.revision++;
+    algFeed.loaded=new Set(jobs.map(s=>s.sha256));algFeed.revision++;algScheduleRanking();
     await algStore('current',{source,hash,asOf:m.asOf,snapshotId:m.snapshotId});return true;
   }
   async function algLoadAssets() {
     const now=Date.now();if(!algActive||document.hidden||algFeed.busy||now<algFeed.nextTry||(!algSeed.cdnManifestUrl&&!algSeed.manifestUrl))return;
+    const alreadyLoaded=algFeed.complete;
     algFeed.busy=true;algFeed.error='';
     try {
       if(!algFeed.complete) {
@@ -10534,38 +10555,65 @@ const ALGSTO_ENGINE = (() => {
         if(index.schema!==1||!Number.isFinite(at)||!/^[A-Za-z0-9._-]+$/.test(index.snapshotId||'')||index.manifest!=='snapshots/'+index.snapshotId+'/manifest.json'||!/^[a-f0-9]{64}$/i.test(index.manifestSha256||''))throw Error('indice aggiornamento non valido');
         if(at>=Date.parse(algFeed.asOf) && index.snapshotId!==algFeed.snapshot && index.manifestSha256!==algFeed.hash) await algSnapshot(algAssetUrl(index.manifest,algSeed.cdnIndexUrl),index.manifestSha256,true,index);
       }
-      algFeed.nextTry=now+(algFeed.complete?6*3600e3:10000);
+      algFeed.nextTry=now+(algFeed.complete?(alreadyLoaded?5*60000:1000):10000);
     } catch(e) {algFeed.error='Aggiornamento storico non riuscito ('+String(e.message||e)+')';algFeed.nextTry=now+60000;}
     finally {algFeed.busy=false; if(algActive)algRender(algActive);}
   }
-  function algStoreNative(kind, rows) {
-    const target=algNative[kind];
-    for(const row of rows || []) { const id=String(row && (row.isin||row.id)||''); if(algIsin(id)) target.set(id,row); }
+  function algStoreNative(kind, rows, supplement=false) {
+    if(!algNativeCaptureReady)return;
+    const target=algNative[kind], a=algActive?.kind===kind ? algActive : null;
+    let structural=false, repriced=false;
+    const price=value=>{
+      const n=typeof value==='number'||typeof value==='string' && value.trim() ? Number(value) : NaN;
+      return Number.isFinite(n) && n>0 ? n : null;
+    };
+    for(const row of rows || []) {
+      const id=String(row && (row.isin||row.id)||'');
+      if(!algIsin(id))continue;
+      const old=target.get(id), known=algKind(algRecords.get(id)?.kind);
+      if(known && known!==kind)continue;
+      const label=[row['core.shortName'],row.name].find(v=>typeof v==='string' && v.trim() && v.trim()!==id)?.trim();
+      const choose=(prior,value)=>supplement ? prior??value??null : value??prior??null;
+      const name=choose(old?.name,label), current=choose(old?.['technical.quoteLastPriceToday'],price(row['technical.quoteLastPriceToday']));
+      const base=choose(old?.price,price(row.price));
+      if(old && old.name===name && old.price===base && old['technical.quoteLastPriceToday']===current)continue;
+      // The Algsto adapter only consumes the displayed name and two scale references.
+      // Keep native model fits and quote evidence in their own versioned stores.
+      const native={isin:id,name,price:base,'technical.quoteLastPriceToday':current};
+      target.set(id,native);
+      if(!old || old.name!==name)structural=true;
+      const entry=a?.byId?.get(id);
+      if(entry){entry.native=native;repriced=true;}
+    }
+    if(structural){
+      algRecent.delete(kind);
+      if(a){a.catalogRevision=-1;a.fittedKey='';a.rankKey='';a.seq++;algScheduleRanking();}
+    }else if(a?.mode==='live' && repriced)algScheduleRanking();
   }
   async function algLoadCatalog(kind) {
     const state=algCatalog[kind]; if (state.busy || Date.now()-state.time<1800000) return;
     state.busy=true; state.error='';
     try {
       if(kind==='stock') {
-        if (m2ScItems) algStoreNative(kind,m2ScItems);
-        for (const ent of fullC.values()) if (ent.items) algStoreNative(kind,ent.items);
+        if (m2ScItems) algStoreNative(kind,m2ScItems,true);
+        for (const ent of fullC.values()) if (ent.items) algStoreNative(kind,ent.items,true);
         await loadSelList();
         const id=raScreener() || [...selList.map].find(([,x])=>x.type==='SCREENER')?.[0];
         if(!id) throw Error('screener azioni nativo non ancora disponibile');
         const response=await fullStockResponse(id,API+'/'+id+'/items/query',[],ultimiHdr), result=await response.json();
         if(!Array.isArray(result.items)||result.cursor) throw Error('catalogo azioni incompleto');
-        algStoreNative(kind,result.items);
+        algStoreNative(kind,result.items,true);
       } else {
         await etfCPronto;
-        algStoreNative(kind,etfC?.allRows || etfC?.rows);
+        algStoreNative(kind,etfC?.allRows || etfC?.rows,true);
         for(const ast of astCache) if(!ast.isUnmounted && (isSelEtf(ast)||riaEtfIntera(ast))) {
-          algStoreNative(kind,baseRows(ast));
-          const received=etfReceived.get(ast); if(received?.rows) algStoreNative(kind,received.rows.values());
+          algStoreNative(kind,baseRows(ast),true);
+          const received=etfReceived.get(ast); if(received?.rows) algStoreNative(kind,received.rows.values(),true);
         }
         if(!etfC?.complete) state.error='Copertura del catalogo ETF nativo parziale';
       }
     } catch(e) {state.error=String(e.message||e);}
-    finally {state.time=Date.now();state.busy=false;algFeed.revision++;}
+    finally {state.time=Date.now();state.busy=false;if(algActive?.kind===kind)algRender(algActive);}
   }
   function algCatalogRows(kind) {
     const map=new Map();
@@ -10584,9 +10632,19 @@ const ALGSTO_ENGINE = (() => {
     if(fit?.status==='available' && !(basis==='income' && seeded?.incomeBasis==='price_plus_cash_dividends' && fit.incomeBasis!=='price_plus_cash_dividends') && (!seeded || fit.historyAt > (seeded.historyAt||0))) return {fit,record:next};
     return {fit:seeded,record:base};
   }
+  function algQuoteForRow(row, now, cached) {
+    const quote=cached || pgExecutableQuote(row.native||{isin:row.isin},now);
+    if(!quote.ok)return quote;
+    if(!Number.isFinite(quote.bidAt) || !Number.isFinite(quote.askAt) || Math.max(quote.bidAt,quote.askAt)>now ||
+       now-Math.min(quote.bidAt,quote.askAt)>PG_EXECUTABLE_MAX_AGE)
+      return {ok:false,why:'Quotazione futura o scaduta'};
+    if(quote.requestId && quote.requestId!==row.isin+'.'+quote.exchange)
+      return {ok:false,why:'ISIN o sede della quotazione incoerenti'};
+    return quote;
+  }
   function algProject(row,h,mode,now,capital,basis) {
     const excluded=algExcluded(row);if(excluded)return {reason:excluded};
-    const {fit,record}=algFitsFor(row,h,basis), quote=mode==='live'?pgExecutableQuote(row.native||{isin:row.isin},now):null;
+    const {fit,record}=algFitsFor(row,h,basis), quote=mode==='live'?algQuoteForRow(row,now):null;
     const engine=typeof ALGSTO_ENGINE==='undefined'?null:ALGSTO_ENGINE;
     if(!engine || !fit || fit.status!=='available') return {quote,fit,record,reason:fit?.reason || record?.historyReason || (!engine?'Motore non disponibile':'Storico utilizzabile insufficiente')};
     if(fit.isin!==row.isin || fit.horizonId!==h || fit.modelId!==engine.modelId) return {quote,record,reason:'ISIN, orizzonte o versione del fit incoerenti'};
@@ -10603,9 +10661,41 @@ const ALGSTO_ENGINE = (() => {
     const values=priceOnly ? [z.meanNetPriceOnlyEUR,z.meanNetPriceOnlyPct,z.probabilityProfitPriceOnlyPct,z.p10NetPriceOnlyPct] : [z.meanNetEUR,z.meanNetPct,z.probabilityProfitPct,z.p10NetPct];
     return values.every(Number.isFinite) ? {eur:values[0],pct:values[1],prob:values[2],p10:values[3]} : null;
   }
+  let algRankTimer = null;
+  function algScheduleRanking(isin) {
+    const a=algActive;
+    if(!a?.byId || document.hidden || (isin && (a.mode!=='live' || !a.byId?.has(isin)))) return;
+    if(a.busy) {a.pendingRank=true;return;}
+    if(algRankTimer!==null) return;
+    algRankTimer=setTimeout(()=>{
+      algRankTimer=null;
+      if(algActive && !document.hidden) algRank(algActive,Date.now());
+    },180);
+  }
+  function algExpiry(a, at, now) {
+    if(a.expiresAt===at)return;
+    clearTimeout(a.expiryTimer);
+    a.expiresAt=at;
+    if(!Number.isFinite(at))return;
+    a.expiryTimer=setTimeout(()=>{
+      a.expiresAt=null;
+      if(algActive===a && !document.hidden)algRank(a,Date.now());
+    },Math.max(1,Math.min(2147483647,at-now)));
+  }
   function algLiveQuotes(a, now) {
     const out=new Map();
-    if(marketOpen(now)) for(const [id,q] of pgExecutableQuotes) if(a.byId.has(id)&&!algExcluded(a.byId.get(id))&&now-Math.min(q.askAt,q.bidAt)<=PG_EXECUTABLE_MAX_AGE) out.set(id,q);
+    if(!marketOpen(now))return out;
+    for(const [id,q] of pgExecutableQuotes) {
+      const row=a.byId.get(id);
+      if(!row || algExcluded(row) || !Number.isFinite(q.bidAt) || !Number.isFinite(q.askAt) ||
+         Math.max(q.askAt,q.bidAt)>now || now-Math.min(q.askAt,q.bidAt)>PG_EXECUTABLE_MAX_AGE ||
+         (q.requestId && q.requestId!==id+'.'+q.exchange))continue;
+      // Preserve the actual last-evaluated inputs even when the source object is mutated in place.
+      const native=row.native;
+      out.set(id,JSON.stringify([q.bid,q.ask,q.bidAt,q.askAt,q.exchange,q.bidCurrency,q.askCurrency,
+        q.previousClose,q.previousCloseAt,q.previousCloseCurrency,native && SN0(native,'technical.quoteLastPriceToday'),
+        native && SN0(native,'price')]));
+    }
     return out;
   }
   function algstoVisibleObservedIds() {
@@ -10623,38 +10713,66 @@ const ALGSTO_ENGINE = (() => {
     return [...new Set(page)];
   }
   async function algRank(a, now) {
-    if(a.busy || algActive!==a) return;
-    if(a.catalogRevision!==algFeed.revision) {
+    if(algActive!==a)return;
+    if(a.busy){a.pendingRank=true;return;}
+    const refreshCatalog=a.catalogRevision!==algFeed.revision;
+    if(refreshCatalog) {
       a.rows=algCatalogRows(a.kind); a.byId=new Map(a.rows.map(r=>[r.isin,r])); a.catalogRevision=algFeed.revision;
     }
     const key=[a.catalogRevision,a.h,a.mode,a.basis,PG_CAP,algWhen(now)].join('|');
     const fresh=a.mode==='live'?algLiveQuotes(a,now):new Map();
-    if(key===a.rankKey && fresh.size===a.fresh?.size && [...fresh].every(([id,q])=>a.fresh.get(id)===q)) return;
+    if(key===a.rankKey && now<a.nextFitAt && fresh.size===a.fresh?.size &&
+       [...fresh].every(([id,signature])=>a.fresh.get(id)===signature)) return;
     const seq=++a.seq, budget=PG_CAP, mode=a.mode, h=a.h, basis=a.basis, open=marketOpen(now), day=algWhen(now);
     const rows=mode==='live'?[...fresh.keys()].map(id=>a.byId.get(id)):a.rows;
     a.busy=true;
     try {
-      const ranked=[], results=new Map(); let slice=performance.now();
+      const ranked=[], results=new Map(); let slice=performance.now(), nextFitAt=Infinity, nextQuoteExpiry=Infinity, lastMarketAt=null;
       for(const row of rows) {
         const source=fresh.get(row.isin), {fit}=algFitsFor(row,h,basis);
+        const until=fit?.historyAt+(fit?.cadence==='weekly'?12:7)*86400000+1;
+        const ready=Math.max(fit?.fitAt,fit?.historyAt);
+        if(ready>now)nextFitAt=Math.min(nextFitAt,ready);
+        if(until>now)nextFitAt=Math.min(nextFitAt,until);
+        const fitAllowed=now>=ready && now<until;
         const cache=a.cache.get(row.isin);
-        let result=cache && cache.h===h && cache.mode===mode && cache.budget===budget && cache.fit===fit && cache.source===source && cache.row===row.native && cache.day===day && cache.open===open ? cache.result : null;
+        let result=cache && cache.h===h && cache.mode===mode && cache.basis===basis && cache.budget===budget &&
+          cache.fit===fit && cache.fitAllowed===fitAllowed && cache.close===fit?.referenceCloseEUR &&
+          cache.historyAt===fit?.historyAt && cache.fitAt===fit?.fitAt && cache.source===source &&
+          cache.row===row.native && cache.day===day && cache.open===open ? cache.result : null;
         if(!result) {
           try { result=algProject(row,h,mode,now,budget,basis); } catch { result={fit,reason:'Stima non disponibile per i dati ricevuti'}; }
-          a.cache.set(row.isin,{h,mode,budget,fit,source,row:row.native,day,open,result});
+          a.cache.set(row.isin,{h,mode,basis,budget,fit,fitAllowed,close:fit?.referenceCloseEUR,historyAt:fit?.historyAt,
+            fitAt:fit?.fitAt,source,row:row.native,day,open,result});
         }
         results.set(row.isin,result);
         const metrics=algMetrics(result.z,basis);
-        if(metrics) ranked.push({row,net:metrics.eur});
+        if(metrics) {
+          ranked.push({row,net:metrics.eur});
+          const stamp=result.quote?.ok && result.quote.quoteAt;
+          if(mode==='live' && Number.isFinite(stamp)) {
+            lastMarketAt=Math.max(lastMarketAt??0,stamp);
+            nextQuoteExpiry=Math.min(nextQuoteExpiry,stamp+PG_EXECUTABLE_MAX_AGE+1);
+          }
+        }
         if(performance.now()-slice>=8) { await new Promise(resolve=>setTimeout(resolve,0)); if(algActive!==a || seq!==a.seq) return; slice=performance.now(); }
       }
       if(algActive!==a || seq!==a.seq) return;
       ranked.sort((x,y)=>y.net-x.net||x.row.isin.localeCompare(y.row.isin));
       a.ranks=new Map(ranked.map(({row},i)=>[row.isin,i+1]));
       a.ordered=[...ranked.map(x=>x.row),...a.rows.filter(r=>!a.ranks.has(r.isin))];
-      a.fitted=a.rows.filter(r=>algFitsFor(r,h).fit?.status==='available');
+      const fittedKey=[a.catalogRevision,h,basis].join('|');
+      if(fittedKey!==a.fittedKey){a.fitted=a.rows.filter(r=>algFitsFor(r,h,basis).fit?.status==='available');a.fittedKey=fittedKey;}
+      a.lastMarketAt=lastMarketAt; a.nextFitAt=nextFitAt;
+      algExpiry(a,Math.min(nextQuoteExpiry,nextFitAt),Date.now());
       a.results=results; a.rankKey=key; a.fresh=fresh; a.displayRevision++;
-    } finally { a.busy=false; if(algActive===a) algRender(a); }
+    } finally {
+      a.busy=false;
+      if(algActive===a) {
+        algRender(a);
+        if(a.pendingRank){a.pendingRank=false;algScheduleRanking();}
+      }
+    }
   }
   function algReference(r, h) {
     const replay=algRecords.get(r.isin)?.replay?.[h];
@@ -10669,24 +10787,37 @@ const ALGSTO_ENGINE = (() => {
   }
   function algCells(a,row) {
     const rec=algRecords.get(row.isin), {fit,record}=algFitsFor(row,a.h,a.basis), reference=algReference(row,a.h);
-    const excluded=algExcluded(row),result=a.results.get(row.isin) || {}, quote=a.mode==='live' && !excluded?(result.quote||pgExecutableQuote(row.native||{isin:row.isin})):null, z=result.z;
+    const excluded=algExcluded(row),result=a.results.get(row.isin) || {}, quote=a.mode==='live' && !excluded?algQuoteForRow(row,Date.now(),result.quote):null, z=a.mode==='live'&&!quote?.ok?null:result.z;
     const metrics=algMetrics(z,a.basis), origin=record?.historySource||fit?.historySource||'Fonte storica non disponibile';
     const current=a.mode==='live'?(quote?.ok?quote.ask:null):fit?.referenceCloseEUR;
     const time=a.mode==='live'?(quote?.ok?quote.askAt:null):fit?.historyAt;
     const quality=fit?.quality==='native_adjustments_unverified'?'Rettifiche aziendali non documentate':fit?.quality==='limited'?'Campione storico ridotto':'Stima storica non calibrata';
     const reason=excluded || result.reason || (a.mode==='live'&&!quote?.ok?quote?.why:null) || (a.basis==='income' && z?.incomeBasis==='price_only'?'Distribuzioni non documentate':fit?.reason) || (!metrics?'Storico o prezzo insufficienti':'');
     const status=reason || quality;
-    return {values:[a.ranks.get(row.isin)||'—',row.name,row.isin,Number.isFinite(current)?algPrice.format(current)+' €':'n.d.',a.mode==='live'?algWhen(time,true):!Number.isFinite(time)?'n.d.':(fit?.cadence==='weekly'?'Barra disponibile ':'Seduta ')+algWhen(time),
+    return {values:[(metrics && a.ranks.get(row.isin))||'—',row.name,row.isin,Number.isFinite(current)?algPrice.format(current)+' €':'n.d.',a.mode==='live'?algWhen(time,true):!Number.isFinite(time)?'n.d.':(fit?.cadence==='weekly'?'Barra disponibile ':'Seduta ')+algWhen(time),
       Number.isFinite(z?.targetPriceEUR)?algPrice.format(z.targetPriceEUR)+' €':'n.d.',algPct(z?.priceReturnPct),algEuros(metrics?.eur),algPct(metrics?.pct),algPct(metrics?.prob),algPct(metrics?.p10),
       algHistoryLabel(fit,record),status,reference.dates,reference.prediction,reference.actual,reference.error],
       tips:{3:a.mode==='live'?'Ask Trade Republic · '+(quote?.exchange||'sede non attestata'):'Ultima chiusura storica in EUR · '+origin,4:a.mode==='live'?'Orario effettivo del bid/ask (Roma)':'Data della seduta o di disponibilità della barra in UTC. Orario effettivo dello scambio non disponibile.',
-        5:'Prezzo medio stimato per il periodo selezionato. Origine: '+origin,11:origin+(record?.exchange?' · '+record.exchange:'')+' · '+(fit?.priceBasis||record?.priceBasis||'Base storica non disponibile')+' · '+quality,
+        5:'Prezzo medio stimato per il periodo selezionato. Origine: '+origin,11:origin+((fit?.historyExchange||record?.exchange)?' · '+(fit?.historyExchange||record.exchange):'')+' · '+(fit?.priceBasis||record?.priceBasis||'Base storica non disponibile')+' · '+quality,
         12:status+' · '+(z?.incomeBasis==='price_plus_cash_dividends'?'Distribuzioni documentate':'Dividendi ignoti o esclusi')+(a.mode==='close'?' · Spread di scenario ipotizzato 0,20%.':''),13:reference.note,14:reference.note,15:reference.note,16:reference.note}};
   }
   const ALG_OBS_START=11;
   const ALG_OBS_WINDOWS=[[15,'15 min'],[30,'30 min'],[60,'60 min'],[120,'120 min'],[720,'12 h']];
   const algObservedKeys=new WeakMap();
+  function algPaintDaily(cell,row,now) {
+    if(!cell)return;
+    const daily=typeof dailyTickerEvidence==='function' && dailyTickerEvidence(row.native||{isin:row.isin},now);
+    const valid=daily && Number.isFinite(daily.valuePct) && (daily.status==='fresh'||daily.status==='stale');
+    const key=valid?[row.isin,daily.status,daily.valuePct,daily.tradeAt,daily.lastPrice,daily.previousClose,daily.currency,daily.exchange].join('|'):row.isin+'|missing';
+    if(algObservedKeys.get(cell)===key)return;
+    algObservedKeys.set(cell,key);
+    if(!valid){cell.textContent='n.d.';cell.title='Variazione giornaliera in attesa di uno scambio e della chiusura precedente verificati.';return;}
+    cell.style.whiteSpace='pre-line';
+    cell.textContent=(daily.valuePct>0?'+':'')+algPct(daily.valuePct)+'\n'+(daily.status==='fresh'?'Live':'Ultimo dato')+' · '+algWhen(daily.tradeAt,true)+' · '+daily.exchange;
+    cell.title='Trade Republic · Chiusura precedente '+daily.previousClose+' → ultimo scambio '+daily.lastPrice+' '+daily.currency;
+  }
   function algPaintObserved(tr,row,now) {
+    algPaintDaily(tr.children[ALG_OBS_START+ALG_OBS_WINDOWS.length],row,now);
     for(let i=0;i<ALG_OBS_WINDOWS.length;i++){
       const minutes=ALG_OBS_WINDOWS[i][0], cell=tr.children[ALG_OBS_START+i];
       if(!cell)continue;
@@ -10716,7 +10847,13 @@ const ALGSTO_ENGINE = (() => {
     c.sort.textContent='Netto atteso € '+(a.order==='asc'?'↑':'↓');c.sort.parentElement.setAttribute('aria-sort',a.order==='asc'?'ascending':'descending');
     const coverage=(algFeed.complete?'Classificati ':'Classifica parziale: ')+a.ranks.size+' su '+a.rows.length+' strumenti caricati · '+a.matches.length+' risultati. ';
     const loading=algFeed.busy?'Caricamento storico verificato '+algRecords.size+(algFeed.total?' / '+algFeed.total:'')+'. ':'';
-    const native=algCatalog[a.kind]; c.status.textContent=coverage+loading+(a.busy?'Calcolo in corso. ':'')+(algFeed.error||native.error||'')+(algFeed.asOf?' · Dataset '+algWhen(algFeed.asOf):'');
+    let liveStatus='';
+    if(a.mode==='live'){
+      if(a.ranks.size && Number.isFinite(a.lastMarketAt))liveStatus='Ultima quotazione in classifica '+algMarketClock.format(a.lastMarketAt)+' (Roma). ';
+      else if(!marketOpen(Date.now()))liveStatus='Fuori orario di negoziazione. Puoi consultare l’ultima chiusura in Prezzo di riferimento. ';
+      else liveStatus='In attesa di quotazioni bid/ask EUR verificabili per gli strumenti con una stima. ';
+    }
+    const native=algCatalog[a.kind]; c.status.textContent=coverage+liveStatus+loading+(a.busy?'Calcolo in corso. ':'')+(algFeed.error||native.error||'')+(algFeed.asOf?' · Dataset '+algWhen(algFeed.asOf):'');
     c.status.title=algFeed.snapshot?'Snapshot '+algFeed.snapshot+' · SHA-256 '+algFeed.hash:'';
     c.basisNote.textContent=(a.mode==='live'?'Acquisto all’ask EUR con bid/ask attuali verificati. ':'Stime all’ultima chiusura disponibile, con spread ipotizzato dello 0,20%. ')+
       (a.basis==='price'?'Il confronto usa il solo prezzo dopo costi e imposte. Dividendi esclusi.':'Il confronto include solo le distribuzioni documentate o ETF ad accumulo.')+' Il P10 è il rendimento sotto cui cade il 10% degli esiti del modello.';
@@ -10726,8 +10863,8 @@ const ALGSTO_ENGINE = (() => {
       let tr=c.body.children[i]; if(!tr) {tr=el('tr');c.body.appendChild(tr);}
       if(tr.dataset.algIsin!==row.isin) tr.dataset.algIsin=row.isin;
       const {values,tips}=algCells(a,row);
-      while(tr.children.length<values.length+ALG_OBS_WINDOWS.length)tr.appendChild(el('td'));
-      values.forEach((value,k)=>{const td=tr.children[k<ALG_OBS_START?k:k+ALG_OBS_WINDOWS.length],label=String(value),title=tips[k]||''; if(td.textContent!==label)td.textContent=label; if(td.title!==title)td.title=title;});
+      while(tr.children.length<values.length+ALG_OBS_WINDOWS.length+1)tr.appendChild(el('td'));
+      values.forEach((value,k)=>{const td=tr.children[k<ALG_OBS_START?k:k+ALG_OBS_WINDOWS.length+1],label=String(value),title=tips[k]||''; if(td.textContent!==label)td.textContent=label; if(td.title!==title)td.title=title;});
       algPaintObserved(tr,row,Date.now());
     });
     c.empty.hidden=!!a.pageRows.length; c.empty.textContent=query?'Nessun risultato per questa ricerca.':a.onlyRanked?'Nessuna stima disponibile con questi criteri.':'Catalogo non ancora disponibile.';
@@ -10751,6 +10888,54 @@ const ALGSTO_ENGINE = (() => {
     return {isin,currency,exchange,cadence,priceBasis:basis,bars:complete,splitCoverage:meta.splitCoverage,
       historySource:'Trade Republic aggregateHistoryLight',splits:meta.splits,dividendCoverage:basis!=='native_price_observed' && meta.dividendCoverage==='observed'&&Array.isArray(meta.dividends)?'observed':'unknown',dividends:meta.dividends||[]};
   }
+  // Transactions merge individual horizons. A short/incomplete response cannot
+  // displace newer history already persisted by another visible board.
+  function algMergeFitRecord(id,old,item) {
+    if(!algIsin(id)||!algKind(item?.kind)||!item.fits||old&&old.kind!==item.kind)return old;
+    const fits={...old?.fits};let changed=false;
+    for(const [h] of ALG_PERIODS){
+      const f=item.fits[h],prev=fits[h];
+      if(f?.status!=='available'||f.isin!==id||f.horizonId!==h||f.modelId!==ALGSTO_ENGINE.modelId||
+         !(f.historyAt>0&&f.historyAt<=Date.now())||!(f.referenceCloseEUR>0)||!Array.isArray(f.factors)||f.factors.length!==48)continue;
+      if(prev){
+        if(f.historyAt<prev.historyAt)continue;
+        if(f.historyAt===prev.historyAt){
+          const coverage=x=>Math.max(0,...(x.yearsUsed||[]));
+          if(coverage(f)<coverage(prev) || coverage(f)===coverage(prev)&&f.cadence!==prev.cadence&&prev.cadence==='daily')continue;
+          if(f.cadence===prev.cadence&&((f.fitAt||0)<=(prev.fitAt||0)||
+             JSON.stringify({...f,fitAt:0})===JSON.stringify({...prev,fitAt:0})))continue;
+        }
+      }
+      fits[h]=f;changed=true;
+    }
+    return changed?{...old,...item,fits}:old;
+  }
+  function algAdoptFit(id,item,notify=true) {
+    const old=algFits.get(id),next=algMergeFitRecord(id,old,item);
+    if(!next||old===next)return false;
+    algFits.set(id,next);
+    if(notify){algFeed.revision++;if(typeof algScheduleRanking==='function')algScheduleRanking();}
+    return true;
+  }
+  const algFitNotice='trsort.algsto.native-updated';
+  async function algPersistFit(id,item) {
+    if(!algAdoptFit(id,item))return;
+    const db=await algDB();if(!db)return;
+    const key='native:'+ALGSTO_ENGINE.modelId+':'+id;
+    try {
+      const tx=db.transaction('verified','readwrite'),store=tx.objectStore('verified'),get=store.get(key);
+      let merged=null,wrote=false;
+      get.onsuccess=()=>{merged=algMergeFitRecord(id,get.result,algFits.get(id));if(merged&&merged!==get.result){store.put(merged,key);wrote=true;}};
+      tx.oncomplete=()=>{
+        if(merged)algAdoptFit(id,merged);
+        if(wrote)try{localStorage.setItem(algFitNotice,JSON.stringify([id,Date.now(),Math.random()]));}catch{}
+      };
+    }catch{ /* The current tab has the verified calculation even without persistence. */ }
+  }
+  addEventListener('storage',async event=>{
+    if(event.key!==algFitNotice||typeof ALGSTO_ENGINE==='undefined')return;
+    try{const [id]=JSON.parse(event.newValue);if(algIsin(id))algAdoptFit(id,await algStore('native:'+ALGSTO_ENGINE.modelId+':'+id));}catch{}
+  });
   let algRestoredNative=false;
   async function algReadNativeFits() {
     if(algRestoredNative || typeof ALGSTO_ENGINE==='undefined')return;algRestoredNative=true;
@@ -10758,9 +10943,76 @@ const ALGSTO_ENGINE = (() => {
       const db=await algDB();if(!db)return;
       const prefix='native:'+ALGSTO_ENGINE.modelId+':',req=db.transaction('verified').objectStore('verified').openCursor(IDBKeyRange.bound(prefix,prefix+'\uffff'));
       let changed=false;
-      req.onsuccess=()=>{const it=req.result;if(!it){if(changed)algFeed.revision++;return;}
-        const id=String(it.key).slice(prefix.length),r=it.value;if(algIsin(id)&&r?.fits&&algKind(r.kind)&&!algFits.has(id)){algFits.set(id,r);changed=true;}it.continue();};
+      req.onsuccess=()=>{const it=req.result;if(!it){if(changed){algFeed.revision++;if(typeof algScheduleRanking==='function')algScheduleRanking();}return;}
+        if(algAdoptFit(String(it.key).slice(prefix.length),it.value,false))changed=true;
+        it.continue();};
     } catch { /* a private browser can continue with the bundled or network snapshot */ }
+  }
+  const algSeenSeries=new Map();
+  function algNativeBarsFit(row,range,exchange,response,home,at) {
+    const cadence=range==='5y'?'weekly':range==='1y'?'daily':null;
+    if(!cadence||!observedPayloadMatches(row.isin,exchange,response))return;
+    const series=algBars(response,row.isin,exchange,cadence,at,home);if(!series)return;
+    const key=[row.isin,exchange,range].join('|'),signature=JSON.stringify(series);
+    if(algSeenSeries.get(key)===signature)return;
+    if(algSeenSeries.size>=64)algSeenSeries.delete(algSeenSeries.keys().next().value);
+    algSeenSeries.set(key,signature);
+    const history=ALGSTO_ENGINE.prepare(series),fits={};
+    for(const [h] of ALG_PERIODS){const fit=ALGSTO_ENGINE.fit(history,h,{asOf:at,assetType:row.kind});if(fit?.status==='available')fits[h]=fit;}
+    if(Object.keys(fits).length)algPersistFit(row.isin,{kind:row.kind,fits,historySource:'Trade Republic aggregateHistoryLight',exchange});
+  }
+  // Also consume charts the app is already receiving. Keep only the selected
+  // category's instruments, match socket + subscription, and never request a chart here.
+  const algChartSockets=new WeakMap(),algChartHomes=new Map(),algQueuedCharts=new Map();
+  let algChartTimer=null,algOwnHistoryRequest=false;
+  function algChartSubscription(socket,msg) {
+    const map=algChartSockets.get(socket);
+    if(map && msg.startsWith('unsub ')){map.delete(Number(msg.slice(6)));return;}
+    if(algOwnHistoryRequest||!msg.startsWith('sub ')||!msg.includes('aggregateHistoryLight')||!algActive||document.hidden)return;
+    const match=/^sub (\d+) (.+)$/.exec(msg);if(!match)return;
+    const request=JSON.parse(match[2]);if(request.type!=='aggregateHistoryLight'||!['1y','5y'].includes(request.range))return;
+    const p=/^([A-Z]{2}[A-Z0-9]{9}\d)\.([A-Za-z0-9_-]+)$/.exec(request.id||'');
+    const row=p&&algActive.byId.get(p[1]);if(!row||algExcluded(row))return;
+    const entries=map||new Map();if(!map)algChartSockets.set(socket,entries);
+    if(entries.size>=64)entries.delete(entries.keys().next().value);
+    entries.set(Number(match[1]),{id:p[1],exchange:p[2],range:request.range,raw:null});
+  }
+  function algChartDelivery(socket,id,code,data) {
+    const entries=algChartSockets.get(socket),sub=entries?.get(id);if(!sub)return;
+    if(code==='C'||code==='E'){entries.delete(id);return;}
+    try{
+      sub.raw=pgDecodeTick(sub.raw,code,data);
+      if(!algActive||document.hidden||sub.raw.length>2e6)return;
+      const row=algActive.byId.get(sub.id);if(!row||algExcluded(row))return;
+      const key=[sub.id,sub.exchange,sub.range].join('|');
+      if(!algQueuedCharts.has(key)&&algQueuedCharts.size>=32){
+        const visible=new Set(algActive.pageRows.map(r=>r.isin));
+        const discard=[...algQueuedCharts].find(([,x])=>!visible.has(x.id));
+        if(!discard)return;
+        algQueuedCharts.delete(discard[0]);
+      }
+      algQueuedCharts.set(key,{...sub,row,at:Date.now()});
+      if(!algChartTimer)algChartTimer=setTimeout(algDrainChart,0);
+    }catch{entries.delete(id);}
+  }
+  async function algDrainChart() {
+    try{
+      if(!algActive||document.hidden){algQueuedCharts.clear();return;}
+      const visible=new Set(algActive.pageRows.map(r=>r.isin));
+      const key=[...algQueuedCharts].find(([,x])=>visible.has(x.id))?.[0]??algQueuedCharts.keys().next().value;
+      const job=algQueuedCharts.get(key);if(!job)return;
+      algQueuedCharts.delete(key);
+      const response=JSON.parse(job.raw),cache=algChartHomes.get(job.id);
+      let home=observedHome(job.id,job.exchange,job.at)||(cache&&cache.until>=job.at?cache.home:null);
+      if(!home && response?.exchangeId===job.exchange && cryptoCurrencyEvidence([['chart',response]]).currency==='EUR')home={exchangeId:job.exchange};
+      if(!home && visible.has(job.id) && !(cache&&cache.until>=job.at)){
+        home=await q({type:'homeInstrumentExchange',id:job.id},4000);
+        if(algChartHomes.size>=128)algChartHomes.delete(algChartHomes.keys().next().value);
+        algChartHomes.set(job.id,{home,until:job.at+(home?21600000:30000)});
+      }
+      if(home && algActive?.byId.has(job.id) && !document.hidden)algNativeBarsFit(job.row,job.range,job.exchange,response,home,job.at);
+    }catch{ /* Unmatched, malformed or unsupported series cannot change a fit. */ }
+    finally{algChartTimer=algQueuedCharts.size?setTimeout(algDrainChart,100):null;}
   }
   async function algRefreshHistory(a,now) {
     if(algNativeBusy || document.hidden || !ws || ws.readyState!==1 || !a.pageRows.length || now<algNativeNext || typeof ALGSTO_ENGINE==='undefined') return;
@@ -10771,18 +11023,16 @@ const ALGSTO_ENGINE = (() => {
     try {
       const home=await q({type:'homeInstrumentExchange',id:row.isin},6500), exchange=home?.exchangeId;
       if(!exchange||algActive!==a) return;
-      const old=algRecords.get(row.isin), fits={};
-      for(const [range,cadence] of [['5y','weekly'],['1y','daily']]) {
+      algChartHomes.set(row.isin,{home,until:now+21600000});
+      for(const range of ['5y','1y']) {
         if(algActive!==a || document.hidden) break;
-        const response=await q({type:'aggregateHistoryLight',range,id:row.isin+'.'+exchange},8000);
-        const series=algBars(response,row.isin,exchange,cadence,Date.now(),home); if(!series)continue;
-        const prepared=ALGSTO_ENGINE.prepare(series);
-        for(const [h] of ALG_PERIODS){
-          const fit=ALGSTO_ENGINE.fit(prepared,h,{asOf:Date.now(),assetType:row.kind});
-          if(fit?.status==='available' && (!fits[h] || fit.historyAt>fits[h].historyAt)) fits[h]=fit;
-        }
+        let pending;
+        algOwnHistoryRequest=true;
+        try{pending=q({type:'aggregateHistoryLight',range,id:row.isin+'.'+exchange},8000);}
+        finally{algOwnHistoryRequest=false;}
+        const response=await pending;
+        algNativeBarsFit(row,range,exchange,response,home,Date.now());
       }
-      if(Object.keys(fits).length) {const item={kind:row.kind,fits,historySource:'Trade Republic aggregateHistoryLight',exchange};algFits.set(row.isin,item);algFeed.revision++;await algStore('native:'+ALGSTO_ENGINE.modelId+':'+row.isin,item);}
     } catch { /* keep the last verified fit */ } finally { algNativeBusy=false; }
   }
   const ALG_BOARD_PATHS=new Set(['/boards/cdbb92c0-93ba-41cc-bb23-518c7a279cab','/boards/5d7ffb97-f5c7-410c-a4f3-849f5b789040']);
@@ -10808,20 +11058,24 @@ const ALGSTO_ENGINE = (() => {
     const panel=algPanel,scope=a.widget.closest('dialog[open]')||a.widget.closest('[aria-modal="true"],[role="dialog"]')||a.widget.closest('.gridDialog,.gridDialog__widget');
     const supportsPopover=typeof panel.showPopover==='function';
     const host=supportsPopover?a.widget:(scope || document.body);
+    const scopeChanged=a.presentationScope!==undefined && a.presentationScope!==scope;
+    if(supportsPopover && scopeChanged && panel.matches(':popover-open'))panel.hidePopover();
     if(panel.parentNode!==host)host.appendChild(panel);
-    panel.hidden=false;
+    if(panel.hidden)panel.hidden=false;
     if(supportsPopover){
-      panel.setAttribute('popover','manual');
+      if(panel.getAttribute('popover')!=='manual')panel.setAttribute('popover','manual');
       if(!panel.matches(':popover-open')){
         try { panel.showPopover(); }
         catch {panel.removeAttribute('popover');}
       }
     }
+    a.presentationScope=scope;
   }
   function algLayout() {
     const a=algActive; if(!a||!algPanel)return;
     if(!a.widget.isConnected || !a.group.isConnected || !algBoardVisible()) {algClose(false);return;}
-    if(!algPanel.isConnected)algPresent(a);
+    // Moving a connected widget may dismiss its popover while preserving every DOM reference.
+    algPresent(a);
     const widget=a.widget.getBoundingClientRect(), group=a.group.getBoundingClientRect();
     const sourceTabs=a.widget===algFallback ? null : a.widget.querySelector('[role=radiogroup],[role=tablist]:not(.trsortAlgstoTabs)');
     const tabsBottom=sourceTabs?.getBoundingClientRect().bottom || 0;
@@ -10831,6 +11085,7 @@ const ALGSTO_ENGINE = (() => {
   }
   function algClose(forget=true) {
     if(!algActive)return;
+    clearTimeout(algActive.expiryTimer);
     if(!algActive.busy&&algActive.mode==='close'&&algActive.rankKey)algRecent.set(algActive.kind,algActive);
     algActive.seq++;algActive.widget.classList.remove('trsortAlgstoOpen');
     for(const b of algActive.group.querySelectorAll('[data-algsto-kind]')) b.setAttribute('aria-selected','false');
@@ -10848,10 +11103,11 @@ const ALGSTO_ENGINE = (() => {
     }
   }
   function algOpen(widget,group,kind,index,remember=true) {
-    if(!ALG_TABS[kind] || (algActive?.widget===widget && algActive.group===group && algActive.kind===kind))return;
+    if(!ALG_TABS[kind])return;
+    if(algActive?.widget===widget && algActive.group===group && algActive.kind===kind){algLayout();return;}
     algClose(false);if(typeof cryptoClose==='function')cryptoClose();algPreparePanel();
-    const h=algRead('h.'+kind,'1y'), basis=algRead('basis.'+kind,'price'), mode=algRead('mode.'+kind,'close');
-    const a=algActive={widget,group,kind,h:ALG_PERIODS.some(item=>item[0]===h)?h:'1y',basis:basis==='income'?'income':'price',mode:mode==='live'?'live':'close',onlyRanked:false,
+    const h=algRead('h.'+kind,'1y'), basis=algRead('basis.'+kind,'price'), mode=algRead('priceMode.'+kind,'live');
+    const a=algActive={widget,group,kind,h:ALG_PERIODS.some(item=>item[0]===h)?h:'1y',basis:basis==='income'?'income':'price',mode:mode==='close'?'close':'live',onlyRanked:false,
       search:'',order:'desc',page:0,pageRows:[],ordered:[],rows:[],matches:[],ranks:new Map(),results:new Map(),byId:new Map(),cache:new Map(),catalogRevision:-1,displayRevision:0,seq:0};
     const previous=algRecent.get(kind);
     if(previous && a.mode==='close' && previous.rankKey===[algFeed.revision,a.h,a.mode,a.basis,PG_CAP,algWhen(Date.now())].join('|')) {
@@ -10888,10 +11144,10 @@ const ALGSTO_ENGINE = (() => {
     const select=(label,items,field)=>{
       const input=el('select');input.setAttribute('aria-label',label);
       for(const [value,textContent] of items) input.appendChild(el('option',{value,textContent}));
-      input.onchange=()=>{const a=algActive;if(!a)return; a[field]=input.value;a.order='desc';a.page=0;a.seq++;a.rankKey='';a.ranks=new Map();a.results=new Map();a.ordered=[];a.displayRevision++;algRemember(field==='h'?'h.'+a.kind:field+'.'+a.kind,input.value);algRender(a);algRank(a,Date.now());};
+      input.onchange=()=>{const a=algActive;if(!a)return; a[field]=input.value;a.order='desc';a.page=0;a.seq++;a.rankKey='';a.ranks=new Map();a.results=new Map();a.ordered=[];a.displayRevision++;algRemember((field==='mode'?'priceMode':field)+'.'+a.kind,input.value);algRender(a);algRank(a,Date.now());};
       controls.appendChild(el('label',{},[label,input]));return input;
     };
-    const h=select('Orizzonte',ALG_PERIODS,'h'),mode=select('Prezzo di riferimento',[['close','Ultima chiusura'],['live','Live (ask)']],'mode');
+    const h=select('Orizzonte',ALG_PERIODS,'h'),mode=select('Prezzo di riferimento',[['live','Live (ask)'],['close','Ultima chiusura']],'mode');
     const basis=select('Calcolo netto',[['price','Solo prezzo'],['income','Con distribuzioni documentate']],'basis');
     const cap=el('input',{type:'number',min:'1',step:'1'});cap.setAttribute('aria-label','Capitale in euro');
     cap.onchange=()=>{if(!setPgCapital(Number(cap.value))) {cap.value=String(PG_CAP);return;} if(algActive){algActive.seq++;algActive.rankKey='';algRank(algActive,Date.now());}};controls.appendChild(el('label',{},['Capitale €',cap]));
@@ -10904,7 +11160,7 @@ const ALGSTO_ENGINE = (() => {
     panel.appendChild(el('div',{className:'alg-pages'},[prev,page,next]));
     const table=el('table'), head=el('thead'), hr=el('tr');let priceHeading,timeHeading;
     const sort=el('button',{type:'button',textContent:'Netto atteso € ↓'});sort.setAttribute('aria-label','Ordina per netto atteso in euro');sort.onclick=()=>{const a=algActive;if(a){a.order=a.order==='asc'?'desc':'asc';a.page=0;algRender(a);}};
-    ['#','Strumento','ISIN','Prezzo di riferimento','Data e ora prezzo','Prezzo stimato','Rialzo prezzo atteso','Netto atteso € ↓','Netto atteso %','Prob. utile netto','P10 netto',...ALG_OBS_WINDOWS.map(([,label])=>'Rialzo osservato '+label),'Storico verificato','Copertura del modello','Verifica passata','Netto previsto allora','Netto osservato','Scarto'].forEach((label,i)=>{const th=el('th',{textContent:label});th.setAttribute('scope','col');if(i===3)priceHeading=th;if(i===4)timeHeading=th;if(i===7){th.replaceChildren(sort);}hr.appendChild(th);});
+    ['#','Strumento','ISIN','Prezzo di riferimento','Data e ora prezzo','Prezzo stimato','Rialzo prezzo atteso','Netto atteso € ↓','Netto atteso %','Prob. utile netto','P10 netto',...ALG_OBS_WINDOWS.map(([,label])=>'Rialzo osservato '+label),'Variazione giornaliera TR','Storico verificato','Copertura del modello','Verifica passata','Netto previsto allora','Netto osservato','Scarto'].forEach((label,i)=>{const th=el('th',{textContent:label});th.setAttribute('scope','col');if(i===3)priceHeading=th;if(i===4)timeHeading=th;if(i===7){th.replaceChildren(sort);}hr.appendChild(th);});
     head.appendChild(hr);const body=el('tbody');table.appendChild(head);table.appendChild(body);panel.appendChild(el('div',{className:'alg-table'},[table]));
     const empty=el('p');panel.appendChild(empty);
     algControls={heading,h,mode,basis,cap,search,only,status,basisNote,page,prev,next,body,empty,priceHeading,timeHeading,sort};

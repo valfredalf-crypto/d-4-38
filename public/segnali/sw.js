@@ -91,7 +91,7 @@ self.addEventListener('notificationclick', (e) => {
 });
 
 
-const SHELL='tr-segnali-shell-20261209-mobile1';
+const SHELL='tr-segnali-shell-20261209-mobile2';
 const ASSETS=['./','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/app.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{await (await caches.open(SHELL)).addAll(ASSETS);})()));
 self.addEventListener('fetch',e=>{const url=new URL(e.request.url),scope=new URL(self.registration.scope);if(e.request.method!=='GET'||url.origin!==scope.origin||!url.pathname.startsWith(scope.pathname))return;const relative=url.pathname.slice(scope.pathname.length);if(!['','index.html','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/index.html','mobile/app.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs'].includes(relative))return;e.respondWith((async()=>{const c=await caches.open(SHELL);try{const r=await fetch(e.request);if(r.ok&&!url.search)await c.put(e.request,r.clone());return r;}catch{return await c.match(e.request,{ignoreSearch:true}) || new Response('Pagina non disponibile offline',{status:503});}})());});

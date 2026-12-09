@@ -26,7 +26,7 @@ export function snapshotState(s,now=Date.now()) {
     canUseProposals:!stale && s.source?.portfolioComplete===true};
 }
 export function safeNotification(raw, now=Date.now()) {
-  return {title:String(raw?.title || 'TR Portafoglio').slice(0,120),body:String(raw?.body || '').slice(0,2300),
+  return {title:String(raw?.title || 'TR Segnali').slice(0,120),body:String(raw?.body || '').slice(0,2300),
     tag:typeof raw?.tag==='string'?raw.tag.slice(0,80):null,
     at:Number.isFinite(raw?.at) && raw.at>1e12 && raw.at<=now+120000?raw.at:now};
 }

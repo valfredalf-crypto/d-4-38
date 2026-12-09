@@ -1,5 +1,9 @@
 # Note di rilascio
 
+## 5.3.10 — variazione giornaliera
+
+Il confronto dei prezzi del ticker verifica anche la scala monetaria. Il dettaglio giornaliero segnala quando l’ultimo scambio supera i due minuti.
+
 ## 5.3.9 — aggiornamenti intraday
 
 Le schede riusano i grafici giornalieri ricevuti da Trade Republic. Le chiusure di barra utilizzabili hanno un orario esplicito quando il dato è ritardato. Il confronto a 15 minuti richiede due prezzi con riferimento verificabile.

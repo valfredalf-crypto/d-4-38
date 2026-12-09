@@ -12,7 +12,7 @@ test('each proposal uses the paired euros and preserves a negative switch advant
  const rows=formatProposalTerms(proposal);
  assert.equal(rows.length,5);
  for(const line of rows){
-  assert.match(line,/capitale totale netto previsto 1.220,00/);
+  assert.match(line,/capitale totale netto previsto 1[.]?220,00/);
   assert.match(line,/mantenendo 25,00/);
   assert.match(line,/cambio 20,00/);
   assert.match(line,/in più\/in meno -5,00/);

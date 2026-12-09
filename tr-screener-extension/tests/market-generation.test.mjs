@@ -27,6 +27,9 @@ test('split cache races never replace a complete market; the next genuine zero i
  assert.equal(stable.marketReady,true);assert.equal(stable.screenReport.asOf,old.asOf);assert.deepEqual(stable.heldData,old.heldData);assert.deepEqual(await readScreenReport(e.root),old.screenReport);
  assert.equal(await commitMarketGeneration(e.cache,{...next,heldTargetData:old.heldTargetData},acquireCaptureLock),false);
  assert.deepEqual((await readMarketGeneration(e.root)).screenReport,old.screenReport);
+ for(const unavailable of [{screenCoverage:[]},{reason:'balanced_cache_unavailable'},{examined:1,errors:{sample:'market_request_failed'}}]){
+  assert.equal(await commitMarketGeneration(e.cache,{...next,screenReport:{...next.screenReport,...unavailable}},acquireCaptureLock),false);
+ }
  assert.equal(await commitMarketGeneration(e.cache,next,acquireCaptureLock),true);
  assert.deepEqual((await readSwitchInputs(e.root)).candidateData.rows,{});assert.equal((await readMarketGeneration(e.root)).asOf,now);
  assert.equal(await commitMarketGeneration(e.cache,old,acquireCaptureLock),false);

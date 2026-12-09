@@ -8,6 +8,8 @@ const timestamp=v=>Number.isSafeInteger(v)&&v>0;
 export function coherentMarket(g){
  const r=g?.screenReport,h=r?.held?.asOf;
  if(g?.schema!==1||!timestamp(r?.asOf)||g.asOf!==r.asOf||!timestamp(h)||h>r.asOf||!Array.isArray(r.rows))return false;
+ if(r.reason==='balanced_cache_unavailable'||r.errors?.market||(Array.isArray(r.screenCoverage)&&!r.screenCoverage.length))return false;
+ if(r.examined>0&&Object.keys(r.errors||{}).length>=r.examined)return false;
  return [[g.heldData,h],[g.heldTargetData,h],[g.candidateData,r.asOf],[g.targetData,r.asOf]].every(([x,t])=>x?.asOf===t&&object(x.rows));
 }
 async function read(file){

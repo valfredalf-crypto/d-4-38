@@ -161,3 +161,17 @@ test('native saved RIA rankings use the same observed percentages and exclude mi
   assert.equal(x.calcolati,3);
   assert.equal(x.righe[0][3].modo,'rendimento_osservato');
 });
+
+test('closed-bar return carries its time and expiry while live sorting still receives null', () => {
+  const {ctx,cell,scheduled} = uiFixture();
+  const delayed = {...observed(1.25), source:'TR · ultima barra chiusa', expiresAt:tick+12*60000};
+  const row = {quote:{v:null,why:'Ultimo prezzo scaduto',delayed}};
+  ctx.paintObservedReturn(cell,row,30);
+  assert.match(cell.child.textContent,/\+1,25% · rit\. 16:15/);
+  assert.match(cell.title,/Esclusa da classifica e filtri live/);
+  assert.deepEqual(scheduled,[delayed.expiresAt]);
+  assert.equal(ctx.riav(row,30),null);
+  row.quote={v:null,why:'Ultima barra scaduta'};
+  ctx.paintObservedReturn(cell,row,30);
+  assert.equal(cell.child.textContent,'n.d.');
+});

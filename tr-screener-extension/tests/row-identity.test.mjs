@@ -37,7 +37,7 @@ test('virtual row reuse with only attribute and native text updates paints the n
  x.r.setAttribute('data-row-id',f.B.isin);x.n.textContent=f.B.name;x.i.textContent=f.B.isin;x.n.__vueParentComponent.props.row.original=f.B;
  f.notify([{type:'attributes',attributeName:'data-row-id',target:x.r},{type:'characterData',target:{nodeType:3,parentElement:x.n}}]);f.flush();
  assert.equal(x.c.textContent,`${f.B.isin}:9.46`);assert.equal(x.c.getAttribute('data-trsort-instrument'),f.B.isin);
- assert.equal(f.options.characterData,true);assert.equal(f.options.attributes,true);assert.deepEqual([...f.options.attributeFilter],['data-row-id']);
+ assert.equal(f.options.characterData,true);assert.equal(f.options.attributes,true);assert.deepEqual([...f.options.attributeFilter],['data-row-id','data-column-id']);
 });
 test('transient native identity conflict clears previous number and tooltip until coherent',()=>{
  const f=fixture(),x=f.row();f.api.paintPerf();x.r.setAttribute('data-row-id',f.B.isin);

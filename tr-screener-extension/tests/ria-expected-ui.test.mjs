@@ -48,7 +48,7 @@ test('RIA forecast controls show one separate price horizon and preserve histori
 test('sort, renderer and snapshot agree on price-only cumulative return, preserve signs and explain missing data', () => {
   const now=Date.UTC(2026,11,9,12);
   const expiry=[],at=[];
-  const ctx=vm.createContext({Intl,Number,Date,PG_EXECUTABLE_MAX_AGE:120000,
+  const ctx=vm.createContext({observedTimeFormat:new Intl.DateTimeFormat('it-IT',{hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'Europe/Rome'}),Intl,Number,Date,PG_EXECUTABLE_MAX_AGE:120000,
     pgLiveScenario:(r,h,t)=>{at.push([h,t]);return r.sample;},
     trackObservedExpiry:t=>expiry.push(t),fmtN:v=>(v>0?'+':'')+v.toFixed(2).replace('.',','),
     tpEur:v=>v.toFixed(2)+' €',document:{createElement:()=>({style:{},textContent:''})}});

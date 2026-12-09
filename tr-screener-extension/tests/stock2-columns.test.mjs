@@ -42,7 +42,7 @@ function fixture(saved = {}) {
     section('  function showPgSortColumns() {','  function setPgSort(') + section('  function selTick() {','  // barra «Rialzi recenti»') +
     section('  const SEL2_LEADING_IDS =','  const patched =') +
     section('  function paintInd(','  // RIALZO ULTIMI ') + section('  function exportIndicatorRecord(', '\n  async function ') +
-    'globalThis.api={colsFor,setSel2View,visibleColFor,chiaveOk,selTick,paintInd,exportIndicatorRecord,fixOrder,fixColumns,column:id=>PERF_BY_ID[id]};',ctx);
+    'globalThis.api={colsFor,setSel2View,visibleColFor,chiaveOk,selTick,paintInd,exportIndicatorRecord,fixOrder,fixColumns,fixVisibility,column:id=>PERF_BY_ID[id]};',ctx);
   return { api: ctx.api, store, tables, states, refresh, list: scope => [...ctx.api.colsFor(scope)].map(c => c.id) };
 }
 
@@ -147,4 +147,28 @@ test('only selection2 uses compact net captions, including recycled columns and 
     assert.equal(heading(custom,'pg3y'),'Netto atteso 3 anni (modello)');
     assert.equal(custom.find(c=>c.id==='pg3y').size,154);
   }
+});
+
+
+test('native daily change leads old hidden or unordered stock and ETF profiles without changing any source return',()=>{
+  const f=fixture();
+  for(const [scope,name,price,day] of [[4,'core.shortName','technical.quoteLastPriceToday','technical.deltaClosingPricePct1d'],[2,'name','price','change']]) {
+    const raw=[{id:'fundamental.marketCap'}, {id:day,header:'Variazione',cell:()=>'-0,50%',accessorFn:r=>r[day]}, {id:'isin'}, {id:price}, {id:name}];
+    const columns=f.api.fixColumns(raw,scope);
+    assert.deepEqual([...columns].slice(0,7).map(c=>c.id),[name,'isin',price,day,'pg1y','pg3y','pg5y']);
+    assert.equal(columns[3],raw[1]);
+    assert.equal(columns[3].accessorFn({[day]:0}),0);
+    const saved={[day]:false,isin:false,'fundamental.marketCap':false};
+    const visible=f.api.fixVisibility(saved,scope,raw);
+    assert.equal(visible[day],true); assert.equal(visible.isin,false); assert.equal(visible['fundamental.marketCap'],false);
+    assert.equal(saved[day],false);
+    const oldOrder=['fundamental.marketCap','technical.deltaClosingPricePctToday',...raw.map(c=>c.id).filter(k=>k!=='fundamental.marketCap')];
+    assert.deepEqual([...f.api.fixOrder(oldOrder,scope,raw)].slice(0,7),[name,'isin',price,day,'pg1y','pg3y','pg5y']);
+    f.api.setSel2View({essential:false,dailyVisible:false},true,scope);
+    assert.equal(f.api.fixVisibility({[day]:true},scope,raw)[day],false);
+  }
+  const both=[{id:'price'}, {id:'technical.deltaClosingPricePctToday'},{id:'technical.deltaClosingPricePct1d'}];
+  f.api.setSel2View(null,true,4);
+  const v=f.api.fixVisibility({[both[1].id]:false,[both[2].id]:false},4,both);
+  assert.equal(v[both[1].id],true); assert.equal(v[both[2].id],false);
 });

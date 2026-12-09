@@ -7,7 +7,7 @@ const source = fs.readFileSync(process.argv[2] || new URL('../content.js', impor
 const read = (a,b) => source.slice(source.indexOf(a), source.indexOf(b,source.indexOf(a)));
 const now = Date.parse('2026-12-09T15:00:00Z'), minute = 60000, id = 'DE000A0H08L5';
 function fixture() {
-  const box = { pgQuoteMetadata: new Map(), intraG: new Map(), changed: 0 };
+  const box = { rowByIsin: new Map(), pgQuoteMetadata: new Map(), intraG: new Map(), changed: 0 };
   box.observedColumnsChanged = () => box.changed++;
   const api = vm.createContext(box);
   vm.runInContext(read('  const regCerca =', '\n') + '\n' +
@@ -135,4 +135,59 @@ test('12 hours is elapsed UTC time across a change of offset, never twelve wall-
   const reference=Date.parse('2026-10-24T23:00:00+02:00');
   tick(api,reference,80,'LSX');tick(api,at,100,'LSX');
   const z=api.result(720,at);assert.equal(z.tThen,reference);assert.equal(z.tNow-z.tThen,720*minute);assert.equal(z.v,25);
+});
+test('full-universe native 1d charts can supply fresh 30/60/120-minute closes, but 10-minute bars cannot manufacture a 15-minute move',()=>{
+  const api=fixture(), at=Date.parse('2026-12-09T17:10:30Z');
+  vm.runInContext(read('  function observedNativeBars(', '  // grafico 1 giorno; la borsa usata')+
+    ';this.feedDay=(r,at)=>storeObservedHistory("'+id+'","TIB",r,at,observedDayHistory);',api);
+  const aggregates=Array.from({length:14},(_,i)=>({time:at-30000-(14-i)*10*minute,close:90+i*.2,volume:2}));
+  const pack={exchangeId:'TIB',resolution:10*minute,aggregates};
+  api.feedDay(pack,at);assert.equal(api.result(30,at).v,null);
+  api.feedDay({...pack,currency:'EUR'},at);
+  for (const minutes of [30,60,120]){
+    const z=api.result(minutes,at);
+    assert.equal(z.tNow,at-30000);assert.equal(z.tNow-z.tThen,minutes*minute);
+    assert.equal(z.v,100*(aggregates.at(-1).close/aggregates.at(-1-minutes/10).close-1));
+  }
+  assert.equal(api.result(15,at).v,null);assert.equal(api.result(30,at+90001).v,null);
+  tick(api,at+90001,200);assert.equal(api.result(30,at+90001).v,null,'a newer last trade cannot be mixed with native chart closes');
+  assert.match(source,/storeObservedHistory\(i, ex, a, Date.now\(\), observedDayHistory\)/);
+});
+test('an older closing bar has a cadence-limited, time-stamped display-only return for exact horizons, never a live rank or 15-minute proxy',()=>{
+ const api=fixture(), at=now+120001;
+ const bars=[{x:now-31*minute,c:100},{x:now-16*minute,c:100},{x:now-minute,c:103}];
+ graph(api,bars);
+ const z=api.result(30,at);assert.equal(z.v,null);assert.ok(Math.abs(z.delayed.v-3)<1e-10);
+ assert.equal(z.delayed.tNow,now);assert.equal(z.delayed.tThen,now-30*minute);assert.equal(z.delayed.expiresAt,now+3*minute+1);
+ assert.equal(api.result(15,at).delayed,undefined);assert.equal(api.result(30,now+3*minute+1).delayed,undefined);
+ const loose=fixture();graph(loose,[{x:now-32*minute,c:101},{x:now-minute,c:103}]);assert.equal(loose.result(30,at).delayed,undefined);
+});
+test('a cold native 1d response may use subsequently verified same-venue currency, without moving observation timestamps',()=>{
+ const api=fixture();vm.runInContext(read('  function observedNativeBars(', '  // grafico 1 giorno; la borsa usata')+
+   ';this.feed=(r,at)=>storeObservedHistory("'+id+'","TIB",r,at,observedDayHistory);',api);
+ const r={resolution:minute,aggregates:[{time:now-31*minute,close:'100'},{time:now-minute,close:'104'}]};
+ api.feed(r,now);assert.equal(api.result(30,now).v,null);
+ api.pgQuoteMetadata.set(id,{t:now+1000,payload:{exchangeId:'LSX',currencyId:'EUR'}});assert.equal(api.result(30,now+1000).v,null);
+ api.pgQuoteMetadata.set(id,{t:now+2000,payload:{exchangeId:'TIB',currencyId:'EUR'}});
+ const z=api.result(30,now+2000);assert.ok(Math.abs(z.v-4)<1e-10);assert.equal(z.tNow,now);assert.equal(z.expiresAt,now+120001);
+});
+
+test('10-minute bars carry a separate exact as-of result for at most 12 minutes, 15-minute bars for at most 17 minutes',()=>{
+ for(const barMinutes of [10,15]){
+   const api=fixture(), step=barMinutes*minute, limit=step+120000;
+   graph(api,[{x:now-step-30*minute,c:100},{x:now-step,c:104}],step);
+   assert.equal(api.result(30,now+120000).delayed,undefined);
+   const report=api.result(30,now+limit);assert.equal(report.v,null);assert.ok(Math.abs(report.delayed.v-4)<1e-10);
+   assert.equal(report.delayed.sourceStepMs,step);assert.equal(report.delayed.maxAgeMs,limit);
+   assert.equal(report.delayed.expiresAt,now+limit+1);assert.equal(api.result(30,now+limit+1).delayed,undefined);
+ }
+});
+
+test('market-only diagnostics separate unknown volume, actual zeros and explicit synthetic flags for each asset class',()=>{
+ const api=fixture();vm.runInContext(read('  function observedNativeBars(', '  // grafico 1 giorno; la borsa usata')+
+   ';this.getSample=t=>observedMarketSamples.get(t);',api);
+ api.rowByIsin.set(id,{isin:id});api.isEtfR=()=>false;
+ api.observeChartSample(id,'TIB',{resolution:600000,aggregates:[{volume:'0',open:'10',close:'12'},{volume:null,tradeCount:0},{isCarryForward:true}]},now,{currency:'EUR',conflict:false});
+ const x=api.getSample('azione');assert.equal(x.zeroVolume,1);assert.equal(x.zeroVolumeWithPriceRange,1);
+ assert.equal(x.zeroTrades,1);assert.equal(x.markedSynthetic,1);assert.equal(x.recentBars[1].volume,null);
 });

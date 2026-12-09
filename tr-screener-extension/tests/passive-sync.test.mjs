@@ -8,10 +8,10 @@ const code=full.slice(full.indexOf('// Passive capture')).replace(/\n\}\)\(\);\s
 async function fixture(){
  let now=Date.now(),value=1000,open=true,complete=true,callback;const sent=[];
  const view={getClientRects:()=>[{}]},document={hidden:false,querySelector:()=>null,querySelectorAll:s=>s==='.brokeragePortfolioView'&&open?[view]:[],addEventListener(){}};
- const chrome={storage:{local:{set(){}}},runtime:{lastError:null,sendMessage:(message,cb)=>{sent.push(message.mobilePortfolio);cb({stored:true,pushStatus:'accepted_by_push_service'});}}};
+ const chrome={storage:{local:{set(){}}},runtime:{lastError:null,sendMessage:(message,cb)=>{if(message.type==='desktopPortfolioPublication')return Promise.resolve({allow:true});sent.push(message.mobilePortfolio);cb({stored:true,pushStatus:'accepted_by_push_service'});}}};
  const location=new URL('https://app.traderepublic.com/boards/00000000-0000-0000-0000-000000000001');
  vm.runInNewContext(code,{document,chrome,location,URL,crypto:webcrypto,Date:{now:()=>now},setInterval:f=>{callback=f;},extractPortfolioDOM:(v,{collectedAt})=>({positions:[{id:'US1234567890',marketValueEUR:value}],portfolioValueEUR:value,portfolioComplete:complete,source:{collectedAt},errors:complete?[]:['mismatch']}),parseEUR:()=>null});
- await Promise.resolve();await Promise.resolve();
+ await new Promise(resolve=>setImmediate(resolve));
  return {sent,tick:async(ms,{newValue,isOpen,isComplete}={})=>{now+=ms;if(newValue!==undefined)value=newValue;if(isOpen!==undefined)open=isOpen;if(isComplete!==undefined)complete=isComplete;await callback();}};
 }
 test('new visible prices trigger a fresh capture while unchanged data keep their observation time',async()=>{

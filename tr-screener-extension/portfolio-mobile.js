@@ -161,7 +161,7 @@ function companionPhase(phase){
  try{chrome.runtime.sendMessage({type:'desktopPortfolioPhase',phase}).catch(()=>{});}catch{}
 }
 function companionAction(){
- if(!managed || document.querySelector('.brokeragePortfolioView'))return;
+ if(!managed || pendingDetail || document.querySelector('.brokeragePortfolioView'))return;
  // Only on the separate board opened for sync. Restrict clicks to named
  // read-only portfolio views and refuse ambiguous matches.
  const widgets=[...document.querySelectorAll('.wealthWidgetsFeature .widgetContainer__content[aria-label="Conto titoli"],.profileWidgetsDrawer .widgetContainer__content[aria-label="Conto titoli"]')].filter(activeElement);
@@ -208,7 +208,8 @@ async function companionTick(){
  }
  companionAction();
 }
-let lastPortfolio=null,lastCash=null,lastSignature='',lastSentSignature='',lastSentAt=0,retryAt=0,busy=false;
+let lastPortfolio=null,lastCash=null,lastSignature='',lastSentSignature='',lastSentAt=0,retryAt=0,busy=false,lastSentDetailCount=0;
+let pendingDetail=null;const attemptedDetails=new Map();
 const details=new Map();
 const MAX_AGE=15*60000;
 const visible=e=>!!e && e.getClientRects().length>0;
@@ -221,7 +222,7 @@ function balance(){
 let contextId='',contextPath='',contextMarker=null;
 function resetContext(){
  contextId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
- lastCash=null;lastPortfolio=null;lastSignature='';lastSentSignature='';lastSentAt=0;details.clear();
+ lastCash=null;lastPortfolio=null;lastSignature='';lastSentSignature='';lastSentAt=0;lastSentDetailCount=0;pendingDetail=null;attemptedDetails.clear();details.clear();
 }
 function accountContext(){
  const path=location.origin+location.pathname;
@@ -240,7 +241,7 @@ document.addEventListener('click',event=>{
 },true);
 if(typeof window!=='undefined'){
  window.addEventListener('pagehide',resetContext);
- window.addEventListener('popstate',resetContext);
+ window.addEventListener('popstate',accountContext);
 }
 // Capture the identity at the actual Trade Republic position row, before the
 // application switches to its separate read-only detail drawer.
@@ -286,6 +287,38 @@ function observePositionDetail(now){
  const prior=details.get(detail.id);
  if(!prior || prior.quantity!==detail.quantity || prior.avgPurchaseUIEUR!==detail.avgPurchaseUIEUR || now-prior.at>60000)details.set(detail.id,{...detail,at:now});
 }
+function managedDetailStep(now,view){
+ if(!managed || !lastPortfolio?.portfolioComplete || now-lastPortfolio.source.collectedAt>MAX_AGE)return;
+ if(pendingDetail){
+  const drawer=document.querySelector('.profileWidgetsDrawer');
+  const scope=drawer?.querySelector('.profileWidgetsDrawer__primaryZone');
+  if(!scope)return;
+  const complete=details.has(pendingDetail.id);
+  if(!complete && now-pendingDetail.openedAt<10000)return;
+  const overlay=drawer.querySelector('.profileWidgetsDrawer__overlay');
+  // This closes only the owned passive tab's official read-only drawer.
+  // The usual Investimenti > Conto titoli path then loads the next position.
+  if(!overlay || !visible(overlay))return;
+  attemptedDetails.set(pendingDetail.id,now);pendingDetail=null;lastAction='';lastOpenedAt=now;
+  overlay.click();return;
+ }
+ if(!view || !visible(view) || now-lastOpenedAt<1500 || !lastCash || lastCash.context!==contextId)return;
+ const scope=view.closest('.profileWidgetsDrawer__primaryZone,.profileWidgetsDrawer');
+ if(!scope)return;
+ for(const holding of lastPortfolio.positions){
+  const recent=details.get(holding.id);
+  if(recent && now-recent.at<MAX_AGE-60000 || now-(attemptedDetails.get(holding.id) || 0)<60000)continue;
+  const rows=[...view.querySelectorAll('.portfolioPositionListItem')].filter(row=>{
+   const isin=row.querySelector('[data-isin]')?.getAttribute('data-isin');
+   const parent=row.closest('[data-value]')?.getAttribute('data-value') || '';
+   const title=nameKey(row.querySelector('.list-item__title')?.textContent);
+   return visible(row) && isin===holding.id && title===holding.name && (parent===isin || parent.startsWith(isin+'-'));
+  });
+  if(rows.length!==1)continue;
+  pendingDetail={id:holding.id,openedAt:now};selectedPosition={id:holding.id,context:contextId,at:now};
+  lastOpenedAt=now;rows[0].click();return;
+ }
+}
 function currentSource(now){
  if(!lastPortfolio || lastPortfolio.accountContext!==contextId)return null;
  const cash=lastCash && lastCash.context===contextId && now>=lastCash.at && now-lastCash.at<=MAX_AGE?lastCash:null;
@@ -315,12 +348,24 @@ async function capture(){
    if(!next.portfolioComplete){companionPhase('reconciliation_pending');return;}
    if(signature!==lastSignature){companionPhase('captured');next.accountContext=context;lastPortfolio=next;lastSignature=signature;}}
   observePositionDetail(now);
+  managedDetailStep(now,views[0]);
   if(!views.length && !document.querySelector('.profileWidgetsDrawer__primaryZone .widgetStage,.portfolioPositionDetailPanel__headerBlock'))return;
   const source=currentSource(now);if(!source || now-source.source.collectedAt>MAX_AGE)return;
-  const signature=JSON.stringify(source);if((signature===lastSentSignature && !(retryAt>0 && now>=retryAt)) || now-lastSentAt<60000)return;
-  lastSentAt=now;lastSentSignature=signature;
-  chrome.storage.local.set({'trsort.mobileCapture':source});
-  chrome.runtime.sendMessage({mobilePortfolio:source},r=>{void chrome.runtime.lastError;retryAt=Number.isFinite(r?.nextAt)?r.nextAt:r?.stored && ['accepted_by_push_service','unchanged'].includes(r.pushStatus)?0:Date.now()+60000;chrome.storage.local.set({'trsort.mobileStatus':{at:Date.now(),stored:!!r?.stored,pushStatus:r?.pushStatus || r?.err || 'host_unavailable'}});});
+  const signature=JSON.stringify(source),quantityCount=source.positions.filter(p=>p.quantity!==null).length;
+  const enriched=quantityCount>lastSentDetailCount;
+  if((signature===lastSentSignature && !(retryAt>0 && now>=retryAt)) || (!enriched && now-lastSentAt<60000) || (retryAt>now && !enriched))return;
+  const cashVerified=source.cashEUR!==null && source.cashAccountContext===contextId;
+  const gate=await chrome.runtime.sendMessage({type:'desktopPortfolioPublication',
+   complete:cashVerified && quantityCount===source.positions.length,positions:source.positions.length,
+   quantityCount,cashVerified,context:contextId,observedAt:source.source.collectedAt});
+  if(gate?.allow!==true){retryAt=Number.isFinite(gate?.nextAt)?gate.nextAt:now+10000;return;}
+  lastSentAt=now;lastSentSignature=signature;lastSentDetailCount=quantityCount;retryAt=0;
+  chrome.runtime.sendMessage({mobilePortfolio:source},r=>{
+   void chrome.runtime.lastError;
+   retryAt=Number.isFinite(r?.nextAt)?r.nextAt:r?.stored && ['accepted_by_push_service','unchanged'].includes(r.pushStatus)?0:Date.now()+60000;
+   if(r?.stored)chrome.storage.local.set({'trsort.mobileCapture':source});
+   chrome.storage.local.set({'trsort.mobileStatus':{at:Date.now(),stored:!!r?.stored,pushStatus:r?.pushStatus || r?.err || 'host_unavailable'}});
+  });
  }catch{/* Next observed DOM change may restore a supported shape. Missing data are never synthesized. */}finally{busy=false;}
 }
 setInterval(capture,2000);document.addEventListener('visibilitychange',capture);capture();

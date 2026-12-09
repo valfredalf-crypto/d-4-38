@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import {decorateObservedAlert} from './observed-action.mjs';
 import {resolveRivaluta} from './rivaluta-alternative.mjs';
+import {holdingChoices} from './revisione-portafoglio.mjs';
 const SITE='https://valfredalf-crypto.github.io/d-4-38';
 export const fingerprint=endpoint=>createHash('sha256').update(endpoint).digest('hex');
 export function selectTarget(subscriptions,config){
@@ -69,6 +70,25 @@ export function tacticalNotice(e, now=Date.now()) {
 export async function prepareObservedNotice({title,body,tag,root},lookup=resolveRivaluta){
  const notice=observedNotice(title,body,tag);
  if(notice.action!=='Rivaluta')return notice;
+ if(root && /^tr-portafoglio-calo-/.test(tag)){
+  let snapshot;
+  try{snapshot=JSON.parse(await fs.promises.readFile(path.join(root,'..','mobile','private','portfolio-snapshot.json'),'utf8'));}catch{}
+  const positions=snapshot?.reallocation?.byPosition;
+  if(Array.isArray(positions)){
+   const id=tag.slice('tr-portafoglio-calo-'.length),asOf=Date.now();
+   const group=positions.find(p=>p.fromId===id)?.horizons?.find(h=>h.horizonDays===365);
+   const screens=new Map((group?.scenarios||[]).filter(row=>['ETF selezione 2','Azioni selezione 2'].includes(row.sourceScreen)).map(row=>[row.toId,[row.sourceScreen]]));
+   const choices=holdingChoices(snapshot,id,snapshot.source?.collectedAt,screens,asOf);
+   if(choices.length){
+    const money=new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR'}),first=choices[0];
+    const details=choices.map(r=>r.toName+' ('+r.toId+'): vendita '+money.format(r.amountEUR)+', acquisto '+money.format(r.buyValueEUR)+', differenza netta stimata '+money.format(r.incrementalEUR)+'.');
+    const basis=choices.every(r=>r.taxBasisKnown)?'':' Base fiscale ipotizzata: nessuna plusvalenza tassabile alla vendita di oggi.';
+    const when=new Intl.DateTimeFormat('it-IT',{timeZone:'Europe/Rome',hour:'2-digit',minute:'2-digit'}).format(Math.min(...choices.map(r=>r.quoteAt)));
+    return {...notice,body:notice.body+'\nConfronto a 1 anno rispetto a mantenere '+id+' · prezzi delle '+when+' (Roma). '+(first.decision==='keep'?'Il confronto favorisce mantenere.':'Valuta la differenza di rendimento e rischio in Rialloca.')+basis+'\n'+details.join('\n')};
+   }
+   return {...notice,body:notice.body+'\nApri Rialloca per i confronti per posizione e la data delle quotazioni disponibili.'};
+  }
+ }
  let alternative;
  try{alternative=await lookup({tag,body,root});}
  catch{alternative={schema:1,kind:'none',horizonDays:365,asOf:Date.now(),examined:0,eligible:0,

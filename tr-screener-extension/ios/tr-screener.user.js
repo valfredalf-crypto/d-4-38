@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.1.202612091114
+// @version      5.1.202612091117
 // @description  Ordinamento, filtri, performance 1S-5A e netto atteso 3M/6M/1A/3A/5A negli Screener di Trade Republic
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -2937,7 +2937,7 @@
     const b = document.createElement('button');
     b.id = 'trsort-rialzi-btn'; b.type = 'button'; b.textContent = '📈 Rialzi recenti';
     b.title = 'ETF e azioni classificati per maggior rialzo negli ultimi 15 min … 18 h (prezzi Trade Republic registrati)';
-    b.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:99998;background:#fff;color:#111;border:1px solid #bbb;border-radius:18px;padding:6px 12px;font:600 12px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.15)';
+    b.style.cssText = 'position:fixed;left:340px;bottom:16px;z-index:99999;background:#138a43;color:#fff;border:0;border-radius:18px;padding:7px 14px;font:600 13px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.25)';
     b.addEventListener('click', () => { if (regPan) regChiudi(); else regApri(); });
     document.body.appendChild(b);
   }
@@ -2949,7 +2949,7 @@
     if (/^\/login/.test(location.pathname) || !document.body) return;
     regPan = document.createElement('div');
     regPan.id = 'trsort-rialzi';
-    regPan.style.cssText = 'position:fixed;left:16px;bottom:56px;z-index:99998;width:760px;max-width:calc(100vw - 32px);max-height:calc(100vh - 90px);overflow:auto;background:#fff;color:#111;border:1px solid #bbb;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.25);font:12px system-ui,sans-serif;padding:10px 12px';
+    regPan.style.cssText = 'position:fixed;left:16px;bottom:100px;z-index:100000;width:820px;max-width:calc(100vw - 32px);max-height:calc(100vh - 130px);overflow:auto;background:#fff;color:#111;border:1px solid #bbb;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.25);font:12px system-ui,sans-serif;padding:10px 12px';
     document.body.appendChild(regPan);
     regPanSt.aperto = true; regPanSalva();
     regDisegna();

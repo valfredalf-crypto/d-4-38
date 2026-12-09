@@ -73,7 +73,7 @@ function GetWindow {
 function Compose($w){
  $dialogs=@(OfType $w $kind::Window)
  if($AdoptPreparedDraft){
-  $empty=@($dialogs|Where-Object {$s=Named $_ 'Oggetto';$b=Named $_ 'Corpo del messaggio';$s -and $b -and !(Val $s) -and !(Val $b)})
+  $empty=@($dialogs|Where-Object {$s=Named $_ 'Oggetto';$b=Named $_ 'Corpo del messaggio';$s -and $b -and [string]::IsNullOrWhiteSpace((Val $s)) -and [string]::IsNullOrWhiteSpace((Val $b))})
   if($empty.Count -eq 1){return $empty[0]}
  }
  $prev=@($dialogs|ForEach-Object {($_.GetRuntimeId() -join '-')})
@@ -125,11 +125,11 @@ try{
  $window=GetWindow
  $draft=Compose $window
  $to=Named $draft 'Destinatari diretti';$sub=Named $draft 'Oggetto';$editor=Named $draft 'Corpo del messaggio'
- if(!$to -or !$sub -or !$editor -or (Val $sub) -or (Val $editor)){throw 'Draft controls not empty or unavailable'}
+ if(!$to -or !$sub -or !$editor -or ![string]::IsNullOrWhiteSpace((Val $sub)) -or ![string]::IsNullOrWhiteSpace((Val $editor))){throw 'Draft controls not empty or unavailable'}
  $existing=@((OfType $draft $kind::Text)|Where-Object {$_.Current.Name -match '^[^\s@]+@[^\s@]+\.[^\s@]+$'})
  if($existing.Count -eq 0){$to.GetCurrentPattern($vp).SetValue($cfg.recipient);$sub.SetFocus();Start-Sleep -Milliseconds 550}
  $recipients=@((OfType $draft $kind::Text)|Where-Object {$_.Current.Name -match '^[^\s@]+@[^\s@]+\.[^\s@]+$'})
- if($recipients.Count -ne 1 -or $recipients[0].Current.Name -ne $cfg.recipient -or (Val $to)){throw 'Single recipient unconfirmed'}
+ if($recipients.Count -ne 1 -or $recipients[0].Current.Name -ne $cfg.recipient -or ![string]::IsNullOrWhiteSpace((Val $to))){throw 'Single recipient unconfirmed'}
  $sub.GetCurrentPattern($vp).SetValue($subject)
  $editor.GetCurrentPattern($vp).SetValue($body)
  if((Val $sub) -cne $subject -or (Norm (Val $editor)) -cne (Norm $body)){throw 'Full draft text verification failed'}

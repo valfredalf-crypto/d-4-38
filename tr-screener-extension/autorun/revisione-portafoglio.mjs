@@ -1,4 +1,5 @@
 // Read-only portfolio review. The private snapshot and the full audit stay on this PC.
+import {currentPortfolioCash} from './mobile/segnali/portfolio-cash.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -97,6 +98,7 @@ export function holdingChoices(snapshot,id,sourceAt,screenIds,asOf){
 }
 
 export async function buildReview({source,refs,market,markets,context,asOf,root,resolve,readHeld,snapshot}){
+ if(source?.source?.method==='passive_visible_dom')source={...source,...currentPortfolioCash(source,asOf)};
  const slotAt=asOf-asOf%HALF_HOUR;
  const sourceAt=source?.source?.collectedAt;
  const stamped=Number.isSafeInteger(sourceAt) && sourceAt<=asOf+1000;

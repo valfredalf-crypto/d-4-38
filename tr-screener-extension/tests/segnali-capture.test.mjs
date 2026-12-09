@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {summarize} from '../autorun/mobile/segnali/mobile-sync.mjs';
 import {sanitizeCapture} from '../autorun/mobile/segnali/mobile-host.mjs';
 const now=Date.now();
-const capture=()=>({kind:'tr-portfolio-dom-v1',source:{kind:'trade-republic-session',method:'passive_visible_dom',collectedAt:now,portfolioWidgetComplete:true},positions:[{id:'US1234567890',name:'Fixture',marketValueEUR:1000,quantity:10,quantityObservedAt:now,avgPurchaseUIEUR:80,costBasisKnown:true,unitCostBasisEUR:80}],portfolioValueEUR:1000,cashEUR:100,cashObservedAt:now});
+const capture=()=>({kind:'tr-portfolio-dom-v1',source:{kind:'trade-republic-session',method:'passive_visible_dom',accountContext:'fixture-same-document',collectedAt:now,portfolioWidgetComplete:true},positions:[{id:'US1234567890',name:'Fixture',marketValueEUR:1000,quantity:10,quantityObservedAt:now,avgPurchaseUIEUR:80,costBasisKnown:true,unitCostBasisEUR:80}],portfolioValueEUR:1000,cashEUR:100,cashObservedAt:now,cashAccountContext:'fixture-same-document'});
 
 test('visible acquisition never promotes a UI average to a certified tax basis',()=>{
   const s=sanitizeCapture(capture(),now);
@@ -26,4 +27,22 @@ test('a signed observed account balance remains distinct from unobserved cash an
   raw.cashEUR='-12.34';assert.equal(sanitizeCapture(raw,now).cashEUR,null);
   raw.cashEUR=-12.34;raw.positions[0].marketValueEUR=-12.34;
   assert.throws(()=>sanitizeCapture(raw,now),/Valore EUR posizione/);
+});
+
+test('official cash retains its original time, sign and matching scope on every reprice',()=>{
+ const raw=capture();raw.cashEUR=-.03;raw.cashObservedAt=now-899000;
+ const source=sanitizeCapture(raw,now);
+ const early=summarize(source,now+1000),late=summarize(source,now+1001);
+ assert.equal(early.cashObservedAt,raw.cashObservedAt);assert.equal(early.cashEUR,-.03);
+ assert.equal(early.source.collectedAt,raw.source.collectedAt);
+ assert.equal(late.cashEUR,null);assert.equal(late.cashObservedAt,null);
+ assert.ok(!JSON.stringify(early).includes(raw.source.accountContext));
+ for(const [scope,cashAt] of [['different-scope-context',now],[null,now],['fixture-same-document',now+1],['fixture-same-document',now-900001]]){
+  const altered={...raw,cashAccountContext:scope,cashObservedAt:cashAt};
+  assert.equal(sanitizeCapture(altered,now).cashEUR,null);
+ }
+ const another={...source,source:{...source.source,accountContext:'other-opened-account'}};
+ assert.equal(summarize(another,now).cashEUR,null);
+ const legacy={...source};delete legacy.cashObservedAt;
+ assert.equal(summarize(legacy,now).cashEUR,null);
 });

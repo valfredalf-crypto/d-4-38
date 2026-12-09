@@ -13,6 +13,7 @@ import {includeScreenRankings,readScreenReport} from './screen-rankings.mjs';
 import {gzipSync} from 'node:zlib';
 import {planBalancedReallocation,rankNewInvestments,BALANCED_DEFAULTS} from '../reallocation.mjs';
 import {validateSnapshot,MAX_PUSH_BYTES,SNAPSHOT_KIND,TRANSFER_KIND,packSnapshot} from './mobile/snapshot.mjs';
+import {currentPortfolioCash} from './portfolio-cash.mjs';
 const horizonList=[7,30,365,1096,1826],types=['stock','etf','crypto'];
 const cleanText=(s,max=80)=>String(s || '').slice(0,max);
 const num=v=>typeof v==='number' && Number.isFinite(v)?v:null;
@@ -24,6 +25,7 @@ export function summarize(source,now=Date.now(),screenReport=null,switchInputs=n
   if(!source || !source.source || !['trade-republic-session','trade-republic-export'].includes(source.source.kind))throw new Error('Serve uno snapshot della sessione o un export Trade Republic');
   if(!Array.isArray(source.positions) || source.positions.length>500)throw new Error('Elenco posizioni non valido');
   if(!Number.isFinite(source.source.collectedAt) || source.source.collectedAt>now+120000)throw new Error('Data acquisizione portafoglio non disponibile');
+  if(source.source.method==='passive_visible_dom')source={...source,...currentPortfolioCash(source,now)};
   const positions=source.positions.map(p=>({id:cleanText(p.id,40),name:cleanText(p.name || p.id),assetType:p.type,
     marketValueEUR:round(p.marketValueEUR),quantity:num(p.quantity),unitCostBasisEUR:num(p.unitCostBasisEUR),
     costBasisKnown:p.costBasisKnown===true,priceEUR:num(p.priceEUR)}));
@@ -51,7 +53,7 @@ export function summarize(source,now=Date.now(),screenReport=null,switchInputs=n
   for(const h of horizonList)for(const type of types){const r=rankNewInvestments({candidates:candidates.filter(c=>c.type===type),capitalEUR,horizonDays:h,asOf:now,constraints});const five=r.ranked.slice(0,5);rankCoverage.push({assetType:type,horizonDays:h,eligible:r.ranked.length,unavailable:r.unavailable.length,included:five.length});five.forEach((v,i)=>rankings.push({id:v.id,name:cleanText(v.name,50),assetType:type,horizonDays:h,rank:i+1,capitalEUR,
     netMeanEUR:round(v.netExpectedEUR),netP10EUR:round(v.lowerNetEUR),netP90EUR:round(v.upperNetEUR),probabilityGain:Math.round(v.probabilityProfit*1000)/1000,status:v.status}));}
   const snapshot={schemaVersion:1,id:'pc-'+now,generatedAt:now,profile:'balanced',source:{kind:source.source.kind,collectedAt:source.source.collectedAt,portfolioComplete:source.source.portfolioComplete===true,scope:cleanText(source.source.scope,64),quoteTimeKnown:source.source.quoteTimeKnown===true,portfolioWidgetComplete:source.source.portfolioWidgetComplete===true},
-    positions,cashEUR:round(source.cashEUR),reallocation:{status:plan.status,horizonDays,proposals,
+    positions,cashEUR:round(source.cashEUR),cashObservedAt:source.source.method==='passive_visible_dom'?source.cashObservedAt:null,reallocation:{status:plan.status,horizonDays,proposals,
       blockedReasons:[...new Set((plan.blockedReasons || []).map(x=>labels[x] || cleanText(x,180)))].slice(0,6),
       reason:plan.reason || (proposals.length?'':'Nessuno spostamento supera i controlli disponibili.'),
       constraints:{maxPositionWeightPct:constraints.maxPositionWeight*100,maxCryptoWeightPct:constraints.maxCryptoWeight*100,maxTurnoverPct:constraints.maxTurnoverWeight*100,minCashWeightPct:constraints.minCashWeight*100}},

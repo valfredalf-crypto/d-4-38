@@ -5,6 +5,7 @@ import {readSwitchInputs,collectSwitchHistory} from './switch-scenarios.mjs';
 import {readScreenReport} from './screen-rankings.mjs';
 import {randomUUID} from 'node:crypto';
 import {summarize,sendSnapshot,acquireCaptureLock} from './mobile-sync.mjs';
+import {currentPortfolioCash,validAccountContext} from './portfolio-cash.mjs';
 export {acquireCaptureLock};
 const finite=v=>typeof v==='number' && Number.isFinite(v) && v>=0?v:null;
 export function sanitizeCapture(raw,now=Date.now()){
@@ -23,9 +24,9 @@ export function sanitizeCapture(raw,now=Date.now()){
  });
  const total=finite(raw.portfolioValueEUR),sum=positions.reduce((n,p)=>n+p.marketValueEUR,0);
  if(total===null || Math.abs(sum-total)>positions.length*.02+1e-8)throw Error('Totale EUR del widget non riconciliato');
- const cashRecent=Number.isFinite(raw.cashObservedAt) && raw.cashObservedAt<=now+120000 && now-raw.cashObservedAt<=15*60000;
+ const accountContext=validAccountContext(raw.source.accountContext)?raw.source.accountContext:null;
  return {source:{kind:'trade-republic-session',collectedAt,portfolioComplete:false,scope:'brokerage_visible_panel',quoteTimeKnown:false,
-  portfolioWidgetComplete:raw.source.portfolioWidgetComplete===true,method:'passive_visible_dom'},positions,cashEUR:cashRecent && Number.isFinite(raw.cashEUR)?raw.cashEUR:null,candidates:[],horizonDays:365,capitalEUR:5000};
+  portfolioWidgetComplete:raw.source.portfolioWidgetComplete===true,method:'passive_visible_dom',accountContext},positions,...currentPortfolioCash(raw,now),candidates:[],horizonDays:365,capitalEUR:5000};
 }
 
 async function writePrivate(file,data) {

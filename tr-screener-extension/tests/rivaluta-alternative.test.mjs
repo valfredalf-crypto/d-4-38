@@ -10,9 +10,9 @@ const marketRow=(isin=target,netEUR=185)=>({isin,name:'Fondo '+isin,capitalEUR:5
 const asset=(id,grossReturnPct)=>({id,name:'Fondo '+id,type:'etf',forecasts:[{horizonDays:365,asOf:now,validated:true,scenarios:[{grossReturnPct,grossIncomePct:0,probability:1}]}],
   costs:{buyFeeEUR:1,sellFeeEUR:1,buySpreadPct:.1,sellSpreadPct:.1,source:'observed',asOf:now-1200},tax:{capitalGainsRate:.26,feesDeductible:false,annualHoldingRate:.002,incomeRate:.26},
   risk:{annualVolatilityPct:14,sector:'broad',region:'global'}});
-function source(complete=false){return {source:{kind:'trade-republic-session',collectedAt:now-2000,portfolioWidgetComplete:true,portfolioComplete:complete,method:'passive_visible_dom'},
+function source(complete=false){return {source:{kind:'trade-republic-session',collectedAt:now-2000,portfolioWidgetComplete:true,portfolioComplete:complete,method:'passive_visible_dom',accountContext:'fixture-same-document'},
  positions:[{...asset(held,-10),name:'EURO STOXX Banks EUR (Acc)',quantity:90,unitCostBasisEUR:50,costBasisKnown:complete,marketValueEUR:9000}],
- candidates:[asset(target,20)],cashEUR:1000};}
+ candidates:[asset(target,20)],cashEUR:1000,cashAccountContext:'fixture-same-document',cashObservedAt:now-3000};}
 const resolve=(s,rows,args={})=>resolveRivaluta({tag,body,now:()=>now,readPortfolio:async()=>s,
  readMarket:async()=>({rows,examined:rows.length,scopeCounts:{etf2:120,stock2:200}}),...args});
 test('unknown tax basis or incomplete holdings show best distinct fresh balanced new-money scenario and its downside',async()=>{

@@ -1,3 +1,4 @@
+import {currentPortfolioCash} from './mobile/segnali/portfolio-cash.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {readHeldScenario} from './balanced-holdings.mjs';
@@ -63,6 +64,7 @@ function observedCost(asset,asOf) {
 }
 
 async function replacement(source,held,rows,asOf) {
+  if(source?.source?.method==='passive_visible_dom')source={...source,...currentPortfolioCash(source,asOf)};
   if(source.source.portfolioComplete!==true || !finite(source.cashEUR) || source.cashEUR<0 || !held?.costBasisKnown ||
      !(finite(held.unitCostBasisEUR)&&held.unitCostBasisEUR>=0&&finite(held.quantity)&&held.quantity>0) ||
      !observedCost(held,asOf) || !Array.isArray(source.candidates))return null;

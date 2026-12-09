@@ -1,5 +1,9 @@
 # Note di rilascio
 
+## 5.3.11 — verifica del rendimento al limite di perdita
+
+Quando il netto del modello precedente si arrotonda a −100,00%, la verifica controlla il patrimonio finale prima dell’arrotondamento e la coerenza con il valore mostrato. Un patrimonio negativo o privo dei dati necessari fa fallire il controllo.
+
 ## 5.3.10 — variazione giornaliera
 
 Il confronto dei prezzi del ticker verifica anche la scala monetaria. Il dettaglio giornaliero segnala quando l’ultimo scambio supera i due minuti.

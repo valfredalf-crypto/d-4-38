@@ -222,7 +222,9 @@ async function companionTick(){
   try{managed=(await chrome.runtime.sendMessage({type:'isDesktopPortfolio'}))?.managed===true;}catch{}
  }
  if(!managed){companionPhase('unmanaged');return;}
- if(document.hidden && Date.now()-managedStartedAt>=5*60000 && navigator.onLine){
+ const age=Date.now()-managedStartedAt;
+ const withinPass=lastPortfolio?.positions.some(p=>!details.has(p.id)) && age<7*60000;
+ if(age>=5*60000 && !pendingDetail && !withinPass && navigator.onLine){
   // Fetch a new authenticated view even when prices do not move. Only its
   // reconciled response can create a new acquisition time.
   location.reload();return;

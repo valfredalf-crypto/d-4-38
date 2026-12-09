@@ -2,6 +2,7 @@
 const TR_ORIGIN = 'https://app.traderepublic.com';
 const COMPANION_KEY = 'trsort.desktopPortfolioTab';
 const LAST_RECOVERY = 'trsort.desktopPortfolioLastRecovery';
+const DEDICATED_WINDOW='trsort.desktopPortfolioDedicatedWindow';
 let pendingCompanion;
 let ownershipQueue = Promise.resolve();
 function withOwnership(action) {
@@ -72,12 +73,34 @@ function boardURL(value) {
     return url.origin + url.pathname + '?tr-segnali-sync=1';
   } catch { return null; }
 }
+async function dedicatedPortfolioWindow(sourceTab,url,owned){
+ const previous=await chrome.windows.getLastFocused?.().catch(()=>null);
+ const options=owned?{tabId:owned.id}:{url,incognito:sourceTab.incognito};
+ const win=await chrome.windows.create({...options,type:'normal',state:'normal',focused:false});
+ if(win.focused && previous?.focused && previous.id!==win.id){
+  await chrome.windows.update(previous.id,{focused:true});
+ }
+ const tab=owned?await chrome.tabs.get(owned.id):win.tabs?.[0] || (await chrome.tabs.query({windowId:win.id}))[0];
+ if(!Number.isInteger(tab?.id) || tab.windowId!==win.id)throw Error('Scheda dedicata non confermata');
+ await chrome.storage.session.set({[DEDICATED_WINDOW]:{windowId:win.id,tabId:tab.id}});
+ return tab;
+}
 async function desktopPortfolioTab(sourceTab,url,sourceDocument) {
   const saved=(await chrome.storage.session.get(COMPANION_KEY))[COMPANION_KEY];
   const candidates=(await chrome.tabs.query({})).filter(t=>t.id!==sourceTab.id && t.incognito===sourceTab.incognito);
   const owned=candidates.find(t=>t.id===saved);
   const registered=owned && {tab:owned,kind:await identify(owned)};
-  if (registered?.kind==='marked') { recordPhase('worker','reused'); return owned.id; }
+  if (registered?.kind==='marked') {
+    const savedWindow=(await chrome.storage.session.get(DEDICATED_WINDOW))[DEDICATED_WINDOW];
+    if((savedWindow?.tabId!==owned.id || savedWindow?.windowId!==owned.windowId) && await isPassive(owned)){
+      // Reconfirm the board and ownership before moving the passive tab only.
+      const state=await chrome.storage.session.get(COMPANION_KEY),latest=await chrome.tabs.get(owned.id);
+      if(state[COMPANION_KEY]===owned.id && latest.id!==sourceTab.id && await identify(latest)==='marked' && await isPassive(latest)){
+        await dedicatedPortfolioWindow(sourceTab,url,latest);
+      }
+    }
+    recordPhase('worker','reused');return owned.id;
+  }
   const classified=await Promise.all(candidates.map(async tab=>tab===owned?registered:{tab,kind:await identify(tab)}));
   let tab=classified.find(x=>x.kind==='marked')?.tab;
   if (!tab && registered?.kind==='pending') tab=registered.tab;
@@ -94,20 +117,9 @@ async function desktopPortfolioTab(sourceTab,url,sourceDocument) {
       }
     }
     if (await identify(await chrome.tabs.get(sourceTab.id),sourceDocument)!=='board') return null;
-    // A standalone app window may have no tab strip. Use an ordinary Chrome
-    // window without selecting the new tab or replacing the user's screener.
-    const windows = await chrome.windows.getAll({windowTypes:['normal']});
-    const others=windows.filter(w=>w.id!==sourceTab.windowId && w.incognito===sourceTab.incognito);
-    for(const win of others){
-      try { tab=await chrome.tabs.create({windowId:win.id,url,active:false}); } catch { continue; }
-      if(Number.isInteger(tab?.id))break;
-    }
-    if(!tab){
-      // Some installed PWAs are reported as "normal". Their single-tab
-      // window cannot reliably host a passive tab alongside the screener.
-      const created=await chrome.windows.create({url,type:'normal',state:'minimized',focused:false,incognito:sourceTab.incognito});
-      tab=created.tabs?.[0] || (await chrome.tabs.query({windowId:created.id}))[0];
-    }
+    // A dedicated selected tab keeps rendering even though the brokerage
+    // window the user is working in retains focus.
+    tab=await dedicatedPortfolioWindow(sourceTab,url,null);
     recordPhase('worker','created');
   } else {
     recordPhase('worker','reused');

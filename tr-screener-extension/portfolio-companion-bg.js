@@ -10,12 +10,13 @@ function withOwnership(action) {
   return result;
 }
 const reportedPhases = new Map();
-function recordPhase(role, phase) {
+function recordPhase(role, phase, shape) {
   const prior = reportedPhases.get(role);
   const at = Date.now();
-  if (prior?.phase === phase && at - prior.at < 300000) return;
-  reportedPhases.set(role,{phase,at});
-  try { chrome.runtime.sendNativeMessage('it.trsort.push',{mobileCompanion:{role,phase}},()=>{void chrome.runtime.lastError;}); } catch {}
+  const signature=JSON.stringify(shape);
+  if (prior?.phase === phase && prior.signature===signature && at-prior.at<300000) return;
+  reportedPhases.set(role,{phase,at,signature});
+  try { chrome.runtime.sendNativeMessage('it.trsort.push',{mobileCompanion:{role,phase,shape}},()=>{void chrome.runtime.lastError;}); } catch {}
 }
 function visitKind(value) {
   if (!value) return null; // The extension deliberately has no tabs permission.
@@ -126,7 +127,7 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
     chrome.storage.session.get(COMPANION_KEY).then(state=>{
       const owner=state[COMPANION_KEY]===sender.tab.id;
       if(owner && ['loaded','waiting_header','opening_investimenti','opening_widget','opening_conto_titoli','portfolio_visible','reconciliation_pending','captured','unmanaged'].includes(msg.phase)){
-        recordPhase('companion',msg.phase);
+        recordPhase('companion',msg.phase,msg.shape);
       }
       reply({ok:owner});
     },()=>reply({ok:false}));

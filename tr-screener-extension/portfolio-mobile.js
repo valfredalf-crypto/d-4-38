@@ -154,24 +154,39 @@ function brokerageMenuItem(){
  const inner=[...candidates].filter(n=>![...candidates].some(other=>other!==n && n.contains(other)));
  return inner.length===1 ? inner[0] : null;
 }
-let lastCompanionPhase='';
+let lastCompanionPhase='',lastShape='';
+function portfolioShape(){
+ const count=selector=>Math.min(20,[...document.querySelectorAll(selector)].filter(activeElement).length);
+ return {drawers:count('.profileWidgetsDrawer,.wealthWidgetsFeature,[role="dialog"]'),
+  labelled:count('.widgetContainer__content[aria-label="Conto titoli"]'),widgets:count('.widgetContainer__content'),
+  cashCards:count('.widgetContainer__content[aria-label="Saldo"]'),views:count('.brokeragePortfolioView'),
+  rows:count('.portfolioPositionListItem'),invest:headerControl('Investimenti')?1:0,cashHead:headerCash()===null?0:1,
+  pending:pendingDetail?1:0,details:Math.min(20,details.size)};
+}
 function companionPhase(phase){
- if(lastCompanionPhase===phase || !syncMarker)return;
- lastCompanionPhase=phase;
- try{chrome.runtime.sendMessage({type:'desktopPortfolioPhase',phase}).catch(()=>{});}catch{}
+ if(!syncMarker)return;
+ const shape=managed?portfolioShape():undefined,key=JSON.stringify(shape);
+ if(lastCompanionPhase===phase && lastShape===key)return;
+ lastCompanionPhase=phase;lastShape=key;
+ try{chrome.runtime.sendMessage({type:'desktopPortfolioPhase',phase,shape}).catch(()=>{});}catch{}
 }
 function companionAction(){
- if(!managed || pendingDetail || document.querySelector('.brokeragePortfolioView'))return;
- // Only on the separate board opened for sync. Restrict clicks to named
- // read-only portfolio views and refuse ambiguous matches.
- const widgets=[...document.querySelectorAll('.wealthWidgetsFeature .widgetContainer__content[aria-label="Conto titoli"],.profileWidgetsDrawer .widgetContainer__content[aria-label="Conto titoli"]')].filter(activeElement);
- const drawer=document.querySelector('.profileWidgetsDrawer');
+ if(!managed || pendingDetail)return;
+ if([...document.querySelectorAll('.brokeragePortfolioView')].some(visible)){companionPhase('portfolio_visible');return;}
+ // The official widget may appear under the account drawer or in a portal.
+ // Both variants carry the same exclusive brokerage account label.
+ const labelled=[...document.querySelectorAll('.widgetContainer__content')].filter(e=>
+  activeElement(e) && (labelOf(e).includes('Conto titoli') ||
+   !!e.closest('.profileWidgetsDrawer,.wealthWidgetsFeature,.widgetStage,[role="dialog"]') &&
+    [...e.querySelectorAll('span,p,strong,header')].some(c=>simplify(c.textContent)==='Conto titoli')));
+ const widgets=labelled.filter(e=>!labelled.some(other=>other!==e && e.contains(other)));
+ const drawer=[...document.querySelectorAll('.profileWidgetsDrawer')].find(visible);
  const cashCard=drawer?.querySelector('.widgetContainer__content[aria-label="Saldo"]');
  const haveCash=lastCash && lastCash.context===contextId && Date.now()-lastCash.at<=MAX_AGE;
  if(!haveCash && headerCash()===null && !widgets.length){
   if(cashCard && visible(cashCard))return;
   const control=headerControl('Liquidità');
-  if(control && lastAction!=='liquidita' && Date.now()-lastOpenedAt>=1000){
+  if(control && (lastAction!=='liquidita' || Date.now()-lastOpenedAt>=15000) && Date.now()-lastOpenedAt>=1000){
    lastAction='liquidita';lastOpenedAt=Date.now();control.click();return;
   }
  }
@@ -185,8 +200,12 @@ function companionAction(){
  if(!target && widgets.length===0)target=headerControl('Investimenti');
  if(!target){companionPhase('waiting_header');return;}
  const name=target===headerControl('Investimenti')?'investimenti':widgets.includes(target)?'widget':'conto-titoli';
- if(lastAction===name || Date.now()-lastOpenedAt<1000)return;
- lastAction=name;lastOpenedAt=Date.now();companionPhase('opening_'+name.replace('-','_'));target.click();
+ const phase='opening_'+name.replace('-','_');companionPhase(phase);
+ if(Date.now()-lastOpenedAt<(lastAction===name?15000:1000))return;
+ // A render can display its header before account hydration attaches handlers.
+ // Never toggle Investimenti closed while an official drawer is already open.
+ if(name==='investimenti' && drawer)return;
+ lastAction=name;lastOpenedAt=Date.now();target.click();
 }
 async function companionTick(){
  if(!syncMarker){

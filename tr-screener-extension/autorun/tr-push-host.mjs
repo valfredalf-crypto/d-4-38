@@ -269,7 +269,15 @@ process.stdin.on('data', (d) => {
       const folder=path.join(dir,'mobile','private');
       fs.mkdirSync(folder,{recursive:true});
       const file=path.join(folder,'companion-health-'+role+'.json'),temp=file+'.'+process.pid+'.tmp';
-      fs.writeFileSync(temp,JSON.stringify({role,phase,at:Date.now()}),{mode:0o600});
+      const record={role,phase,at:Date.now()},raw=m.mobileCompanion.shape;
+      if(role==='companion' && raw && typeof raw==='object'){
+        const shape={};
+        for(const key of ['drawers','labelled','widgets','cashCards','views','rows','invest','cashHead','pending','details']){
+          const v=raw[key];if(Number.isSafeInteger(v) && v>=0 && v<=20)shape[key]=v;
+        }
+        if(Object.keys(shape).length)record.shape=shape;
+      }
+      fs.writeFileSync(temp,JSON.stringify(record),{mode:0o600});
       fs.renameSync(temp,file);
       return reply({ok:true});
     }catch{return reply({ok:false,err:'diagnostica non disponibile'});}

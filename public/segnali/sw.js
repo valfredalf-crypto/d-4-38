@@ -139,9 +139,30 @@ self.addEventListener('notificationclick', (e) => {
 });
 
 
-const SHELL='tr-segnali-shell-20261209-ranks2';
-const ASSETS=['./','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/app.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs','mobile/balanced-plan.mjs'];
-self.addEventListener('install',e=>e.waitUntil((async()=>{await (await caches.open(SHELL)).addAll(ASSETS);})()));
-self.addEventListener('fetch',e=>{const url=new URL(e.request.url),scope=new URL(self.registration.scope);if(e.request.method!=='GET'||url.origin!==scope.origin||!url.pathname.startsWith(scope.pathname))return;const relative=url.pathname.slice(scope.pathname.length);if(!['','index.html','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/index.html','mobile/app.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs','mobile/balanced-plan.mjs'].includes(relative))return;e.respondWith((async()=>{const c=await caches.open(SHELL);try{const r=await fetch(e.request);if(r.ok&&!url.search)await c.put(e.request,r.clone());return r;}catch{return await c.match(e.request,{ignoreSearch:true}) || new Response('Pagina non disponibile offline',{status:503});}})());});
+const SHELL='tr-segnali-shell-20261209-import3';
+const ASSETS=['./','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/app.mjs','mobile/import-portfolio.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs','mobile/balanced-plan.mjs'];
+const RELEASE_ASSETS=['mobile/app.mjs?v=20261209-import3','mobile/import-portfolio.mjs?v=import3','mobile/storage.mjs?v=storage-import3'];
+self.addEventListener('install',e=>e.waitUntil((async()=>{
+  const cache=await caches.open(SHELL);
+  await cache.addAll([...ASSETS,...RELEASE_ASSETS].map(url=>new Request(new URL(url,self.registration.scope),{cache:'reload'})));
+})()));
+self.addEventListener('fetch',e=>{
+  const url=new URL(e.request.url),scope=new URL(self.registration.scope);
+  if(e.request.method!=='GET'||url.origin!==scope.origin||!url.pathname.startsWith(scope.pathname))return;
+  const relative=url.pathname.slice(scope.pathname.length),documentRequest=['','index.html','mobile/','mobile/index.html'].includes(relative);
+  if(!documentRequest&&!ASSETS.includes(relative))return;
+  const versioned=!!url.search&&!documentRequest;
+  e.respondWith((async()=>{
+    const cache=await caches.open(SHELL);
+    try{
+      const response=await fetch(e.request);
+      if(response.ok && (!url.search||RELEASE_ASSETS.includes(relative+url.search)))await cache.put(e.request,response.clone());
+      return response;
+    }catch{
+      const cached=await cache.match(e.request,{ignoreSearch:!versioned});
+      return cached || new Response('Pagina non disponibile offline',{status:503});
+    }
+  })());
+});
 
 self.addEventListener('activate',e=>e.waitUntil((async()=>{try{const c=await caches.open(STORE),r=await c.match(KEY);if(!r)return;const items=await r.json();const updated=items.map(i=>({...i,...decorateObservedAlert(i),at:i.at}));if(JSON.stringify(items)!==JSON.stringify(updated))await c.put(KEY,new Response(JSON.stringify(updated),{headers:{'content-type':'application/json'}}));}catch{/* Preserve the existing archive if storage is unavailable. */}})()));

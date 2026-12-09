@@ -1,6 +1,6 @@
 import {alternativeText} from '../observed-action.mjs';
-import {MAX_SNAPSHOT_BYTES,validateSnapshot,snapshotState,reviewSourceLinks} from './snapshot.mjs';
-import {getSnapshot,saveSnapshot,getAlerts,clearPrivateData,migrateLegacyAlerts,getClassifications,setClassification} from './storage.mjs';
+import {snapshotState,reviewSourceLinks} from './snapshot.mjs';
+import {getSnapshot,getAlerts,clearPrivateData,migrateLegacyAlerts,getClassifications,setClassification} from './storage.mjs';
 import {buildBalancedPlan,positionClass} from './balanced-plan.mjs';
 const $=id=>document.getElementById(id);
 const euro=v=>Number.isFinite(v)?new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR',maximumFractionDigits:2}).format(v):'n.d.';
@@ -157,42 +157,10 @@ async function setupPush(){
   $('show-code').hidden=true;
 }
 $('copy-code').onclick=async()=>{try{await navigator.clipboard.writeText($('subscription-code').value);$('action-status').textContent='Codice copiato: condividilo solo con il tuo PC.';}catch{$('subscription-code').select();document.execCommand('copy');}};
-async function importPortfolio(readText,fileName) {
-  const status=$('import-status');
-  status.textContent='Lettura del portafoglio in corso…';
-  try {
-    const text=(await readText()).trim();
-    if(!text)throw new Error('Il testo è vuoto. Copia l’intero contenuto del file JSON.');
-    if(new Blob([text]).size>MAX_SNAPSHOT_BYTES)throw new Error('Il limite per il portafoglio è 500 KB.');
-    if(/^(?:<|https?:\/\/)/i.test(text))throw new Error('Hai scelto una pagina o un link. Scarica il file JSON da Drive oppure incolla il suo contenuto.');
-    let value;
-    try { value=JSON.parse(text); }
-    catch { throw new Error('JSON illeggibile. Verifica di aver copiato l’intero file del portafoglio.'); }
-    const incoming=validateSnapshot(value);
-    const changed=await saveSnapshot(incoming);
-    await refresh();
-    tab('portfolio');
-    const description=snapshot.positions.length+' posizioni, dati del '+when(snapshot.source.collectedAt)+'.';
-    if(changed)status.textContent='Portafoglio importato. '+description;
-    else if(snapshot.id===incoming.id)status.textContent='Questo portafoglio è già presente. '+description;
-    else status.textContent='Sul dispositivo è già presente un aggiornamento di pari data o più recente. '+description;
-    if(fileName)status.textContent+=' File scelto: '+fileName+'.';
-    $('snapshot-text').value='';
-  } catch(error) {
-    status.textContent=error?.name==='NotReadableError'||error?.name==='NotFoundError'
-      ?'Il file non è accessibile. Salvalo in File su iPhone oppure incolla il testo JSON.'
-      :String(error?.message||error);
-  }
-}
-$('import-file').onchange=async e=>{
-  const file=e.target.files?.[0];
-  if(!file)return;
-  await importPortfolio(()=>{
-    if(file.size>MAX_SNAPSHOT_BYTES)throw new Error('Il limite per il portafoglio è 500 KB.');
-    return file.text();
-  },file.name);
-};
-$('import-text').onclick=()=>importPortfolio(()=>$('snapshot-text').value);
+document.addEventListener('portfolio-imported',event=>{
+  snapshot=event.detail;
+  tab('portfolio');renderPortfolio();renderIndicativePlan();renderPlan();renderRanks();
+});
 function showImport() {
   if(location.hash!=='#importa')return;
   tab('portfolio');

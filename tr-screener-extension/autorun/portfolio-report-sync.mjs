@@ -1,3 +1,4 @@
+import {reviewMatchesSnapshot,assertReportHoldings} from './portfolio-report-capture.mjs';
 import {loadStableGrowthContext,filterStableSnapshot,STABLE_POLICY_VERSION} from './stable-growth-filter.mjs';
 // Full private report delivery. The Google Drive desktop mirror is read back;
 // its verification is distinct from cloud upload or receipt on the iPhone.
@@ -28,6 +29,7 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
   if(!files.length)throw Error('Nessuna revisione originale disponibile');
   const review=await readJSON(path.join(reports,files.at(-1))),reportFile=path.join(reports,files.at(-1).replace(/\.json$/,'.txt'));
   const source=await readJSON(path.join(privateRoot,'portfolio-source.json')).catch(()=>null),snapshot=await readJSON(path.join(privateRoot,'portfolio-snapshot.json')).catch(()=>null);
+  assertReportHoldings(review,await fs.readFile(reportFile));
   const previous=await previousCompleteAnalysis(nativeDirectory,source,snapshot,review.asOf);
   const args={nativeDirectory,reportFile,slotAt:review.slotAt,asOf:review.asOf,snapshot,previous};
   if(process.argv.includes('--prepare')){
@@ -72,6 +74,7 @@ export async function archivePortfolioBundle({nativeDirectory,reportFile,slotAt,
  const review=await readJSON(path.join(reports,stem+'.json'));
  if(review.slotAt!==slotAt||review.asOf!==asOf)throw Error('Identità rapporto non coerente');
  const localText=await fs.readFile(reportFile),reportSha=sha(localText);
+ assertReportHoldings(review,localText);
  let directory=null;
  if(['already_mirrored','mirrored_locally'].includes(archive?.status)&&archive.sha256===reportSha&&archive.bytes===localText.length){
   directory=await checkedDirectory(privateRoot).catch(()=>null);
@@ -81,14 +84,17 @@ export async function archivePortfolioBundle({nativeDirectory,reportFile,slotAt,
  let existing;try{existing=await fs.readFile(localFile);}catch(e){if(e.code!=='ENOENT')throw e;}
  if(existing){
   const saved=await validateReportBundle(JSON.parse(existing),asOf);
+  if(saved.snapshot && Array.isArray(review.positions) && !reviewMatchesSnapshot(review,saved.snapshot))throw Error('Snapshot del bundle diverso dalla revisione');
   if(saved.report.slotAt!==slotAt||saved.report.asOf!==asOf||saved.report.sha256!==reportSha||saved.report.bytes!==localText.length||saved.report.text!==localText.toString('utf8'))throw Error('Bundle originale diverso dal rapporto della fascia');
   if(directory){const dest=path.join(directory,saved.archive.companionName);try{await fs.writeFile(dest,existing,{flag:'wx',mode:0o600});}catch(e){if(e.code!=='EEXIST')throw e;}if(!(await fs.readFile(dest)).equals(existing))throw Error('Companion Drive già presente con contenuto diverso');}
   return {bundle:saved,file:localFile,bytes:existing.length,sha256:sha(existing),mirrorVerified:!!directory};
  }
  const stableContext=await loadStableGrowthContext(nativeDirectory,asOf);
- const valid=usableSnapshot(snapshot,asOf),currentRaw=valid&&asOf-valid.source.collectedAt<=900000?valid:null;
+ const valid=usableSnapshot(snapshot,asOf);
+ const aligns=valid && (!Array.isArray(review.positions)||reviewMatchesSnapshot(review,valid));
+ const currentRaw=aligns && valid.source.collectedAt<=asOf && asOf-valid.source.collectedAt<=900000 ? valid : null;
  const current=currentRaw?filterStableSnapshot(currentRaw,stableContext):null;
- const candidates=[usableSnapshot(previous,asOf),await loadVerifiedReportArchive(nativeDirectory,asOf),current?null:valid].filter(Boolean);
+ const candidates=[usableSnapshot(previous,asOf),await loadVerifiedReportArchive(nativeDirectory,asOf),(aligns&&!current)?valid:null].filter(s=>s && s.source.collectedAt<=asOf);
  // Prefer the dated complete portfolio with known holdings over a partial capture.
  candidates.sort((a,b)=>Number(b.positions.every(p=>Number.isFinite(p.quantity)))-Number(a.positions.every(p=>Number.isFinite(p.quantity)))||
   Number(!!b.reallocation?.byPosition?.some(p=>p.horizons?.some(h=>h.scenarios?.length)))-Number(!!a.reallocation?.byPosition?.some(p=>p.horizons?.some(h=>h.scenarios?.length)))||b.source.collectedAt-a.source.collectedAt);
@@ -128,6 +134,19 @@ export async function syncPortfolioReport(args){
    base.asOf=state.asOf;
   }
   if(state?.status==='accepted_by_push_service')return {...base,status:'already_sent',partsAccepted:state.next,partsExpected:state.messages.length,mirrorVerified:state.mirrorVerified};
+  if(state && state.next<state.messages.length){
+   // A previous executable could have queued mismatched holdings. Resume only the
+   // original validated transfer; keep the cursor of an accepted slot intact.
+   const stem=new Date(state.asOf).toISOString().replace(/:/g,'-');
+   const oldReview=await readJSON(path.join(reports,stem+'.json'));
+   const queuedBundle=await readJSON(path.join(reports,stem+'.bundle.json'));
+   const oldText=await fs.readFile(path.join(reports,stem+'.txt'));
+   assertReportHoldings(oldReview,oldText);
+   if(oldReview.asOf!==state.asOf || oldReview.slotAt!==slotAt ||
+      queuedBundle.report.sha256!==sha(oldText) || sha(Buffer.from(JSON.stringify(queuedBundle)))!==state.sha256 ||
+      (queuedBundle.snapshot && Array.isArray(oldReview.positions) && !reviewMatchesSnapshot(oldReview,queuedBundle.snapshot)))
+    throw Error('Trasferimento sospeso: il bundle in coda non corrisponde alla revisione');
+  }
   if(!state){
    const prepared=await archivePortfolioBundle(args);
    if(prepared.bundle.stableGrowthFilter?.version!==STABLE_POLICY_VERSION||prepared.bundle.stableGrowthFilter.currentProposalsFiltered!==true)return {...base,status:'legacy_report_archived_only',reason:'Rapporto conservato come storico; proposte correnti prive del filtro intraday.'};

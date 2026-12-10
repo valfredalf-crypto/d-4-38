@@ -1,3 +1,4 @@
+import {readReviewCapture,reviewMatchesSnapshot,assertReportHoldings} from './portfolio-report-capture.mjs';
 import {loadStableGrowthContext,filterStableMarket,filterStableSnapshot,filterStableReview,stableFilterText} from './stable-growth-filter.mjs';
 // Read-only portfolio review. The private snapshot and the full audit stay on this PC.
 import {previousCompleteAnalysis} from './mobile/segnali/last-complete-analysis.mjs';
@@ -188,11 +189,11 @@ export async function buildReview({source,refs,market,markets,context,asOf,root,
   (held.some(p=>p.costBasisKnown!==true)?'Costo fiscale mancante per una o più vendite. ':'')+
   (news.length?'Notizie con fonte e data.':'Nessuna notizia recente verificata in questo ciclo.');
  const switches=reviewSwitches(snapshot,sourceAt,new Set(held.map(p=>p.id)),ids,asOf);
- return {slotAt,asOf,sourceAt:stamped?sourceAt:null,positions,summary,coverage,news,screenCoverage,opportunities,switches,marketContext:context||null,portfolioFresh:recent};
+ return {slotAt,asOf,sourceAt:stamped?sourceAt:null,cashEUR:cash,positions,summary,coverage,news,screenCoverage,opportunities,switches,marketContext:context||null,portfolioFresh:recent};
 }
 export async function runReview({directory=nativeRoot,preview=false,now=Date.now}={}){
  const root=path.join(directory,'push');
- let source=null;try{source=JSON.parse(await fs.readFile(path.join(directory,'mobile','private','portfolio-source.json'),'utf8'));}catch{}
+ const {source,snapshot:originalSnapshot}=await readReviewCapture(directory,now);
  const initial=now();const positions=Array.isArray(source?.positions)?source.positions:[];
  const candidateMarket=horizonDays=>external('./balanced-candidates.mjs','getBalancedCandidates',{root,asOf:initial,excludeIsins:[],capitalEUR:5000,horizonDays,deadlineMs:6500},{});
  const [refs,market,shortMarket,context,engine,holding]=await Promise.all([
@@ -201,20 +202,23 @@ export async function runReview({directory=nativeRoot,preview=false,now=Date.now
   external('./review-market-context.mjs','getReviewMarketContext',{nativeRoot:directory,positions,asOf:initial},{}),
   import('./rivaluta-alternative.mjs').catch(()=>null),import('./balanced-holdings.mjs').catch(()=>null)
  ]);
- let snapshot=null;
- try{snapshot=JSON.parse(await fs.readFile(path.join(directory,'mobile','private','portfolio-snapshot.json'),'utf8'));}catch{}
  const asOf=now(),stableContext=await loadStableGrowthContext(directory,asOf);
- const originalSnapshot=snapshot;
- snapshot=filterStableSnapshot(snapshot,stableContext);
+ const snapshot=filterStableSnapshot(originalSnapshot,stableContext);
  const filteredMarket=filterStableMarket(market,stableContext),filteredShort=filterStableMarket(shortMarket,stableContext);
  const review=filterStableReview(await buildReview({snapshot,source,refs,market:filteredMarket,markets:{7:filteredShort,365:filteredMarket},context,asOf,root,resolve:engine?.resolveRivaluta,readHeld:holding?.readHeldScenario}),stableContext);
+ if(originalSnapshot){
+  review.captureId=originalSnapshot.id;
+  if(!reviewMatchesSnapshot(review,originalSnapshot))throw Error('Acquisizioni discordanti: revisione sospesa prima di inviare.');
+ }
  const previous=await previousCompleteAnalysis(directory,source,originalSnapshot,asOf);
  if(previous)review.summary+=' Nel rapporto trovi l’ultima analisi completa del '+timeRome(previous.generatedAt)+' (Roma).';
  const dir=path.join(directory,'mobile','private','revisioni-portafoglio');await fs.mkdir(dir,{recursive:true,mode:0o700});
  const file=path.join(dir,new Date(review.asOf).toISOString().replace(/:/g,'-')+'.json'),temp=file+'.'+process.pid+'.tmp';
- await fs.writeFile(temp,JSON.stringify(review),{mode:0o600});await fs.rename(temp,file);
  const reportFile=file.slice(0,-5)+'.txt';
+ // The JSON is the commit marker for this pair; publish it after the text is checked.
  await writePortfolioReport(reportFile,originalSnapshot,review,previous,stableContext);
+ assertReportHoldings(review,await fs.readFile(reportFile));
+ await fs.writeFile(temp,JSON.stringify(review),{mode:0o600});await fs.rename(temp,file);
  const result=preview?{status:'preview',sent:0}:await (await import('./portfolio-review-push.mjs')).sendPortfolioReview({root,review,now:asOf});
  const archive=preview ? null : await mirrorVerifiedReport({nativeDirectory:directory,reportFile,slotAt:review.slotAt,asOf});
  let reportSync=null;

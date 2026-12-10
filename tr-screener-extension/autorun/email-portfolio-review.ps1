@@ -125,6 +125,11 @@ function PickReport {
    $j=[IO.Path]::ChangeExtension($f.FullName,'json')
    if(!(Test-Path -LiteralPath $j)){continue}
    $rev=Get-Content -LiteralPath $j -Encoding UTF8 -Raw|ConvertFrom-Json
+   # A loading brokerage panel can expose names with zero values. Its TXT is
+   # invalid even when the JSON and text of the same slot match each other.
+   if(@($rev.positions).Count -gt 0 -and @($rev.positions|Where-Object {
+      $null -eq $_.marketValueEUR -or $_.marketValueEUR -le 0
+   }).Count -gt 0){continue}
    if([int64]$rev.slotAt -eq $slot -and $rev.asOf -ge $slot -and $rev.asOf -lt $slot+1800000){return $f.FullName}
   }
   Start-Sleep -Seconds 5

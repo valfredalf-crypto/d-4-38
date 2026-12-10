@@ -11134,7 +11134,8 @@ const ALGSTO_ENGINE = (() => {
       }
     } catch { /* keep the last verified fit */ } finally { algNativeBusy=false; }
   }
-  const ALG_BOARD_PATHS=new Set(['/boards/cdbb92c0-93ba-41cc-bb23-518c7a279cab','/boards/5d7ffb97-f5c7-410c-a4f3-849f5b789040']);
+  const ALG_RESEARCH_BOARD_PATH='/boards/d3504da9-001b-436d-9bde-c070ac652639';
+  const ALG_BOARD_PATHS=new Set(['/boards/cdbb92c0-93ba-41cc-bb23-518c7a279cab','/boards/5d7ffb97-f5c7-410c-a4f3-849f5b789040',ALG_RESEARCH_BOARD_PATH]);
   const ALG_HASH = {'#azioni-algsto':'stock','#etfalgsto':'etf'};
   const algBoardPath = () => location.pathname.replace(/\/$/,'');
   const algBoardVisible = () => ALG_BOARD_PATHS.has(algBoardPath());
@@ -11320,7 +11321,8 @@ const ALGSTO_ENGINE = (() => {
     if(document.hidden)return;
     const widgets=[...document.querySelectorAll('.widgetScreener')];
     if(!widgets.length){
-      const host=document.querySelector('main,[role=main]');
+      // The Research board may show another view or a login panel before its screener mounts.
+      const host=currentPath===ALG_RESEARCH_BOARD_PATH?null:document.querySelector('main,[role=main]');
       if(host && !document.querySelector('input[type=password],input[type=tel],input[autocomplete=one-time-code]')){
         if(algFallback && algFallback!==host){if(algActive?.widget===algFallback)algClose(false);algGroups.get(algFallback)?.strip.remove();}
         algFallback=host;widgets.push(host);

@@ -30,7 +30,10 @@ export async function cryptoCatalog(wire){
     if(pages.has(signature))throw Error('crypto_catalog_repeated_page');pages.add(signature);
     for(const row of response.results){
       const id=row?.isin;
-      if(!validCryptoId(id)||row.type&&String(row.type).toLowerCase()!=='crypto'||
+      // Native neonSearch returns type:'instrument' for crypto; the actual asset
+      // classification is carried by both instrumentCategory and instrumentType.
+      if(!validCryptoId(id)||row.type!=='instrument'||row.instrumentCategory!=='crypto'||
+         row.instrumentType!=='crypto'||
          row.assetType&&String(row.assetType).toLowerCase()!=='crypto')throw Error('crypto_catalog_identity_conflict');
       if(rows.has(id))throw Error('crypto_catalog_duplicate_id');
       rows.set(id,{isin:id,name:String(row.name||row.shortName||id).slice(0,100),assetType:'crypto',

@@ -11,6 +11,7 @@ import {sendSignal,fingerprint} from '../autorun/tr-push.mjs';
 
 const id='XF000BTC0017',hash='a'.repeat(64),now=Date.now();
 const product={isin:id,name:'Bitcoin',assetType:'crypto'};
+const catalogRow={isin:id,name:'Bitcoin',type:'instrument',instrumentCategory:'crypto',instrumentType:'crypto'};
 const route={schema:1,rows:{[id]:{asOf:now-60000,source:'authenticated_native_ticker_export',
   exchange:'TRX',currency:'EUR',requestId:id+'.TRX'}}};
 const quote=(at=now-5000,depth=false)=>({isin:id,assetType:'crypto',currency:'EUR',exchange:'TRX',
@@ -31,11 +32,15 @@ test('crypto requires matching authenticated route, currency, real-time venue an
 
 test('native search must be complete, crypto-only and duplicate-free',async()=>{
   const requests=[];const wire={get:async q=>{requests.push(q);return requests.length===1?
-    {results:[{isin:id,name:'Bitcoin'}]}:{results:[]};}};
+    {results:[catalogRow]}:{results:[]};}};
   assert.deepEqual((await cryptoCatalog(wire)).map(r=>r.isin),[id]);
   assert.ok(requests.every(q=>q.type==='neonSearch'&&q.data.filter[0].value==='crypto'));
   const bad={get:async()=>({results:[{isin:'US0378331005',type:'stock'}]})};
   await assert.rejects(cryptoCatalog(bad),/identity_conflict/);
+  for(const changed of [{instrumentCategory:'stock'},{instrumentType:'stock'},{type:'crypto'}]){
+    const mixed={get:async()=>({results:[{...catalogRow,...changed}]})};
+    await assert.rejects(cryptoCatalog(mixed),/identity_conflict/);
+  }
 });
 
 test('collector preserves missing depth rather than inventing book size',()=>{
@@ -112,7 +117,7 @@ test('no authenticated crypto route records blocked and never invokes sender',as
     const exportsDirectory=path.join(dir,'exports'),data=path.join(dir,'cache');
     await fs.mkdir(exportsDirectory);
     let page=0,queries=[];
-    const wire={ready:async()=>{},get:async q=>{queries.push(q);return {results:++page===1?[{isin:id,name:'Bitcoin'}]:[]};},close:()=>{}};
+    const wire={ready:async()=>{},get:async q=>{queries.push(q);return {results:++page===1?[catalogRow]:[]};},close:()=>{}};
     const result=await collectCrypto({output:data,exportsDirectory,wireFactory:()=>wire,now:()=>now});
     assert.equal(result.routeCount,0);assert.equal(result.withBook,0);
     assert.equal(result.blocked,'no_authenticated_crypto_routes');
@@ -142,7 +147,7 @@ test('complete authenticated crypto route produces a separate observed book with
       righe:1,csvBytes:Buffer.byteLength(csv)}));
     let search=0;
     const wire={ready:async()=>{},close:()=>{},get:async q=>{
-      if(q.type==='neonSearch')return {results:++search===1?[{isin:id,name:'Bitcoin'}]:[]};
+      if(q.type==='neonSearch')return {results:++search===1?[catalogRow]:[]};
       if(q.type==='instrument')return {isin:id,jurisdictions:{IT:{active:true}},tradable:true,
         sanctioned:false,listings:[{slug:'TRX',active:true,currencyId:'EUR'}]};
       if(q.type==='ticker')return {qualityId:'realtime',currencyId:'EUR',

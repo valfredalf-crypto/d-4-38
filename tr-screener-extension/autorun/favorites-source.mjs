@@ -11,6 +11,8 @@ const ISIN=/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/;
 const ID=/^fav-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const HASH=/^[a-f0-9]{64}$/;
 const DAY=/^favorites-observed-history-(\d{4}-\d{2}-\d{2})\.json$/;
+const SOURCE_REASON=/^(?:source_error_unknown|native_connection_unavailable|network_request_failed|favorites_list_unidentified|ambiguous_favorites_lists|list_response_unverified|pagination_unverified|pagination_loop|membership_count_mismatch|membership_identity_unreadable|duplicate_member|session_changed|watchlist_(?:get|post|delete)_http_[1-5]\d\d)$/;
+export const sourceFailureReason=value=>typeof value==='string'&&value.length<=64&&SOURCE_REASON.test(value)?value:null;
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const err=code=>{throw new Error(code);};
 const object=x=>x!==null && typeof x==='object' && !Array.isArray(x);
@@ -236,9 +238,11 @@ export async function receiveFavoritesObserved(input,root,{now=Date.now()}={}){
     const owner=ownerKey(input.owner),staging=path.join(base,'.favorites-source-staging');
     if(input.phase==='status'){
       if(!['blocked_auth','source_unavailable'].includes(input.status)||!time(input.observedAt,now)||now-input.observedAt>FAVORITES_LIMITS.ttl)err('invalid_source_status');
+      if(input.status==='blocked_auth'&&own(input,'reason')||own(input,'reason')&&!sourceFailureReason(input.reason))err('invalid_source_reason');
       const file=path.join(base,'favorites-source-health.json'),previous=await readJSON(file,{});
       if(previous.observedAt>input.observedAt)return {ok:true,stored:false,statusStored:false,stale:true};
-      await atomic(file,{status:input.status,at:now,observedAt:input.observedAt,stored:false,retainedLastValidSource:true});
+      await atomic(file,{status:input.status,at:now,observedAt:input.observedAt,stored:false,retainedLastValidSource:true,
+        ...(input.status==='source_unavailable'&&sourceFailureReason(input.reason)?{reason:input.reason}:{})});
       return {ok:true,stored:false,statusStored:true,status:input.status,observedAt:input.observedAt,retainedLastValidSource:true};
     }
     await fs.mkdir(staging,{recursive:true,mode:0o700});await cleanStaging(staging,now);

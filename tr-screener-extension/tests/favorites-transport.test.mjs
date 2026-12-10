@@ -46,6 +46,13 @@ test('blocked authentication sends only explicit health metadata and no partial 
  await f.ctx.favoritesObservedBridge({schema:1,kind:'favorites-observed-snapshot',favoritesSource:null,sourceStatus:'blocked_auth',capturedAt:at,reason:'private details'});
  assert.equal(f.calls.length,1);assert.equal(f.calls[0].phase,'status');assert.equal(f.calls[0].status,'blocked_auth');assert.equal(f.calls[0].observedAt,at);assert.equal(f.calls[0].reason,undefined);
 });
+test('unavailable source forwards only bounded diagnostic codes, never raw page errors',async()=>{
+ const f=bridgeFixture(),at=Date.now();
+ await f.ctx.favoritesObservedBridge({schema:1,kind:'favorites-observed-snapshot',favoritesSource:null,sourceStatus:'source_unavailable',capturedAt:at,reason:'Preferiti GET HTTP 500'});
+ await f.ctx.favoritesObservedBridge({schema:1,kind:'favorites-observed-snapshot',favoritesSource:null,sourceStatus:'source_unavailable',capturedAt:at+1,reason:'https://private.invalid/?token=secret'});
+ assert.deepEqual(f.calls.map(x=>x.reason),['watchlist_get_http_500','source_error_unknown']);
+ assert.equal(JSON.stringify(f.calls).includes('secret'),false);
+});
 function background(){
  const calls=[];let listener;
  const chrome={runtime:{id:extensionId,onMessage:{addListener:fn=>listener=fn},sendNativeMessage:(_host,message,reply)=>{calls.push(message);reply({ok:true});}}};
@@ -60,4 +67,6 @@ test('background requires exact origin, own extension, main frame and valid tab;
  assert.equal(f.calls.length,0);
  assert.equal((await f.send({},{id:'fav-test',phase:'begin',owner:{tabId:999},token:'secret'})).ok,true);
  assert.equal(f.calls[0].favoritesObserved.owner.tabId,7);assert.equal(f.calls[0].favoritesObserved.owner.documentId,'real-document');assert.equal(f.calls[0].favoritesObserved.token,undefined);
+ assert.equal((await f.send({}, {id:'fav-test',phase:'status',status:'source_unavailable',observedAt:Date.now(),reason:'watchlist_get_http_500'})).ok,true);
+ assert.equal(f.calls.at(-1).favoritesObserved.reason,'watchlist_get_http_500');
 });

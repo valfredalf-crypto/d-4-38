@@ -7,6 +7,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {favoritesSlot,FAVORITES_SLOT_MS} from './favorites-schedule.mjs';
+import {sourceFailureReason} from './favorites-source.mjs';
 import {acquireCaptureLock} from './mobile/segnali/mobile-sync.mjs';
 import {sendFavoritesReport} from './favoriti-report-push.mjs';
 const nativeRoot=path.dirname(fileURLToPath(import.meta.url));
@@ -23,7 +24,8 @@ export function favoritesSourceHealth(raw,snapshot,asOf){
  const valid=raw&&['available','blocked_auth','source_unavailable'].includes(raw.status)&&Number.isSafeInteger(raw.at)&&Number.isSafeInteger(raw.observedAt)&&raw.observedAt>=1e12&&raw.observedAt<=raw.at&&raw.at<=asOf+1000;
  if(!valid)return {status:'unverified',blocksCurrentSource:false};
  const superseded=Number.isSafeInteger(snapshot?.capturedAt)&&raw.observedAt<snapshot.capturedAt;
- return {status:superseded?'superseded':raw.status,at:raw.at,observedAt:raw.observedAt,blocksCurrentSource:!superseded&&raw.status!=='available'};
+ return {status:superseded?'superseded':raw.status,at:raw.at,observedAt:raw.observedAt,blocksCurrentSource:!superseded&&raw.status!=='available',
+  ...(!superseded&&raw.status==='source_unavailable'&&sourceFailureReason(raw.reason)?{reason:raw.reason}:{})};
 }
 export function favoritesHistoryHealth(raw,slot,asOf){
  if(!raw||raw.sampleDay!==slot.day||raw.samplingMinutes!==30||raw.maxBytes!==FAVORITES_HISTORY_MAX_BYTES||!Number.isSafeInteger(raw.at)||raw.at>asOf+1000)return {status:'unverified',samplingMinutes:30,maxBytes:FAVORITES_HISTORY_MAX_BYTES,missingCoverage:null,retentionWarning:null};
@@ -50,6 +52,7 @@ export function renderFavoritesReport(report){
   'Variazioni osservate di prezzo: non sono guadagni netti, previsioni, segnali di acquisto o ordini.',
   'Tolleranza baseline: '+report.interval.baselineToleranceMs/1000+' s prima del punto a -30 min; prezzo finale non oltre '+report.interval.maxQuoteAgeMs/1000+' s.',
   'Stato: '+report.status+(report.reason?' · '+report.reason:''),
+  ...(report.inputEvidence?.sourceHealth?.status==='source_unavailable'?['Motivo indisponibilità fonte: '+(report.inputEvidence.sourceHealth.reason||'non classificato')]:[]),
   'Fonte: snapshot '+date(report.inputEvidence?.capturedAt)+'; appartenenza verificata '+date(report.inputEvidence?.membershipAt)+'.',
   'Copertura: '+JSON.stringify(report.coverage),
   'Screenshot: '+report.screenshot.status+(report.screenshot.status==='captured'?' · '+report.screenshot.file+' · '+date(report.screenshot.capturedAt):' · nessuna immagine sostitutiva'),

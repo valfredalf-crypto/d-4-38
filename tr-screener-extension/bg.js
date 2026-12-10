@@ -71,7 +71,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     const raw=msg.favoritesObserved;
     if(!raw || typeof raw!=='object' || new TextEncoder().encode(JSON.stringify(raw)).length>749000){reply({ok:false,err:'favorites_frame_too_large'});return false;}
     // Ownership is supplied by Chrome's sender, never accepted from the page.
-    const payload={};for(const key of ['id','phase','expectedBytes','expectedChunks','expectedRows','expectedMembers','sha256','index','data','chunks','status','observedAt'])if(Object.hasOwn(raw,key))payload[key]=raw[key];
+    const payload={};for(const key of ['id','phase','expectedBytes','expectedChunks','expectedRows','expectedMembers','sha256','index','data','chunks','status','observedAt','reason'])if(Object.hasOwn(raw,key))payload[key]=raw[key];
     payload.owner=owner;
     const run=()=>new Promise(resolve=>{
       try{chrome.runtime.sendNativeMessage('it.trsort.push',{favoritesObserved:payload},r=>{

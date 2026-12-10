@@ -163,6 +163,14 @@ test('authenticated blocked-auth status retains source and only a newer complete
  assert.equal((await json(path.join(f.base,'favorites-source-health.json'))).status,'available');
  assert.equal((await receiveFavoritesObserved(status(NOW+2000),f.root,{now:NOW+4000})).statusStored,false);
 });
+test('unavailable-source health preserves only validated diagnostic codes',async t=>{
+ const f=await fixture(t),status=(observedAt,reason)=>({id:'fav-'+randomUUID(),owner,phase:'status',status:'source_unavailable',observedAt,reason});
+ assert.equal((await receiveFavoritesObserved(status(NOW,'watchlist_get_http_500'),f.root,{now:NOW+1000})).statusStored,true);
+ assert.equal((await json(path.join(f.base,'favorites-source-health.json'))).reason,'watchlist_get_http_500');
+ assert.equal((await receiveFavoritesObserved(status(NOW+1,'https://private.invalid/?token=secret'),f.root,{now:NOW+1000})).err,'invalid_source_reason');
+ assert.equal((await receiveFavoritesObserved({...status(NOW+2,'source_error_unknown'),status:'blocked_auth'},f.root,{now:NOW+1000})).err,'invalid_source_reason');
+ assert.equal((await json(path.join(f.base,'favorites-source-health.json'))).reason,'watchlist_get_http_500');
+});
 
 test('partial panel membership survives transport, ranks real price pairs and cannot authorize list writes',async t=>{
  const {buildFavoritesReport,planFavoritesUpdate,FAVORITES_PANEL_SOURCE}=await import('../autorun/favorites-observed.mjs');

@@ -122,8 +122,29 @@
   async function favoritesObservedBridge(snapshot) {
     if (snapshot?.schema===1 && snapshot.kind==='favorites-observed-snapshot' && !snapshot.favoritesSource &&
         ['blocked_auth','source_unavailable'].includes(snapshot.sourceStatus)) {
+      // Only diagnostic codes cross the page/extension boundary. Error text may
+      // contain account details or a URL and must never enter a private report.
+      let reason;
+      if(snapshot.sourceStatus==='source_unavailable'){
+        const raw=typeof snapshot.reason==='string'?snapshot.reason:'';
+        const http=/^Preferiti (GET|POST|DELETE) HTTP ([1-5]\d\d)$/.exec(raw);
+        const known={
+          'Accesso richiesto o connessione nativa non disponibile':'native_connection_unavailable',
+          'Failed to fetch':'network_request_failed',
+          'Elenco nativo Preferiti non identificato':'favorites_list_unidentified',
+          'Più elenchi Preferiti: identità ambigua':'ambiguous_favorites_lists',
+          'Formato elenco Preferiti non verificato':'list_response_unverified',
+          'Preferiti incompleti: continuazione nativa non verificata':'pagination_unverified',
+          'Paginazione Preferiti ripetuta':'pagination_loop',
+          'Conteggio Preferiti incoerente durante paginazione':'membership_count_mismatch',
+          'Identità non leggibile nei Preferiti':'membership_identity_unreadable',
+          'Elemento duplicato durante paginazione Preferiti':'duplicate_member',
+          'Sessione cambiata durante la lettura dei Preferiti':'session_changed'
+        };
+        reason=http?'watchlist_'+http[1].toLowerCase()+'_http_'+http[2]:(Object.hasOwn(known,raw)?known[raw]:'source_error_unknown');
+      }
       return new Promise(resolve=>{
-        try{chrome.runtime.sendMessage({favoritesObserved:{id:'fav-'+crypto.randomUUID(),phase:'status',status:snapshot.sourceStatus,observedAt:snapshot.capturedAt}},r=>{
+        try{chrome.runtime.sendMessage({favoritesObserved:{id:'fav-'+crypto.randomUUID(),phase:'status',status:snapshot.sourceStatus,observedAt:snapshot.capturedAt,...(reason?{reason}:{})}},r=>{
           const error=chrome.runtime.lastError;resolve(error?{ok:false,err:error.message}:r||{ok:false,err:'favorites_native_no_response'});
         });}catch{resolve({ok:false,err:'favorites_extension_unavailable'});}
       });

@@ -75,6 +75,15 @@ test('new authentication failure blocks a still-fresh retained snapshot without 
  const r=await runFavoritesReview({...f,now:()=>at+1000,capture:()=>{throw Error('must not capture login');},send:async()=>({status:'accepted_by_push_service'}),mirror:async()=>({status:'mount_unverified'})});
  assert.equal(r.reportStatus,'blocked');assert.equal(r.screenshot,'blocked_auth');const report=JSON.parse(await fs.readFile(path.join(r.slotDirectory,'report.json')));assert.equal(report.reason,'authentication_required');assert.equal(report.inputEvidence.capturedAt,at);assert.equal(report.rankings.ETF.length,0);
 });
+test('source-unavailable report names the safe cause without using retained membership',async t=>{
+ const f=await setup(t);await fs.writeFile(path.join(f.privateDir,'favorites-source-health.json'),JSON.stringify({status:'source_unavailable',at:at+1000,observedAt:at+1000,stored:false,retainedLastValidSource:true,reason:'watchlist_get_http_500'}));
+ const r=await runFavoritesReview({...f,preview:true,now:()=>at+1000});
+ const report=JSON.parse(await fs.readFile(path.join(r.slotDirectory,'report.json')));
+ assert.equal(report.reason,'source_unavailable');assert.equal(report.inputEvidence.sourceHealth.reason,'watchlist_get_http_500');
+ assert.equal(report.rankings.ETF.length,0);
+ assert.match(await fs.readFile(path.join(r.slotDirectory,'report.txt'),'utf8'),/Motivo indisponibilità fonte: watchlist_get_http_500/);
+ assert.equal(favoritesSourceHealth({status:'source_unavailable',at:at+1000,observedAt:at+1000,reason:'https://private.invalid'},fixture(at),at+1000).reason,undefined);
+});
 test('old auth event cannot override newer verified source and available health never refreshes old data',async t=>{
  assert.equal(favoritesSourceHealth({status:'blocked_auth',observedAt:at-1000,at:at-1000},fixture(at),at).blocksCurrentSource,false);
  const f=await setup(t);await fs.writeFile(path.join(f.privateDir,'favorites-source-health.json'),JSON.stringify({status:'available',at:at+180000,observedAt:at}));

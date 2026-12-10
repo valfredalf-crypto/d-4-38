@@ -15,7 +15,7 @@ export function sanitizeCapture(raw,now=Date.now()){
  if(!Array.isArray(raw.positions) || raw.positions.length>500 || Buffer.byteLength(JSON.stringify(raw))>200000)throw Error('Cattura mobile oltre limite');
  const ids=new Set(),positions=raw.positions.map(p=>{
   if(!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(p?.id || '') || ids.has(p.id))throw Error('Identità posizione non valida o duplicata');ids.add(p.id);
-  const marketValueEUR=finite(p.marketValueEUR);if(marketValueEUR===null)throw Error('Valore EUR posizione non disponibile');
+  const marketValueEUR=finite(p.marketValueEUR);if(marketValueEUR===null || marketValueEUR===0)throw Error('Valore EUR posizione non disponibile o nullo');
   const quantityRecent=Number.isFinite(p.quantityObservedAt) && p.quantityObservedAt<=now+120000 && now-p.quantityObservedAt<=15*60000;
   return {id:p.id,name:String(p.name || p.id).slice(0,100),type:null,marketValueEUR,
    quantity:quantityRecent?finite(p.quantity):null,avgPurchaseUIEUR:quantityRecent?finite(p.avgPurchaseUIEUR):null,

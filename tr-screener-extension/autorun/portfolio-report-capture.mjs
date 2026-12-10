@@ -9,6 +9,20 @@ const rome = new Intl.DateTimeFormat('it-IT', {timeZone:'Europe/Rome', dateStyle
 const cents = value => Number.isFinite(value) ? Math.round(value * 100) : null;
 const sameId = (row, key) => typeof row?.[key] === 'string' && row[key].length > 0;
 const complete = meta => meta?.portfolioComplete === true || meta?.portfolioWidgetComplete === true;
+// A visible portfolio panel can briefly expose instrument names before prices load.
+// Treat that state as an incomplete capture, rather than a portfolio worth zero.
+function assertUsablePositions(record) {
+  if (!record) return;
+  if (!Array.isArray(record.positions)) throw Error('Revisione sospesa: posizioni del portafoglio non verificabili.');
+  if (record.positions.length === 0) {
+    if (record.source?.portfolioComplete !== true)
+      throw Error('Revisione sospesa: portafoglio vuoto senza conferma completa della fonte.');
+    return;
+  }
+  if (record.positions.some(p => !p || !Number.isFinite(p.marketValueEUR) || p.marketValueEUR <= 0 ||
+      (p.quantity !== null && p.quantity !== undefined && (!Number.isFinite(p.quantity) || p.quantity <= 0))))
+    throw Error('Revisione sospesa: una posizione visibile ha valore o quantità non verificabili.');
+}
 
 function holdingsMatch(left, leftId, right, rightId) {
   if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
@@ -49,8 +63,8 @@ export async function readReviewCapture(directory, clock=Date.now) {
     const [source, snapshot] = await Promise.all(['portfolio-source.json','portfolio-snapshot.json'].map(f=>readRecord(path.join(root,f))));
     const now = clock();
     if (!source && !snapshot) return {source:null, snapshot:null};
-    if (snapshot) validateSnapshot(snapshot,now);
-    if (sourceMatchesSnapshot(source,snapshot,now)) return {source,snapshot};
+    if (snapshot) { validateSnapshot(snapshot,now); assertUsablePositions(snapshot); }
+    if (sourceMatchesSnapshot(source,snapshot,now)) { assertUsablePositions(source); return {source,snapshot}; }
     if (attempt < 2) { await delay(350); continue; }
     if (snapshot && complete(snapshot.source) && snapshot.source.collectedAt <= now &&
         now - snapshot.source.collectedAt <= 900000 &&

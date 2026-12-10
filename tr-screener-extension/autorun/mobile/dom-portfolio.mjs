@@ -36,12 +36,15 @@ export function normalizePortfolio({ rows = [], totalLabel = null, collectedAt =
     if (!ISIN.test(id) || !(parentValue === id || parentValue.startsWith(id + '-'))) { errors.push('identity_mismatch'); continue; }
     if (seen.has(id)) { errors.push('duplicate_position'); continue; }
     seen.add(id);
-    if (!name || !nonnegative(marketValueEUR)) { errors.push('invalid_position_value_or_name'); continue; }
+    // A visible position with a zero value is an unloaded brokerage row, not
+    // evidence that the holding has become worthless or was sold.
+    if (!name || !nonnegative(marketValueEUR) || marketValueEUR === 0) { errors.push('invalid_position_value_or_name'); continue; }
     positions.push({ id, isin: id, name, type: null, assetType: null, marketValueEUR,
       quantity: null, avgPurchaseUIEUR: null, costBasisKnown: false, unitCostBasisEUR: null });
   }
   const totalEUR = parseHeaderEUR(totalLabel), sumEUR = positions.reduce((s, p) => s + p.marketValueEUR, 0);
   if (totalEUR === null) errors.push('portfolio_total_not_explicit_eur');
+  if (rows.length > 0 && totalEUR === 0) errors.push('portfolio_total_zero_with_rows');
   const toleranceEUR = rows.length * .02, differenceEUR = totalEUR === null ? null : sumEUR - totalEUR;
   if (differenceEUR !== null && Math.abs(differenceEUR) > toleranceEUR + 1e-8) errors.push('portfolio_total_mismatch');
   const portfolioComplete = rootFound && errors.length === 0 && positions.length === rows.length;

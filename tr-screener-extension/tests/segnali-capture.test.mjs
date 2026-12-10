@@ -16,6 +16,8 @@ test('unreconciled or duplicated visible positions do not replace a good capture
   const a=capture();a.portfolioValueEUR=2000;assert.throws(()=>sanitizeCapture(a,now),/Totale EUR/);
   const b=capture();b.source.portfolioWidgetComplete=false;assert.throws(()=>sanitizeCapture(b,now),/non riconciliato/);
   const c=capture();c.positions.push({...c.positions[0]});assert.throws(()=>sanitizeCapture(c,now),/duplicata/);
+  const d=capture();d.positions[0].marketValueEUR=0;d.portfolioValueEUR=0;
+  assert.throws(()=>sanitizeCapture(d,now),/Valore EUR posizione/);
 });
 test('stale quantities and cash remain unknown, without zero filling',()=>{
   const raw=capture();raw.positions[0].quantityObservedAt=now-16*60000;raw.cashObservedAt=now-16*60000;

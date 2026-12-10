@@ -47,6 +47,12 @@ test('same acquisition with conflicting amounts is rejected after bounded reread
   await assert.rejects(readReviewCapture(d,()=>now),/non riconciliate/);
 });
 
+test('a reconciled but unloaded zero-value position cannot produce a review',async t=>{
+  const snap=portfolio('HELD',stamp);snap.positions[0].marketValueEUR=0;
+  const {d}=await fixture(t,snap,snap);
+  await assert.rejects(readReviewCapture(d,()=>now),/valore o quantità/);
+});
+
 test('replay rejects old mixed TXT and JSON and cannot attach newer changing holdings',async t=>{
   const snap=portfolio('NEW',stamp),{d,reports}=await fixture(t,snap,snap);
   const {review,text}=await produce(snap,snap);

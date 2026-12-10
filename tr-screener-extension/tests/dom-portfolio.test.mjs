@@ -31,6 +31,7 @@ test('complete only when all rows have identities, explicit EUR, and reconcile',
   assert.equal(normalizePortfolio({ rows: [row({ parentValue: 'OTHER-' + id })], totalLabel: '1234.56 EUR' }).portfolioComplete, false);
   assert.equal(normalizePortfolio({ rows: [row(), row()], totalLabel: '2469.12 EUR' }).portfolioComplete, false);
   assert.equal(normalizePortfolio({ rows: [row({ valueText: '1.234,56 USD' })], totalLabel: '1234.56 EUR' }).portfolioComplete, false);
+  assert.equal(normalizePortfolio({ rows: [row({ valueText: '0,00 €' })], totalLabel: '0 EUR' }).portfolioComplete, false);
 });
 
 test('browser adapter selects holding subtitle, never currency text in its name', () => {

@@ -8,6 +8,9 @@ const between=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.inde
 const catalog=between('  async function cryptoFetchCatalog()','  function cryptoCurrencyEvidence(');
 const rank=between('  function cryptoRank(','  function cryptoClose(');
 const fetchRow=between('  function cryptoCurrencyEvidence(','  async function cryptoRefresh(');
+const paint=between('  function cryptoPaint()','  function cryptoEnsurePanel()');
+const open=between('  function cryptoOpen(widget)','  function cryptoLayout()');
+const algTick=between('  function algUiTick()','  addEventListener(\'hashchange\'');
 const rowContext=(q)=>{const context=vm.createContext({q,cryptoPaintVersion:0,cryptoCacheSave:async()=>{}});vm.runInContext(fetchRow,context);return context;};
 const quote=(now,more={})=>({last:{price:'2',time:now},bid:{price:'1.99',time:now-10},ask:{price:'2.01',time:now-5},...more});
 const home=(currency='EUR',exchangeId='TIB')=>({exchangeId,currencyId:currency});
@@ -91,4 +94,41 @@ test('feature never calls watchlist/order APIs and uses text nodes for external 
  assert.match(source,/textContent: 'crypto algsto'/);
  assert.match(source,/#crypto-algsto/);
  assert.match(source,/widget\.querySelector\('\.trsortAlgstoTabs'\)/);
+});
+test('switching from stock or ETF Algsto to crypto forgets the old panel through the next UI tick',()=>{
+ for(const kind of ['stock','etf']){
+  let remembered=JSON.stringify({kind,index:0}), reopen=0, closeArgument='missing';
+  const location={pathname:'/boards/example',search:'',hash:kind==='stock'?'#azioni-algsto':'#etfalgsto'};
+  const tab={setAttribute(){}};
+  const widget={classList:{add(){}},querySelector:()=>tab,isConnected:true};
+  let ctx;ctx=vm.createContext({widget,algActive:{kind},algLastBoardPath:location.pathname,algSeenHash:location.hash,
+   algFallback:null,ALG_HASH:{'#azioni-algsto':'stock','#etfalgsto':'etf'},ALG_TABS:{stock:'azioni algsto',etf:'etfalgsto'},
+   algBoardPath:()=>location.pathname,algBoardVisible:()=>true,
+   algClose(forget=true){closeArgument=forget;ctx.algActive=null;if(forget)remembered='';},
+   algRead:()=>remembered,algFrontWidget:()=>0,algMount:()=>({}),algOpen(){reopen++},
+   cryptoClose(){},cryptoLayout(){},cryptoPaint(){},cryptoRefresh:async()=>{},cryptoPaintVersion:0,
+   cryptoPanel:{hidden:true},cryptoActiveWidget:null,location,
+   history:{state:null,replaceState(_state,_title,url){location.hash=url.includes('#')?url.slice(url.indexOf('#')):''}},
+   document:{hidden:false,body:{classList:{add(){}}},querySelectorAll:()=>[widget]}});
+  vm.runInContext(open+algTick+'\ncryptoOpen(widget);algUiTick();',ctx);
+  assert.equal(closeArgument,true);assert.equal(remembered,'');assert.equal(reopen,0);
+  assert.equal(location.hash,'#crypto-algsto');assert.equal(ctx.cryptoPanel.hidden,false);
+ }
+});
+test('47 crypto without valid net estimates have no ordinal ranks or apparent Top',()=>{
+ const children=[],status={textContent:''},cap={value:''};
+ const body={replaceChildren(fragment){children.push(...fragment.children)}};
+ const element=(tag,attrs={})=>({tag,style:{},children:[],...attrs,appendChild(child){this.children.push(child)}});
+ const ctx=vm.createContext({cryptoPanel:{querySelector:q=>q==='[data-crypto-status]'?status:q==='[data-crypto-capital]'?cap:body},
+   cryptoActiveWidget:{},cryptoPaintedVersion:-1,cryptoPaintVersion:1,cryptoPaintCapital:null,cryptoPaintAt:0,
+   cryptoRows:new Map(Array.from({length:47},(_,i)=>[String(i),{isin:String(i),name:'Coin '+i}])),
+   cryptoCatalog:{complete:true,isins:null},cryptoBusy:false,cryptoError:'',cryptoHorizon:0,cryptoTax:.33,
+   CRYPTO_UI_H:[[7/365.25,'7 giorni']],CRYPTO_PRICE_H:[],PG_CAP:5000,
+   cryptoRank:rows=>rows.map(row=>({row,result:{status:'unavailable',reason:'Quotazione mancante'}})),
+   cryptoForecast:()=>({status:'unavailable'}),el:element,Date,Number,
+   document:{activeElement:null,createDocumentFragment:()=>({children:[],appendChild(child){this.children.push(child)}})}});
+ vm.runInContext(paint+'\ncryptoPaint();',ctx);
+ assert.match(status.textContent,/47 crypto · 0 stime disponibili · Nessuna classifica calcolabile/);
+ assert.equal(children.length,47);
+ assert.ok(children.every(row=>row.children[0].textContent==='n.d.'));
 });

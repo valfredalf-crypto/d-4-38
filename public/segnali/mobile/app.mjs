@@ -76,6 +76,8 @@ function renderIndicativePlan(){
     select.value=classifications[pos.id]?.assetClass || 'unknown';select.onchange=async()=>{try{await setClassification(pos.id,select.value);classifications=await getClassifications();renderIndicativePlan();}catch(e){showError(e);}};label.append(select);choices.append(label);}
 }
 
+const fundedPeriods=new Map([[7,'7 giorni'],[91,'3 mesi'],[365,'1 anno'],[1095,'3 anni · stima esplorativa']]);
+const missingThreeYears='Nessuna stima verificata a 3 anni.';
 const targetHorizons=[['1m','1 mese'],['3m','3 mesi'],['6m','6 mesi'],['1y','1 anno'],['3y','3 anni']];
 const signedEuroFormat=new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR',signDisplay:'exceptZero'});
 const signedPctFormat=new Intl.NumberFormat('it-IT',{minimumFractionDigits:2,maximumFractionDigits:2,signDisplay:'exceptZero'});
@@ -135,6 +137,7 @@ function showTargetPerformance(card,scenario,historical=false){
     };
     add('total',switched,switched?c.baseEUR+c.switchNetEUR:null,c?.switchNetPct);
     add('switch',switched,c?.switchNetEUR,c?.switchNetPct);add('hold',held,c?.holdNetEUR,c?.holdNetPct);add('delta',diff,c?.deltaEUR,c?.deltaPct);
+    if(key==='3y'&&!held&&!switched)note(notes,missingThreeYears,label);
     if(!diff)note(notes,(held?'Cambio e differenza':'Confronto')+' · '+(c?.targetReason||c?.heldReason||c?.reason||(full?'Valori incoerenti.':'Stima comparabile non presente.')),label);
     const src=c?.fromQuoteAt,dst=c?.toQuoteAt??r?.quoteAt,srcFit=c?.fromFitAt,dstFit=c?.toFitAt??r?.fitAt;
     if([src,dst,srcFit,dstFit].some(Number.isFinite)){
@@ -245,7 +248,7 @@ function comparisonAvailability(plan,positions,now){
   let live=0,archived=0;
   for(const position of positions || []){
     const holding=byPosition.find(entry=>entry?.fromId===position.id);
-    for(const days of [7,91,365]){
+    for(const days of fundedPeriods.keys()){
       const group=Array.isArray(holding?.horizons)?holding.horizons.find(entry=>entry?.horizonDays===days):null;
       for(const row of rankedSwitches(group,position.id,days)){
         if(usableBook(row,now))live++;else archived++;
@@ -267,7 +270,9 @@ function switchCards(parent,rows,opened,historical,ranking){
     const card=node('details',undefined,'proposal'),summary=node('summary');
     const base=r.amountEUR>0?r.amountEUR:null;
     const amount=signedEuro(r.incrementalEUR)+(base?' ('+signedPct(100*r.incrementalEUR/base)+')':'');
-    summary.append(node('strong',(ranking?(ranking.indexOf(r)+1)+'. ':'')+(r.toName||r.toId)),node('div',r.toId+' · in più / in meno: '+amount,'meta'));
+    summary.append(node('strong',(ranking?(ranking.indexOf(r)+1)+'. ':'')+(r.toName||r.toId)),node('div',r.toId,'meta'));
+    if(Number.isFinite(r.switchNetEUR))summary.append(node('div','Guadagno netto atteso con il cambio '+signedEuro(r.switchNetEUR)+(base?' ('+signedPct(100*r.switchNetEUR/base)+')':''),'meta'));
+    summary.append(node('div','Differenza rispetto a mantenere '+amount,'meta'));
     card.dataset.key=key;card.open=opened.has(key);
     const body=node('div');
     let populated=false;
@@ -293,7 +298,7 @@ function renderPositionAlternatives(root,plan,days,opened){
     const holding=Array.isArray(plan?.byPosition)?plan.byPosition.find(entry=>entry?.fromId===p.id):null;
     const group=holding?.horizons?.find(entry=>entry?.horizonDays===days);
     if(!group){
-      section.append(node('p','Confronto per questa posizione e questo orizzonte non ancora ricevuto.','meta'));
+      section.append(node('p',days===1095?missingThreeYears:'Confronto per questa posizione e questo orizzonte non ancora ricevuto.','meta'));
       root.append(section);continue;
     }
     const rows=rankedSwitches(group,p.id,days);
@@ -308,7 +313,7 @@ function renderPositionAlternatives(root,plan,days,opened){
       section.append(node('p',worthReview?'Valuta le alternative che superano i controlli su netto e rischio.':'Mantieni. Il modello non ha confermato un vantaggio del cambio.'));
       switchCards(section,live,opened,false,usesCommonLot(group)?rows:null);
     }else if(!rows.length && !prior.length){
-      section.append(node('p',group.reason||'Nessuna vendita simulata ha un acquisto finanziabile e due stime confrontabili.'));
+      section.append(node('p',group.reason||(days===1095?missingThreeYears:'Nessuna vendita simulata ha un acquisto finanziabile e due stime confrontabili.')));
     }
     if(expired.length){
       const archive=node('section',undefined,'historical-switches');
@@ -355,19 +360,20 @@ function renderFundedScenarios(){
   renderPositionAlternatives(root,plan,days,opened);
   root.append(node('h3','Miglior confronto complessivo ricevuto'));
   const rows=Array.isArray(plan.scenarios)?plan.scenarios:[];
-  for(const [h,label] of [[7,'7 giorni'],[91,'3 mesi'],[365,'1 anno']]){
-    const r=rows.find(item=>item?.horizonDays===h && item.fromId && item.toId && item.fromId!==item.toId);
-    const card=node('article',undefined,'proposal');
-    card.append(node('div',label,'eyebrow'));
-    if(!r){
-      card.append(node('h3','Confronto indisponibile'),node('p',!rows.length && typeof coverage.reason==='string' && coverage.reason.trim()?coverage.reason:'Nessuna coppia ha due quotazioni recenti, stime confrontabili e lotti finanziabili per questo orizzonte.','meta'));
-      root.append(card);continue;
-    }
-    const current=r.fromName||r.fromId,target=r.toName||r.toId;
-    const title=!usableBook(r,now)?'Confronto storico con '+target:r.decision==='keep'?'Mantieni '+current:'Confronta il passaggio a '+target;
-    card.append(node('h3',title));
-    addSwitchDetail(card,r,'global-'+h,opened,now,!usableBook(r,now));root.append(card);
+  const label=fundedPeriods.get(days);
+  const r=rows.find(item=>item?.horizonDays===days && item.fromId && item.toId && item.fromId!==item.toId);
+  const card=node('article',undefined,'proposal');
+  card.append(node('div',label,'eyebrow'));
+  if(!r){
+    card.append(node('h3','Confronto indisponibile'),node('p',days===1095?missingThreeYears:!rows.length && typeof coverage.reason==='string' && coverage.reason.trim()?coverage.reason:'Nessuna coppia ha due quotazioni recenti, stime confrontabili e lotti finanziabili per questo orizzonte.','meta'));
+    root.append(card);return;
   }
+  const current=r.fromName||r.fromId,target=r.toName||r.toId;
+  const title=!usableBook(r,now)?'Confronto storico con '+target:r.decision==='keep'?'Mantieni '+current:'Confronta il passaggio a '+target;
+  card.append(node('h3',title));
+  if(Number.isFinite(r.switchNetEUR))card.append(node('p','Guadagno netto atteso con il cambio '+signedEuro(r.switchNetEUR)));
+  if(Number.isFinite(r.incrementalEUR))card.append(node('p','Differenza rispetto a mantenere '+signedEuro(r.incrementalEUR)));
+  addSwitchDetail(card,r,'global-'+days,opened,now,!usableBook(r,now));root.append(card);
 }
 
 function renderPlan(){
@@ -399,12 +405,13 @@ function renderRanks(){
 }
 function renderRankGroup(type,days,root,meta){
   const coverage=snapshot?.coverage;
-  const rows=(snapshot?.rankings||[]).filter(r=>r?.assetType===type && r.horizonDays===days && Number.isFinite(r.netMeanEUR))
+  const matching=(snapshot?.rankings||[]).filter(r=>r?.assetType===type && r.horizonDays===days && Number.isFinite(r.netMeanEUR));
+  const rows=matching.filter(r=>type==='crypto' || r.capitalEUR===5000)
     .sort((a,b)=>b.netMeanEUR-a.netMeanEUR || a.rank-b.rank).slice(0,5);
   const group=coverage?.rankGroups?.find(g=>g.assetType===type && g.horizonDays===days);
   const screen=coverage?.screeners?.find(s=>s.assetType===type);
   const omitted=coverage?.omittedGroups?.some(g=>g.assetType===type && g.horizonDays===days);
-  const covered=screen && [7,91,365].includes(days);
+  const covered=screen && fundedPeriods.has(days);
   const description=[];
   if(covered){
     description.push(screen.sourceScreen+' · rilevazione del '+when(coverage.screenerAsOf)+'.');
@@ -420,11 +427,13 @@ function renderRankGroup(type,days,root,meta){
     if(Number.isInteger(group?.liveCount))description.push(group.liveCount+' con book recente.');
     if(Number.isInteger(group?.referenceCount))description.push(group.referenceCount+' con stima di riferimento.');
   } else if(snapshot)description.push('Snapshot del '+when(snapshot.generatedAt)+'.');
+  if(rows.length && days===1095)description.push('Stima esplorativa a 3 anni.');
   meta.textContent=description.join(' ');
   if(!rows.length){
-    const message=omitted?'Il limite di invio ha escluso questo gruppo dal messaggio ricevuto.':
+    const message=matching.length?'Nessuna stima confrontabile sul capitale di 5.000 €.':
+      omitted?'Il limite di invio ha escluso questo gruppo dal messaggio ricevuto.':
       covered && group?.eligible===0?'Nel campione riprezzato nessuno strumento supera i controlli di netto, rischio e prezzo per questo orizzonte.':
-      'Questa classifica non è disponibile nello snapshot ricevuto.';
+      days===1095?missingThreeYears:'Questa classifica non è disponibile nello snapshot ricevuto.';
     empty(root,message);return;
   }
   const now=Date.now();

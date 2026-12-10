@@ -1,6 +1,6 @@
 import {alternativeText} from '../observed-action.mjs';
 import {snapshotState,reviewSourceLinks} from './snapshot.mjs';
-import {getSnapshot,getAlerts,getTransferProgress,getReportData,clearPrivateData,migrateLegacyAlerts,getClassifications,setClassification} from './storage.mjs?v=report1';
+import {getSnapshot,getAlerts,getTransferProgress,getReportData,clearPrivateData,migrateLegacyAlerts,getClassifications,setClassification} from './storage.mjs?v=report-import4';
 import {buildBalancedPlan,positionClass} from './balanced-plan.mjs';
 const $=id=>document.getElementById(id);
 const euro=v=>Number.isFinite(v)?new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR',maximumFractionDigits:2}).format(v):'n.d.';
@@ -18,7 +18,7 @@ function renderArchiveControl(){
  if(!root){root=node('div');root.id='report-sync-state';$('sync-detail').after(root);}
  root.replaceChildren();
  const full=reportData?.report,old=reportData?.archivedSnapshot;
- if(full)root.append(node('p','Rapporto completo del '+when(full.report.asOf)+' importato automaticamente su questo dispositivo il '+when(full.receivedAt)+'. '+
+ if(full)root.append(node('p','Rapporto completo del '+when(full.report.asOf)+' importato su questo dispositivo il '+when(full.receivedAt)+'. '+
   (full.archive?.status==='local_mirror_verified'?'Copia riletta e verificata nella cartella Drive del PC.':'Archivio Drive in attesa; copia ricevuta dal PC.'),'meta'));
  if(viewingArchive)root.append(node('p','ARCHIVIO · Posizioni osservate il '+when(snapshot?.source?.collectedAt)+'. Non confermano il portafoglio attuale; occorre una nuova lettura dal PC.','notice'));
  if(old&&currentSnapshot){
@@ -481,11 +481,11 @@ async function renderAlerts(){
   root.replaceChildren();latest.replaceChildren();
   const merged=new Map();
   const full=reportData?.report;
-  const complete=full?[{title:'Rapporto completo importato automaticamente',body:full.report.text,tag:'tr-review-'+full.report.slotAt,at:full.report.asOf}]:[];
+  const complete=full?[{title:'Rapporto completo importato',body:full.report.text,tag:'tr-review-'+full.report.slotAt,at:full.report.asOf}]:[];
   for(const item of [...list,...archive,...complete]){
     if(!item||!Number.isFinite(item.at)||item.at>Date.now()+120000||typeof item.body!=='string')continue;
     const key=isReview(item)?item.tag:String(item.at);
-    const old=merged.get(key);if(!old||item.body.length>old.body.length)merged.set(key,item);
+    const old=merged.get(key);if(item===complete[0]||!old||item.body.length>old.body.length)merged.set(key,item);
   }
   const all=[...merged.values()].sort((a,b)=>b.at-a.at);
   const review=all.find(item=>isReview(item)&&item.body.trim()),matrix=comparisonAvailability(snapshot?.reallocation,snapshot?.positions,Date.now()).available;
@@ -548,6 +548,7 @@ async function setupPush(){
   $('show-code').hidden=true;
 }
 $('copy-code').onclick=async()=>{try{await navigator.clipboard.writeText($('subscription-code').value);$('action-status').textContent='Codice copiato: condividilo solo con il tuo PC.';}catch{$('subscription-code').select();document.execCommand('copy');}};
+document.addEventListener('report-imported',()=>refresh().catch(showError));
 document.addEventListener('portfolio-imported',event=>{
   ++refreshId;snapshot=currentSnapshot=event.detail;viewingArchive=preferArchive=false;renderAlerts().catch(showError);
   tab('portfolio');renderPortfolio();renderIndicativePlan();renderPlan();renderRanks();

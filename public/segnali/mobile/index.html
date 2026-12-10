@@ -1,13 +1,13 @@
 <!doctype html>
-<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b3d2e"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="TR Segnali"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="description" content="Il tuo portafoglio, avvisi sui movimenti osservati e scenari di riallocazione al netto dei costi."><meta name="application-version" content="segnali-mobile-20261209-report1"><title>TR Segnali</title><link rel="manifest" href="../manifest.webmanifest"><link rel="apple-touch-icon" href="../icona-192.png"><link rel="stylesheet" href="styles.css"></head>
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b3d2e"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="TR Segnali"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="description" content="Il tuo portafoglio, avvisi sui movimenti osservati e scenari di riallocazione al netto dei costi."><meta name="application-version" content="segnali-mobile-20261210-import4"><title>TR Segnali</title><link rel="manifest" href="../manifest.webmanifest"><link rel="apple-touch-icon" href="../icona-192.png"><link rel="stylesheet" href="styles.css"></head>
 <body><header><div class="brand">TR <span>Segnali</span></div><button id="refresh" class="icon-button" aria-label="Aggiorna dati ricevuti">Aggiorna</button></header>
 <main><p><a href="../">← Notifiche TR Segnali</a></p><section class="intro"><div class="eyebrow">IL TUO PUNTO DI VISTA</div><h1>Ogni scelta,<br>con i numeri davanti.</h1><p id="sync-status" role="status">In attesa del PC</p><p id="transfer-progress" role="status" hidden></p><p id="sync-detail" class="muted">Il portafoglio viene letto dalla sessione Trade Republic del tuo PC.</p></section>
 <div class="status-row"><span class="pill">Profilo Bilanciato</span><span class="pill muted">Solo lettura</span><span id="push-state" class="pill muted">Notifiche da verificare</span></div>
 <nav aria-label="Sezioni"><button data-tab="portfolio" aria-selected="true">Portafoglio</button><button data-tab="reallocate">Rialloca</button><button data-tab="rankings">Top 5</button><button data-tab="alerts">Avvisi</button></nav>
 <section id="portfolio" class="tab"><div class="section-heading"><h2>Situazione attuale</h2><span id="portfolio-count" class="muted"></span></div><div class="summary-grid"><article><span>Valore rilevato</span><strong id="portfolio-value">—</strong></article><article><span>Saldo liquidità</span><strong id="cash-value">—</strong><small id="cash-note" class="muted" hidden></small></article></div><div id="positions"></div><p id="concentration-note" class="notice"></p><p id="portfolio-note" class="notice">Nessun dato di esempio: attendi la prima sincronizzazione o importa un export compatibile.</p>
-<details id="importa" class="explanation"><summary>Importa portafoglio</summary>
+<details id="importa" class="explanation"><summary>Importa portafoglio o rapporto</summary>
 <p>Su iPhone puoi scegliere il JSON dall’app File. Se lo apri in Google Drive, usa «Apri in» e «Salva su File».</p>
-<label class="file-label" for="import-file">Scegli il file del portafoglio</label><input id="import-file" type="file">
+<label class="file-label" for="import-file">Scegli il file JSON del portafoglio o del rapporto</label><input id="import-file" type="file">
 <details id="paste-import"><summary>Incolla il contenuto JSON</summary>
 <label for="snapshot-text">Testo del file</label><textarea id="snapshot-text" spellcheck="false" autocapitalize="none" autocomplete="off" autocorrect="off"></textarea>
 <button type="button" id="import-text">Importa testo</button></details>
@@ -27,14 +27,14 @@
   const input=get('snapshot-text'), file=get('import-file'), button=get('import-text'), status=get('import-status');
   const draftKey='tr-segnali-import-draft';
   let busy=false;
-  const when=t=>new Date(t).toLocaleString('it-IT',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
+  const when=t=>new Date(t).toLocaleString('it-IT',{timeZone:'Europe/Rome',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
   function show(message){
     status.textContent=message;
     status.scrollIntoView({block:'nearest'});
   }
   function storeDraft(){
     try{
-      if(input.value && input.value.length<=500000)sessionStorage.setItem(draftKey,input.value);
+      if(input.value && input.value.length<=1200000)sessionStorage.setItem(draftKey,input.value);
       else sessionStorage.removeItem(draftKey);
     }catch{}
   }
@@ -52,7 +52,7 @@
     control.after(status);
     status.setAttribute('aria-busy','true');
     button.disabled=file.disabled=true;
-    show('Lettura del portafoglio in corso…');
+    show('Lettura del file JSON in corso…');
     const controller=new AbortController();
     let timer;
     try{
@@ -60,10 +60,18 @@
         timer=setTimeout(()=>{controller.abort();reject(Error('Il salvataggio non è stato confermato. Riprova oppure usa Aggiorna app.'));},8000);
       });
       const work=async()=>{
-        const {persistPortfolio}=await import('./import-portfolio.mjs?v=import3');
+        const {persistPortfolio}=await import('./import-portfolio.mjs?v=report-import4');
         return persistPortfolio(value,controller.signal);
       };
-      const {changed,current,same}=await Promise.race([work(),stop]);
+      const result=await Promise.race([work(),stop]);
+      if(result.kind==='report'){
+        input.value='';storeDraft();
+        document.dispatchEvent(new CustomEvent('report-imported'));
+        show(result.updated?'Rapporto importato. Apri Rialloca per leggere la revisione del '+when(result.asOf)+' (Roma).':
+          'È già presente il rapporto del '+when(result.currentAsOf)+' (Roma). Apri Rialloca per leggerlo.');
+        return;
+      }
+      const {changed,current,same}=result;
       const prefix=changed?'Portafoglio importato. ':same?'Questo portafoglio è già presente. ':'Sul dispositivo è già presente un aggiornamento di pari data o più recente. ';
       input.value='';storeDraft();
       document.dispatchEvent(new CustomEvent('portfolio-imported',{detail:current}));
@@ -87,4 +95,4 @@
   };
 })();
 </script>
-<script type="module" src="app.mjs?v=20261209-report1"></script></body></html>
+<script type="module" src="app.mjs?v=20261210-import4"></script></body></html>

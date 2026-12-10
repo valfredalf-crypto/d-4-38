@@ -99,15 +99,19 @@ export async function receiveTransfer(m,{preview=false}={}){
 }
 
 const reportKey='latest-full-report',reportPending='private-report-transfer',archiveKey='archived-portfolio';
-async function reportTransaction(fn){
- const db=await open();
+async function reportTransaction(fn,signal){
+ const db=await open(signal);
  return new Promise((resolve,reject)=>{
   const tx=db.transaction('state','readwrite'),st=tx.objectStore('state');
   const report=st.get(reportKey),pending=st.get(reportPending),latest=st.get('latest'),archived=st.get(archiveKey);
+  const cancel=()=>{try{tx.abort();}catch{}};
+  signal?.addEventListener('abort',cancel,{once:true});
+  if(signal?.aborted)cancel();
+  const close=()=>{signal?.removeEventListener('abort',cancel);db.close();};
   let value,issue;
   archived.onsuccess=()=>{try{value=fn(st,report.result,pending.result,latest.result,archived.result);}catch(error){issue=error;tx.abort();}};
-  tx.oncomplete=()=>{db.close();resolve(value);};
-  tx.onabort=tx.onerror=()=>{db.close();reject(issue||tx.error||Error('Archivio del rapporto non disponibile'));};
+  tx.oncomplete=()=>{close();resolve(value);};
+  tx.onabort=tx.onerror=()=>{close();reject(issue||tx.error||Error('Archivio del rapporto non disponibile'));};
  });
 }
 export async function getReportData(){
@@ -115,20 +119,21 @@ export async function getReportData(){
   pending:pending?{received:pending.received,total:pending.count,generatedAt:pending.reportAt,expired:Date.now()-pending.at>86400000}:null}));
 }
 const newerSnapshot=(s,old)=>!old||s.source.collectedAt>old.source.collectedAt||s.source.collectedAt===old.source.collectedAt&&s.generatedAt>old.generatedAt;
-function saveBundle(st,bundle,latest,archived){
+function saveBundle(st,bundle,latest,archived,pending){
  if(bundle.snapshot&&newerSnapshot(bundle.snapshot,latest))st.put(bundle.snapshot,'latest');
  const old=bundle.archivedSnapshot;
  if(old&&(!archived||newerSnapshot(old,archived)))st.put(old,archiveKey);
  const saved={...bundle,receivedAt:Date.now(),importedOnDevice:true};
- st.put(saved,reportKey);st.delete(reportPending);
+ st.put(saved,reportKey);
+ if(!pending || pending.reportAt<=bundle.report.asOf)st.delete(reportPending);
  return {updated:true,reportAt:bundle.report.asOf,snapshotUpdated:!!bundle.snapshot&&newerSnapshot(bundle.snapshot,latest)};
 }
-export async function saveReportBundle(bundle){
+export async function saveReportBundle(bundle,{signal}={}){
  await validateReportBundle(bundle);
  return reportTransaction((st,report,pending,latest,archived)=>{
-  if(report?.report?.asOf>=bundle.report.asOf)return {ignored:true};
-  return saveBundle(st,bundle,latest,archived);
- });
+  if(report?.report?.asOf>=bundle.report.asOf)return {ignored:true,currentAsOf:report.report.asOf};
+  return saveBundle(st,bundle,latest,archived,pending);
+ },signal);
 }
 export async function receiveReportTransfer(m){
  checkReportPart(m);
@@ -146,6 +151,6 @@ export async function receiveReportTransfer(m){
  const bundle=await restoreReport(m,staged.parts);
  return reportTransaction((st,report,pending,latest,archived)=>{
   if(pending?.sha256!==m.sha256||report?.report?.asOf>=m.reportAt)return {ignored:true};
-  return saveBundle(st,bundle,latest,archived);
+  return saveBundle(st,bundle,latest,archived,pending);
  });
 }

@@ -167,40 +167,67 @@ test('a successful native read with unattested pagination enables only the obser
  f.ctx.prefVisiblePanel=()=>{throw Error('must not inspect DOM on auth failure');};
  await assert.rejects(f.ctx.prefListForObservation(),/authentication required/);
 });
-test('the real native widgetWatchlist card yields an explicitly incomplete visible sample in both builds',()=>{
+function nativePanelFixture(script){
+ const begin=script.indexOf('  let prefPanelEpoch = 0, prefCatalogLoad = null;');
+ const end=script.indexOf('  async function wlReq(',begin);
+ assert.ok(begin>0 && end>begin);
+ const rect=(top,bottom)=>({left:1300,right:1815,top,bottom,width:515,height:bottom-top});
+ const element=(top,bottom)=>({nodeType:1,isConnected:true,parentElement:null,hidden:false,
+  getClientRects:()=>[{}],getBoundingClientRect:()=>rect(top,bottom),
+  closest(selector){return selector.startsWith('[hidden]') && this.hidden?this:null;},
+  contains(other){return other===this;},getAttribute:()=>null});
+ const items=Array.from({length:20},(_,i)=>Object.assign(element(60+i*30,80+i*30),{
+  isin:'IE'+String(i).padStart(9,'0')+'0',innerText:'Instrument '+i,
+  getAttribute(name){return name==='data-isin'?this.isin:null;}
+ }));
+ const heading=Object.assign(element(10,40),{innerText:'Preferiti'});
+ const card=Object.assign(element(0,900),{forbidden:false,
+  contains(other){return other===this||other===heading||items.includes(other);},
+  querySelector(){return this.forbidden?{}:null;},querySelectorAll(selector){
+   if(selector==='h1.typography.widgetTitle'||selector.startsWith('h1,h2,'))return [heading];
+   if(selector==='[data-isin],a[href]')return items;
+   return [];
+  }});
+ const cards=[card];
+ const document={hidden:false,querySelectorAll(selector){
+  if(selector==='.widget-container.widget-container--has-flush.widgetWatchlist')return cards;
+  return []; // The observed page has no legacy .widgetContainer region.
+ },getElementById:()=>null,elementFromPoint:()=>null}; // offscreen/pointer hit-test unavailable
+ const ctx=vm.createContext({document,location:{origin:'https://app.traderepublic.com',pathname:'/boards/example'},window:{},
+  prefSessionOK:()=>true,prefAuthBlocked:false,prefEmitterId:'test',prefAttested:null,prefLastSnapshot:null,
+  prefLista:async()=>{},getComputedStyle:e=>e.style || {visibility:'visible',display:'block',opacity:1},
+  innerWidth:1000,innerHeight:1000,URL,Date});
+ vm.runInContext(script.slice(begin,end),ctx);
+ return {ctx,card,cards,heading,items};
+}
+test('offscreen native widgetWatchlist yields an incomplete sample in both builds',()=>{
  for(const script of [source,iosSource]){
-  const start=script.indexOf('  let prefPanelEpoch = 0, prefCatalogLoad = null;');
-  const end=script.indexOf('  async function wlReq(',start);
-  assert.ok(start>0 && end>start);
-  const items=Array.from({length:20},(_,i)=>({
-   isin:'IE'+String(i).padStart(9,'0')+'0',innerText:'Instrument '+i,
-   getClientRects:()=>[{}],closest:()=>null,getBoundingClientRect:()=>({left:0,right:300,top:60+i*30,bottom:80+i*30}),
-   getAttribute(name){return name==='data-isin'?this.isin:null;},contains(other){return other===this;}
-  }));
-  const heading={innerText:'Preferiti',getClientRects:()=>[{}],closest:()=>null,
-   getBoundingClientRect:()=>({left:0,right:300,top:10,bottom:40}),contains(other){return other===this;}};
-  const card={getClientRects:()=>[{}],closest:()=>null,getAttribute:()=>null,
-   getBoundingClientRect:()=>({left:0,right:300,top:0,bottom:900}),contains(other){return other===this||other===heading||items.includes(other);},
-   querySelector(selector){return null;},querySelectorAll(selector){
-    if(selector==='h1.typography.widgetTitle'||selector.startsWith('h1,h2,'))return [heading];
-    if(selector==='[data-isin],a[href]')return items;
-    return [];
-   }};
-  const document={hidden:false,querySelectorAll(selector){
-   if(selector==='.widget-container.widget-container--has-flush.widgetWatchlist')return [card];
-   return []; // The observed page has no legacy .widgetContainer region.
-  },getElementById:()=>null,elementFromPoint(_x,y){
-   return items.find(item=>{const b=item.getBoundingClientRect();return b.top<=y&&y<=b.bottom;})||
-    (10<=y&&y<=40?heading:card);
-  }};
-  const ctx=vm.createContext({document,location:{origin:'https://app.traderepublic.com',pathname:'/boards/example'},
-   prefSessionOK:()=>true,prefAuthBlocked:false,prefEmitterId:'test',prefAttested:null,prefLastSnapshot:null,
-   prefLista:async()=>{},getComputedStyle:()=>({visibility:'visible',display:'block',opacity:1}),innerWidth:1000,innerHeight:1000,URL,Date});
-  vm.runInContext(script.slice(start,end),ctx);
-  const sample=ctx.prefVisiblePanel();
+  const {ctx}=nativePanelFixture(script),sample=ctx.prefVisiblePanel();
   assert.ok(sample);assert.equal(sample.items.length,20);
   assert.equal(sample.visibleSample,true);assert.equal(sample.completa,false);
   assert.equal(sample.total,null);assert.equal(sample.pages,null);
-  heading.innerText='Screener';assert.equal(ctx.prefVisiblePanel(),null);
+  const diag=ctx.window.__trsortPrefPanelStatus();
+  assert.equal(diag.version,'5.4.12');assert.equal(diag.stage,'visible_sample');
+  assert.equal(diag.cardNodes,1);assert.equal(diag.members,20);
+  assert.equal(JSON.stringify(diag).includes('IE000'),false); // diagnostics contain no identity
+ }
+});
+test('native panel rejects hidden, detached, ambiguous and forbidden cards',()=>{
+ for(const script of [source,iosSource]){
+  const f=nativePanelFixture(script);
+  f.card.hidden=true;assert.equal(f.ctx.prefVisiblePanel(),null);
+  assert.equal(f.ctx.window.__trsortPrefPanelStatus().stage,'native_card_not_rendered');
+  f.card.hidden=false;f.card.isConnected=false;assert.equal(f.ctx.prefVisiblePanel(),null);
+  f.card.isConnected=true;f.card.style={visibility:'visible',display:'none',opacity:1};assert.equal(f.ctx.prefVisiblePanel(),null);
+  delete f.card.style;f.card.parentElement={nodeType:1,parentElement:null,style:{visibility:'visible',display:'none',opacity:1}};
+  assert.equal(f.ctx.prefVisiblePanel(),null);
+  f.card.parentElement=null;
+  f.cards.push(f.card);
+  assert.equal(f.ctx.prefVisiblePanel(),null);
+  assert.equal(f.ctx.window.__trsortPrefPanelStatus().stage,'ambiguous_native_cards');
+  f.cards.pop();f.card.forbidden=true;assert.equal(f.ctx.prefVisiblePanel(),null);
+  assert.equal(f.ctx.window.__trsortPrefPanelStatus().stage,'forbidden_widget');
+  f.card.forbidden=false;f.heading.innerText='Screener';assert.equal(f.ctx.prefVisiblePanel(),null);
+  assert.equal(f.ctx.window.__trsortPrefPanelStatus().stage,'native_title_not_exact');
  }
 });

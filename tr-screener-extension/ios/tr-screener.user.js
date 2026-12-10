@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.4.11
+// @version      5.4.12
 // @description  Screener Trade Republic per azioni ed ETF con netti attesi, rialzi osservati e schede Algsto storiche per azioni, ETF e crypto.
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -9237,56 +9237,91 @@
   // An authenticated list response can lack its pagination contract. We may
   // still report individual members whose identity is visible in the official
   // widget. This function is not used by the importer or the ownership ledger.
-  function prefVisiblePanel() {
-    if (!prefSessionOK() || prefAuthBlocked || document.hidden ||
-        location.origin !== 'https://app.traderepublic.com' || !/^\/boards\/[A-Za-z0-9_-]+\/?$/.test(location.pathname)) return null;
-    const named = value => /^\s*(preferiti|favou?rites?)\s*$/i.test(value || '');
-    const regions = '.widgetContainer__content,section,[role="region"],[role="group"],[role="list"],[role="table"],[role="grid"]';
-    const headings = 'h1,h2,h3,h4,h5,h6,header,[role="heading"]';
-    const visible = e => {
+  // The exact native card is allowed outside the viewport: the 20-item
+  // watchlist may scroll horizontally or vertically in its own container.
+  // The generic-region fallback retains its stricter hit-test below.
+  function prefPanelInspect() {
+    const status={version:'5.4.12',mode:null,cardNodes:0,renderedCards:0,exactTitles:0,
+      memberCandidates:0,members:0,stage:'start'};
+    const done=(stage,sample=null)=>({status:{...status,stage},sample});
+    if (!prefSessionOK() || prefAuthBlocked) return done('session_unavailable');
+    if (document.hidden || location.origin !== 'https://app.traderepublic.com' ||
+        !/^\/boards\/[A-Za-z0-9_-]+\/?$/.test(location.pathname)) return done('board_inactive');
+    const named=value=>/^\s*(preferiti|favou?rites?)\s*$/i.test(value || '');
+    const regions='.widgetContainer__content,section,[role="region"],[role="group"],[role="list"],[role="table"],[role="grid"]';
+    const headings='h1,h2,h3,h4,h5,h6,header,[role="heading"]';
+    const rendered=e=>{
+      if (!e?.isConnected || !e.getClientRects().length || e.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
+      const rect=e.getBoundingClientRect();
+      if (!(rect.width>0 && rect.height>0)) return false;
+      for(let node=e;node?.nodeType===1;node=node.parentElement){
+        const style=getComputedStyle(node);
+        if (style.display==='none' || style.visibility!=='visible' || Number(style.opacity)===0) return false;
+      }
+      return true;
+    };
+    const visible=e=>{
       if (!e?.getClientRects().length || e.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
-      const style = getComputedStyle(e);
-      if (style.visibility !== 'visible' || style.display === 'none' || Number(style.opacity) === 0) return false;
-      const b = e.getBoundingClientRect();
-      const left = Math.max(0, b.left), right = Math.min(innerWidth, b.right);
-      const top = Math.max(0, b.top), bottom = Math.min(innerHeight, b.bottom);
-      if (left >= right || top >= bottom) return false;
-      const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      const style=getComputedStyle(e);
+      if (style.visibility!=='visible' || style.display==='none' || Number(style.opacity)===0) return false;
+      const b=e.getBoundingClientRect();
+      const left=Math.max(0,b.left),right=Math.min(innerWidth,b.right);
+      const top=Math.max(0,b.top),bottom=Math.min(innerHeight,b.bottom);
+      if (left>=right || top>=bottom) return false;
+      const hit=document.elementFromPoint((left+right)/2,(top+bottom)/2);
       return hit && e.contains(hit);
     };
-    const exactLabel = e => named(e.getAttribute('aria-label')) ||
-      named((e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => document.getElementById(id)?.innerText || '').join(' '));
-    // The native watchlist card is a widget-container (not widgetContainer).
-    // Prefer its exact structure so a nested generic region cannot hide members.
-    const cards = [...document.querySelectorAll('.widget-container.widget-container--has-flush.widgetWatchlist')]
-      .filter(e => visible(e) && [...e.querySelectorAll('h1.typography.widgetTitle')]
-        .some(h => visible(h) && named(h.innerText)));
-    const matches = cards.length ? cards : [...document.querySelectorAll(regions)].filter(e => visible(e) && (exactLabel(e) ||
-      [...e.querySelectorAll(headings)].some(h => h.closest(regions) === e && visible(h) && named(h.innerText))));
-    const panels = cards.length ? cards : matches.filter(e => !matches.some(other => other !== e && e.contains(other)));
-    if (panels.length !== 1) return null;
-    const panel = panels[0];
-    if (panel.querySelector('input[type="password"],input[type="tel"],.widgetScreener,.brokeragePortfolioView') ||
-        [...panel.querySelectorAll(headings)].some(h => visible(h) && /^\s*(portafoglio|screener|saldo|ordini|conto titoli|portfolio|balance|orders)\s*$/i.test(h.innerText))) return null;
-    const members = new Map(), validIsin = s => /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(s || '');
-    for (const e of panel.querySelectorAll('[data-isin],a[href]')) {
-      if (!visible(e)) continue;
-      const link = e.closest('a[href]');
-      let linked = null;
-      if (link) {
-        const url = new URL(link.href, location.origin);
-        if (url.origin !== location.origin) continue;
-        linked = url.pathname.split('/').filter(Boolean).at(-1);
-      }
-      const explicit = e.getAttribute('data-isin'), isin = explicit || linked;
-      if (!validIsin(isin) || validIsin(linked) && explicit && explicit !== linked) continue;
-      const name = (e.getAttribute('aria-label') || link?.getAttribute('aria-label') || e.innerText || '').split('\n')[0].trim();
-      members.set(isin, {isin, name:name || isin});
+    const exactLabel=e=>named(e.getAttribute('aria-label')) ||
+      named((e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id=>document.getElementById(id)?.innerText || '').join(' '));
+    const nativeCards=[...document.querySelectorAll('.widget-container.widget-container--has-flush.widgetWatchlist')];
+    status.cardNodes=nativeCards.length;
+    let panels,shown;
+    if(nativeCards.length){
+      status.mode='native';
+      const active=nativeCards.filter(rendered);
+      status.renderedCards=active.length;
+      if(active.length!==1) return done(active.length?'ambiguous_native_cards':'native_card_not_rendered');
+      const titles=[...active[0].querySelectorAll('h1.typography.widgetTitle')].filter(e=>rendered(e) && named(e.innerText));
+      status.exactTitles=titles.length;
+      if(titles.length!==1) return done('native_title_not_exact');
+      panels=active;shown=rendered;
+    }else{
+      status.mode='generic';
+      const matches=[...document.querySelectorAll(regions)].filter(e=>visible(e) && (exactLabel(e) ||
+        [...e.querySelectorAll(headings)].some(h=>h.closest(regions)===e && visible(h) && named(h.innerText))));
+      panels=matches.filter(e=>!matches.some(other=>other!==e && e.contains(other)));
+      if(panels.length!==1) return done(panels.length?'ambiguous_generic_panels':'generic_panel_not_found');
+      shown=visible;
     }
-    if (!members.size) return null;
-    return {id:'panel-'+prefEmitterId+'-'+prefPanelEpoch, nome:'Preferiti', visibleSample:true, completa:false,
-      items:[...members.values()], total:null, pages:null, checkedAt:Date.now()};
+    const panel=panels[0];
+    if(panel.querySelector('input[type="password"],input[type="tel"],.widgetScreener,.brokeragePortfolioView') ||
+       [...panel.querySelectorAll(headings)].some(h=>shown(h) && /^\s*(portafoglio|screener|saldo|ordini|conto titoli|portfolio|balance|orders)\s*$/i.test(h.innerText)))
+      return done('forbidden_widget');
+    const members=new Map(),validIsin=s=>/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(s || '');
+    const candidates=[...panel.querySelectorAll('[data-isin],a[href]')];
+    status.memberCandidates=candidates.length;
+    for(const e of candidates){
+      if(!shown(e))continue;
+      const link=e.closest('a[href]');
+      let linked=null;
+      if(link){
+        const url=new URL(link.href,location.origin);
+        if(url.origin!==location.origin)continue;
+        linked=url.pathname.split('/').filter(Boolean).at(-1);
+      }
+      const explicit=e.getAttribute('data-isin'),isin=explicit || linked;
+      if(!validIsin(isin) || validIsin(linked) && explicit && explicit!==linked)continue;
+      const name=(e.getAttribute('aria-label') || link?.getAttribute('aria-label') || e.innerText || '').split('\n')[0].trim();
+      members.set(isin,{isin,name:name || isin});
+    }
+    status.members=members.size;
+    if(!members.size)return done('no_rendered_members');
+    return done('visible_sample',{id:'panel-'+prefEmitterId+'-'+prefPanelEpoch,nome:'Preferiti',visibleSample:true,completa:false,
+      items:[...members.values()],total:null,pages:null,checkedAt:Date.now()});
   }
+  function prefVisiblePanel() { return prefPanelInspect().sample; }
+  // Counts and decision stage only: no ISIN, list ID or account data.
+  window.__trsortPrefPanelStatus=()=>prefPanelInspect().status;
   async function prefListForObservation() {
     try { return await prefLista(); }
     catch (error) {
@@ -11396,7 +11431,7 @@ const ALGSTO_ENGINE = (() => {
   addEventListener('hashchange',algUiTick);
   let algUiLastError=null,algUiLastTick=null;
   setInterval(()=>{try{algUiTick();algUiLastError=null;}catch(error){algUiLastError=String(error?.message||error).slice(0,180);}finally{algUiLastTick=Date.now();}},1000);
-  window.__trsortAlgstoMountStatus=()=>({version:'5.4.11',path:algBoardPath(),hidden:document.hidden,
+  window.__trsortAlgstoMountStatus=()=>({version:'5.4.12',path:algBoardPath(),hidden:document.hidden,
     boardVisible:algBoardVisible(),loginVisible:algLoginVisible(),widgets:document.querySelectorAll('.widgetScreener').length,
     strips:document.querySelectorAll('.trsortAlgstoTabs').length,lastTick:algUiLastTick,lastError:algUiLastError});
   addEventListener('resize',()=>{if(algActive)algLayout();});

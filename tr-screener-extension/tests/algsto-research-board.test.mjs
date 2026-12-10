@@ -6,7 +6,7 @@ import {runInNewContext} from 'node:vm';
 const research='/boards/d3504da9-001b-436d-9bde-c070ac652639';
 const original='/boards/cdbb92c0-93ba-41cc-bb23-518c7a279cab';
 
-function boardTick(file,path,{widget=false,main=false,login=false}={}){
+function boardTick(file,path,{widget=false,main=false,login=null}={}){
   const source=readFileSync(new URL(file,import.meta.url),'utf8');
   const start=source.indexOf('  const ALG_LEGACY_BOARD_PATHS=');
   const end=source.indexOf('  function algFrontWidget(',start);
@@ -15,11 +15,16 @@ function boardTick(file,path,{widget=false,main=false,login=false}={}){
   assert.ok(start>0&&end>start&&tickStart>end&&tickEnd>tickStart);
   const mounts=[],requests=[];
   const screener={isConnected:true},host={isConnected:true};
+  const loginInput={isConnected:true,getClientRects:()=>login==='hidden'||login==='detached'?[]:[{width:120,height:30}]};
+  if(login==='detached')loginInput.isConnected=false;
   const document={hidden:false,
-    querySelectorAll(selector){return selector==='.widgetScreener'&&widget?[screener]:[];},
+    querySelectorAll(selector){
+      if(selector==='.widgetScreener')return widget?[screener]:[];
+      if(selector.startsWith('input[type=password]'))return login?[loginInput]:[];
+      return [];
+    },
     querySelector(selector){requests.push(selector);
       if(selector==='.widgetScreener')return widget?screener:null;
-      if(selector.startsWith('input[type=password]'))return login?{}:null;
       return selector==='main,[role=main]'&&main?host:null;}};
   const api=runInNewContext(source.slice(start,end)+source.slice(tickStart,tickEnd)+`
     let algActive=null;const algGroups=new WeakMap();
@@ -28,7 +33,8 @@ function boardTick(file,path,{widget=false,main=false,login=false}={}){
     function algFrontWidget(){return -1};
     function algRead(){return 'null'};
     ({tick:algUiTick,visible:algBoardVisible})`,
-    {location:{pathname:path,hash:''},document,mounts});
+    {location:{pathname:path,hash:''},document,mounts,
+      getComputedStyle:()=>({display:login==='display-none'?'none':'block',visibility:login==='visibility-hidden'?'hidden':'visible'})});
   api.tick();
   return {mounts,requests,visible:api.visible()};
 }
@@ -52,9 +58,15 @@ for(const file of ['../content.js','../ios/tr-screener.user.js']){
     assert.equal(noWidget.visible,false);
     assert.equal(noWidget.mounts.length,0);
 
-    const locked=boardTick(file,'/research/screener',{widget:true,main:true,login:true});
+    const locked=boardTick(file,'/research/screener',{widget:true,main:true,login:'visible'});
     assert.equal(locked.visible,false);
     assert.equal(locked.mounts.length,0);
+
+    for(const login of ['hidden','display-none','visibility-hidden','detached']){
+      const hidden=boardTick(file,'/research/screener',{widget:true,main:true,login});
+      assert.equal(hidden.visible,true,login);
+      assert.equal(hidden.mounts.length,1,login);
+    }
 
     const legacy=boardTick(file,original,{main:true});
     assert.equal(legacy.mounts.length,1);

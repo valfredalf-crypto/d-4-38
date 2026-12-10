@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.4.8
+// @version      5.4.9
 // @description  Screener Trade Republic per azioni ed ETF con netti attesi, rialzi osservati e schede Algsto storiche per azioni, ETF e crypto.
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -11087,7 +11087,13 @@ const ALGSTO_ENGINE = (() => {
   const ALG_HASH = {'#azioni-algsto':'stock','#etfalgsto':'etf'};
   const algBoardPath = () => location.pathname.replace(/\/$/,'');
   const ALG_LOGIN_FIELDS='input[type=password],input[type=tel],input[autocomplete=one-time-code]';
-  const algBoardVisible = () => !document.querySelector(ALG_LOGIN_FIELDS) &&
+  const algLoginVisible = () => [...document.querySelectorAll(ALG_LOGIN_FIELDS)].some(input => {
+    if(!input.isConnected)return false;
+    const style=getComputedStyle(input);
+    return style.display!=='none' && style.visibility==='visible' &&
+      [...input.getClientRects()].some(rect=>rect.width>0 && rect.height>0);
+  });
+  const algBoardVisible = () => !algLoginVisible() &&
     (ALG_LEGACY_BOARD_PATHS.has(algBoardPath()) || !!document.querySelector('.widgetScreener'));
   let algLastBoardPath;
   let algSeenHash = null, algFallback = null;

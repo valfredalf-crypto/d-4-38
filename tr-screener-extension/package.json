@@ -1,6 +1,6 @@
 {
   "name": "tr-screener-extension",
-  "version": "5.4.8",
+  "version": "5.4.9",
   "private": true,
   "description": "Trade Republic Chrome screener extension: conditional, unvalidated forecasts",
   "scripts": {

@@ -1,4 +1,6 @@
 import {commitMarketGeneration} from './mobile/segnali/market-generation.mjs';
+import {saveNativeIntradayCaptures} from './stable-intraday-retention.mjs';
+import {loadStableGrowthContext,filterStableMarket} from './stable-growth-filter.mjs';
 // Comparable, price-only one-year scenarios for the two authenticated desktop screens.
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -107,12 +109,13 @@ async function readReference(root,now){
   }
   return ref;
 }
-async function one(item,{wire,model,routes,stored,today,privateRows,targetRows}){
+async function one(item,{wire,model,routes,stored,today,privateRows,targetRows,intradayCaptures}){
   const {isin,assetType}=item, id=isin+'.TIB',old=stored[isin]?.assetType===assetType&&stored[isin]?.date===today&&stored[isin]?.curveVersion===2&&stored[isin]?.fits?stored[isin]:null;
   const [identity,intraday,tick,chart]=await Promise.all([old?old.identity:wire.get({type:'instrument',id:isin,jurisdiction:'IT'}),
     wire.get({type:'aggregateHistoryLight',id,range:'1d'}),wire.get({type:'ticker',id}),old?null:wire.get({type:'aggregateHistoryLight',id,range:'5y'})]);
   if(identity?.isin!==isin || (assetType==='stock' ? identity.typeId!=='stock' || identity.derivativeInfo :
       identity.typeId!=='fund' || identity.legalTypeId!=='FUND' || identity.fundInfo?.category!=='etf'))return null;
+  intradayCaptures?.push({isin,exchange:'TIB',currency:'EUR',requestId:id,identity,chart:intraday,receivedAt:clock()});
   const balancedInstrument=checkInstrument(identity,item);
   const now=clock(),proof=accountRoute(isin,routes[isin],now),listing=listedVenue(isin,proof,identity);
   const fits=old?.fits||candidateTermFits(model,isin,chart,now,assetType);
@@ -158,7 +161,7 @@ export async function refreshBalancedCandidates({root=nativeRoot()}={}){
   await fs.mkdir(d,{recursive:true,mode:0o700});
   const [ref,model,previous,priorObservations]=await Promise.all([readReference(root,at),modelApi(),read(file).catch(()=>null),read(path.join(d,'rank-observations.json')).catch(()=>null)]);
   const {picks,routes,scopeCounts,routedCounts,screenCoverage,sourceGroups,members}=selectCandidates(ref,at), stored=previous?.date===today?previous.rows:{};
-  const wire=new Wire(),observed=[],errors={},privateRows={},targetRows={},context={wire,model,routes,stored,today,privateRows,targetRows};let index=0,examined=0,held=null,heldCapture=null;
+  const wire=new Wire(),observed=[],errors={},privateRows={},targetRows={},intradayCaptures=[],context={wire,model,routes,stored,today,privateRows,targetRows,intradayCaptures};let index=0,examined=0,held=null,heldCapture=null;
   const examinedByType={stock:0,etf:0};
   try{
     await wire.ready();
@@ -167,9 +170,12 @@ export async function refreshBalancedCandidates({root=nativeRoot()}={}){
     if(result[0].status==='fulfilled')held=result[0].value;
   }catch(e){errors.market=String(e.message).slice(0,100);}
   finally{wire.close();}
+  let intradayRetention;
+  try { intradayRetention=await saveNativeIntradayCaptures(path.join(path.dirname(root),'mobile','private','stable-intraday-observations.json'),intradayCaptures,clock()); }
+  catch(e) { intradayRetention={status:'archive_unavailable',reason:String(e.message).slice(0,120)}; }
   const asOf=clock(),rows=observed.filter(r=>r.balancedEligible).sort((a,b)=>b.netEUR-a.netEUR||a.isin.localeCompare(b.isin));
   const rankingRows=latestObservations(priorObservations,observed,members,asOf);
-  const report={schema:1,rankSchema:2,asOf,scopeCounts,routedCounts,screenCoverage,examined,examinedByType,rows,rankingRows,sourceGroups,eligible:rows.length,errors,held,
+  const report={schema:1,rankSchema:2,asOf,scopeCounts,routedCounts,screenCoverage,examined,examinedByType,rows,rankingRows,sourceGroups,eligible:rows.length,errors,held,intradayRetention,
     reason:rows.length?'live_price_scenarios':!ref?'balanced_cache_unavailable':'no_eligible_alternative'};
   await write(file,{date:today,rows:stored});await write(path.join(d,'rank-observations.json'),{schema:1,asOf,rows:rankingRows});
   const targetData={schema:1,asOf,rows:targetRows},candidateData={schema:1,asOf,rows:privateRows};
@@ -192,7 +198,9 @@ export async function getBalancedCandidates({root=nativeRoot(),asOf=clock(),excl
   const excluded=new Set(excludeIsins);
   const days=horizonDays===90?91:horizonDays;
   const rows=r.rows.filter(x=>x.horizonDays===days&&!excluded.has(x.isin)&&validTime(x.quoteAt,asOf,BOOK)&&validTime(x.membershipAsOf,asOf,DAY)).map(x=>x.horizonDays===horizonDays?x:{...x,horizonDays});
-  return {...r,rows,eligible:rows.length};
+  const context=await loadStableGrowthContext(path.dirname(root),asOf);
+  const filtered=filterStableMarket({...r,rows,eligible:rows.length},context);
+  return {...filtered,eligible:filtered.rows.length};
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
   if(process.argv.length!==3||process.argv[2]!=='--refresh')throw Error('Uso: node balanced-candidates.mjs --refresh');

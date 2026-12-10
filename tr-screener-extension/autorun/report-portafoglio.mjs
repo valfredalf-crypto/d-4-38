@@ -1,3 +1,4 @@
+import {loadStableGrowthContext,emptyStableContext,filterStableSnapshot,stableFilterText} from './stable-growth-filter.mjs';
 import {randomUUID} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -43,10 +44,14 @@ export function formatProposalTerms(scenario,{compact=false}={}){
  });
 }
 
-export function formatPortfolioReport(snapshot,review,lastComplete=null){
- const at=review.asOf,positions=snapshot?.positions||[];
+export function formatPortfolioReport(snapshot,review,lastComplete=null,stableContext=null){
+ const at=review.asOf;stableContext??=emptyStableContext(at);const originalSnapshot=snapshot;snapshot=filterStableSnapshot(snapshot,stableContext);
+ // Keep separately dated archived comparisons readable in the text, never in the current export proposals.
+ for(const position of snapshot?.reallocation?.byPosition||[])for(const group of position.horizons||[]){const old=originalSnapshot?.reallocation?.byPosition?.find(p=>p.fromId===position.fromId)?.horizons?.find(g=>g.horizonDays===group.horizonDays)?.lastComparison;if(old&&comparisonArchiveTimeValid(old,at))group.lastComparison=structuredClone(old);}
+ const positions=snapshot?.positions||[];
  const output=['TR Segnali · Revisione del portafoglio',when(at)+' (Roma)',''];
  const add=(...lines)=>output.push(...lines);
+ add(stableFilterText(stableContext),'');
  if(!snapshot || !Array.isArray(snapshot.positions)){
   add('Snapshot del portafoglio indisponibile per questa revisione.',clean(review.summary));
  }else{
@@ -71,7 +76,7 @@ export function formatPortfolioReport(snapshot,review,lastComplete=null){
      .sort((a,b)=>b.incrementalEUR-a.incrementalEUR).filter(row=>{if(targets.has(row.toId))return false;targets.add(row.toId);return true;}).slice(0,3);
     add('',clean(p.name)+' ('+p.id+') · '+(rows.length?(reference?'Previsioni precedenti':group.decision==='conditional_review'?'Valuta il cambio':'Mantieni'):'Confronto indisponibile')+' · '+rows.length+' alternative.');
     if(!rows.length){add(clean(group?.reason||snapshot.reallocation?.scenarioCoverage?.reason||'Mancano dati confrontabili.'));continue;}
-    if(reference)add('Previsioni calcolate il '+when(reference.sampledAt)+' (Roma), con i prezzi originali indicati sotto. Quotazioni da aggiornare.');
+    if(reference)add('ARCHIVIO: queste alternative non sono proposte correnti e non hanno superato il filtro intraday di questa revisione.','Previsioni calcolate il '+when(reference.sampledAt)+' (Roma), con i prezzi originali indicati sotto. Quotazioni da aggiornare.');
     rows.forEach((r,i)=>{
      add((i+1)+'. '+clean(r.toName)+' ('+r.toId+'). '+(reference?'Vendita simulata: ':'Vendi ')+r.sellQty+' a '+eur(r.sellBidEUR)+' = '+eur(r.amountEUR)+'. '+(reference?'Acquisto simulato: ':'Acquista ')+r.buyQty+' a '+eur(r.buyAskEUR)+' = '+eur(r.buyValueEUR)+'.',
       '   Netto atteso sulla quota: mantenendo '+eur(r.holdNetEUR)+', cambiando '+eur(r.switchNetEUR)+', differenza '+eur(r.incrementalEUR)+'.',
@@ -112,7 +117,7 @@ export function formatPortfolioReport(snapshot,review,lastComplete=null){
  }
  if(lastComplete){
   add('','Ultima analisi completa',when(lastComplete.generatedAt)+' (Roma) · '+clean(lastComplete.id),
-   'In questo ciclo non è disponibile un confronto corrente. Le simulazioni seguenti usano il portafoglio osservato il '+when(lastComplete.source.collectedAt)+' e i prezzi alle ore indicate.');
+   'ARCHIVIO: queste simulazioni non sono proposte correnti e non hanno superato il filtro intraday di questa revisione. Usano il portafoglio osservato il '+when(lastComplete.source.collectedAt)+' e i prezzi alle ore indicate.');
   for(const position of lastComplete.reallocation.byPosition){
    for(const group of position.horizons){
     if(!group.scenarios?.length)continue;
@@ -130,9 +135,10 @@ export function formatPortfolioReport(snapshot,review,lastComplete=null){
  add('','TR Segnali · simulazione in sola lettura.');
  return output.join('\n')+'\n';
 }
-export async function writePortfolioReport(file,snapshot,review,lastComplete=null){
+export async function writePortfolioReport(file,snapshot,review,lastComplete=null,stableContext=null){
+ stableContext??=await loadStableGrowthContext(path.resolve(path.dirname(file),'../../..'),review.asOf);
  const tmp=file+'.'+randomUUID()+'.tmp';
- try{await fs.writeFile(tmp,formatPortfolioReport(snapshot,review,lastComplete),{mode:0o600,flag:'wx'});await fs.rename(tmp,file);}
+ try{await fs.writeFile(tmp,formatPortfolioReport(snapshot,review,lastComplete,stableContext),{mode:0o600,flag:'wx'});await fs.rename(tmp,file);}
  finally{await fs.rm(tmp,{force:true});}
 }
 if(process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url){

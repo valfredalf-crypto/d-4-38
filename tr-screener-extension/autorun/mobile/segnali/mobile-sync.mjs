@@ -1,3 +1,4 @@
+import {loadStableGrowthContext,filterStableSnapshot} from '../../stable-growth-filter.mjs';
 /** Single encrypted Web Push snapshot. Secrets and portfolio remain on the PC.
  * CLI: node mobile-sync.mjs <private-source.json> [private-push-directory]
  * Private source has observed positions, gross forecasts, explicit costs/tax,
@@ -170,12 +171,14 @@ export async function sendSnapshot(sourceFile,privatePushDirectory,{now=Date.now
   if(loaded.marketReady===false || (screenReport&&loaded.screenReport&&screenReport.asOf!==loaded.screenReport.asOf))
    return {status:'market_generation_pending',sent:0,nextAt:now+5000,channel:'segnali',deviceReceiptVerified:false};
   if(preparedSnapshot&&preparedSnapshot.source?.collectedAt!==sourceAt)return {status:'newer_source_available',sent:0,channel:'segnali',deviceReceiptVerified:false};
-  const summary=preparedSnapshot??summarize(source,now,screenReport===undefined?loaded.screenReport:screenReport,loaded);
+  const stableContext=await loadStableGrowthContext(path.dirname(root),now);
+  const summary=filterStableSnapshot(preparedSnapshot??summarize(source,now,screenReport===undefined?loaded.screenReport:screenReport,loaded),stableContext);
   const prepared=prepareSnapshotDelivery(summary),stateFile=path.join(cache,'segnali-mobile-sync-state.json');
   let state={};try{state=JSON.parse(await fs.readFile(stateFile,'utf8'));}catch(e){if(e.code!=='ENOENT')throw new Error('Stato sincronizzazione TR Segnali non leggibile: nessun invio');}
   const sameTarget=state.endpointHash===endpointHash;
   if(sameTarget && sourceAt<state.sourceAt)return {status:'older_source',sent:0,channel:'segnali',deviceReceiptVerified:false};
   const semantic={...prepared.snapshot,id:null,generatedAt:null,source:{...prepared.snapshot.source,collectedAt:null}};
+  if(semantic.stableGrowthFilter)semantic.stableGrowthFilter={...semantic.stableGrowthFilter,asOf:null,decisions:(semantic.stableGrowthFilter.decisions||[]).map(d=>({...d,receipt:d.receipt?{...d.receipt,evaluatedAt:null}:undefined}))};
   const contentHash=sha(JSON.stringify(semantic));
   const members=Object.fromEntries(summary.positions.map(p=>[sha(p.id),Number.isFinite(p.quantity)?sha(String(p.quantity)):null]));
   const membershipHash=sha(JSON.stringify(Object.keys(members).sort()));

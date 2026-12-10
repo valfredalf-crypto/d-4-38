@@ -1,3 +1,4 @@
+import {loadStableGrowthContext,filterStableMarket,filterStableSnapshot,filterStableReview,stableFilterText} from './stable-growth-filter.mjs';
 // Read-only portfolio review. The private snapshot and the full audit stay on this PC.
 import {previousCompleteAnalysis} from './mobile/segnali/last-complete-analysis.mjs';
 import {currentPortfolioCash} from './mobile/segnali/portfolio-cash.mjs';
@@ -79,7 +80,7 @@ export function reviewSwitches(snapshot,sourceAt,heldIds,screenIds,asOf){
   const risk=finite(row.holdP10EUR)&&finite(row.switchP10EUR)?' Decimo percentile sulla quota: mantieni '+euro(row.holdP10EUR)+', cambia '+euro(row.switchP10EUR)+'.':'';
   const quantity=row.quantityKnown?'':' Quantità vendibile da verificare.';
   const detail='Costi immediati nel calcolo '+euro(row.feesNowEUR)+'.'+risk+quantity+'\n'+formatProposalTerms(row,{compact:true}).join('\n');
-  result.push({brief:brief+' '+taxNote+' '+timing,detail});
+  result.push({toId:row.toId,brief:brief+' '+taxNote+' '+timing,detail});
  }
  return result;
 }
@@ -171,7 +172,7 @@ export async function buildReview({source,refs,market,markets,context,asOf,root,
   if(venue && fresh(observedAt,asOf,7*86400000)){
    detail+=' Riferimento Milano '+euro(venue.value)+' del '+timeRome(observedAt)+'; sede diversa da TIB.';
   }
-  positions.push({isin:p.id,name:tidy(p.name||p.id),action,detail,alternative,marketValueEUR:p.marketValueEUR,weightPct:weight*100,sourceScenario:candidate});
+  positions.push({stableTargetIds:[...choices.map(r=>r.toId),...(alternative?[alternative.toIsin]:[])],isin:p.id,name:tidy(p.name||p.id),action,detail,alternative,marketValueEUR:p.marketValueEUR,weightPct:weight*100,sourceScenario:candidate});
  }
  const datedNews=(Array.isArray(context?.items)?context.items:[]).filter(item=>{
    const t=typeof item.publishedAt==='number'?item.publishedAt:Date.parse(item.publishedAt);
@@ -202,18 +203,22 @@ export async function runReview({directory=nativeRoot,preview=false,now=Date.now
  ]);
  let snapshot=null;
  try{snapshot=JSON.parse(await fs.readFile(path.join(directory,'mobile','private','portfolio-snapshot.json'),'utf8'));}catch{}
- const asOf=now(),review=await buildReview({snapshot,source,refs,market,markets:{7:shortMarket,365:market},context,asOf,root,resolve:engine?.resolveRivaluta,readHeld:holding?.readHeldScenario});
- const previous=await previousCompleteAnalysis(directory,source,snapshot,asOf);
+ const asOf=now(),stableContext=await loadStableGrowthContext(directory,asOf);
+ const originalSnapshot=snapshot;
+ snapshot=filterStableSnapshot(snapshot,stableContext);
+ const filteredMarket=filterStableMarket(market,stableContext),filteredShort=filterStableMarket(shortMarket,stableContext);
+ const review=filterStableReview(await buildReview({snapshot,source,refs,market:filteredMarket,markets:{7:filteredShort,365:filteredMarket},context,asOf,root,resolve:engine?.resolveRivaluta,readHeld:holding?.readHeldScenario}),stableContext);
+ const previous=await previousCompleteAnalysis(directory,source,originalSnapshot,asOf);
  if(previous)review.summary+=' Nel rapporto trovi l’ultima analisi completa del '+timeRome(previous.generatedAt)+' (Roma).';
  const dir=path.join(directory,'mobile','private','revisioni-portafoglio');await fs.mkdir(dir,{recursive:true,mode:0o700});
  const file=path.join(dir,new Date(review.asOf).toISOString().replace(/:/g,'-')+'.json'),temp=file+'.'+process.pid+'.tmp';
  await fs.writeFile(temp,JSON.stringify(review),{mode:0o600});await fs.rename(temp,file);
  const reportFile=file.slice(0,-5)+'.txt';
- await writePortfolioReport(reportFile,snapshot,review,previous);
+ await writePortfolioReport(reportFile,originalSnapshot,review,previous,stableContext);
  const result=preview?{status:'preview',sent:0}:await (await import('./portfolio-review-push.mjs')).sendPortfolioReview({root,review,now:asOf});
  const archive=preview ? null : await mirrorVerifiedReport({nativeDirectory:directory,reportFile,slotAt:review.slotAt,asOf});
  let reportSync=null;
- if(!preview)try{reportSync=await syncPortfolioReport({nativeDirectory:directory,root,reportFile,slotAt:review.slotAt,asOf,snapshot,previous,archive});}
+ if(!preview)try{reportSync=await syncPortfolioReport({nativeDirectory:directory,root,reportFile,slotAt:review.slotAt,asOf,snapshot:originalSnapshot,previous,archive});}
  catch(error){reportSync={status:'failed',sent:0,deviceReceiptVerified:false,reason:tidy(error.message).slice(0,220)};}
  return {archive,reportSync,slotAt:review.slotAt,asOf,sourceAt:review.sourceAt,positions:review.positions.length,screens:review.screenCoverage,opportunities:review.opportunities.map(x=>({horizonDays:x.horizonDays,metric:x.metric,status:x.status,isin:x.isin})),news:review.news.length,status:result.status,sent:result.sent,delivery:result};
 }

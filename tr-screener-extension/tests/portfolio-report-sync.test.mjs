@@ -1,3 +1,4 @@
+import {stableFilterReceipt,emptyStableContext} from '../autorun/stable-growth-filter.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -19,7 +20,7 @@ async function fixture(t){
  const now=Date.now(),slotAt=now-now%1800000,asOf=now-10;
  const reportFile=path.join(reports,new Date(asOf).toISOString().replace(/:/g,'-')+'.txt');
  const text='TR Segnali · Revisione del portafoglio\n'+Array.from({length:2200},(_,i)=>'Posizione '+i+' '+sha('record'+i)).join('\n');
- await fs.writeFile(reportFile,text);await fs.writeFile(reportFile.replace(/\.txt$/,'.json'),JSON.stringify({asOf,slotAt}));
+ await fs.writeFile(reportFile,text);await fs.writeFile(reportFile.replace(/\.txt$/,'.json'),JSON.stringify({asOf,slotAt,stableGrowthFilter:stableFilterReceipt(emptyStableContext(asOf))}));
  const sub={endpoint:'https://push.invalid/private-test',keys:{auth:'fixture-auth',p256dh:'fixture-key'}};
  await fs.writeFile(path.join(cache,'push-iscritti.json'),JSON.stringify([sub]));
  await fs.writeFile(path.join(cache,'push-segnali-target.json'),JSON.stringify({channel:'segnali',verifiedBy:'user_device_id',endpointHash:sha(sub.endpoint)}));
@@ -69,4 +70,13 @@ test('delivery retries only unfinished parts, deduplicates accepted slot and nev
  const rerunAt=Math.min(f.asOf+5000,f.slotAt+1799999);
  const second=await syncPortfolioReport({...f,asOf:rerunAt,sendPush});assert.equal(second.status,'accepted_by_push_service');assert.equal(second.asOf,f.asOf);assert.equal(calls.filter(i=>i===0).length,1);assert.equal(calls.filter(i=>i===1).length,2);
  const count=calls.length,third=await syncPortfolioReport({...f,sendPush});assert.equal(third.status,'already_sent');assert.equal(calls.length,count);assert.equal(third.deviceReceiptVerified,false);
+});
+
+test('legacy report stays immutable and cannot start a new current proposal delivery',async t=>{
+ const f=await fixture(t);await fs.writeFile(f.reportFile.replace(/\.txt$/,'.json'),JSON.stringify({asOf:f.asOf,slotAt:f.slotAt}));
+ const first=await archivePortfolioBundle(f),original=await fs.readFile(first.file);let calls=0;
+ const result=await syncPortfolioReport({...f,sendPush:async()=>{calls++;return {ok:true,status:201};}});
+ assert.equal(result.status,'legacy_report_archived_only');assert.equal(calls,0);assert.deepEqual(await fs.readFile(first.file),original);
+ await fs.writeFile(path.join(f.privateRoot,'stable-growth-policy.json'),JSON.stringify({maxDrawdownPct:.5}));
+ const second=await archivePortfolioBundle(f);assert.equal(second.sha256,first.sha256);assert.deepEqual(await fs.readFile(first.file),original);
 });

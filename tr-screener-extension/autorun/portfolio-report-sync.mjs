@@ -1,3 +1,4 @@
+import {loadStableGrowthContext,filterStableSnapshot,STABLE_POLICY_VERSION} from './stable-growth-filter.mjs';
 // Full private report delivery. The Google Drive desktop mirror is read back;
 // its verification is distinct from cloud upload or receipt on the iPhone.
 import fs from 'node:fs/promises';
@@ -76,7 +77,17 @@ export async function archivePortfolioBundle({nativeDirectory,reportFile,slotAt,
   directory=await checkedDirectory(privateRoot).catch(()=>null);
   if(directory){const mirrored=await fs.readFile(path.join(directory,archiveName(slotAt)));if(!mirrored.equals(localText))throw Error('Rapporto Drive diverso dall’originale');}
  }
- const valid=usableSnapshot(snapshot,asOf),current=valid&&asOf-valid.source.collectedAt<=900000?valid:null;
+ const localFile=path.join(reports,stem+'.bundle.json');
+ let existing;try{existing=await fs.readFile(localFile);}catch(e){if(e.code!=='ENOENT')throw e;}
+ if(existing){
+  const saved=await validateReportBundle(JSON.parse(existing),asOf);
+  if(saved.report.slotAt!==slotAt||saved.report.asOf!==asOf||saved.report.sha256!==reportSha||saved.report.bytes!==localText.length||saved.report.text!==localText.toString('utf8'))throw Error('Bundle originale diverso dal rapporto della fascia');
+  if(directory){const dest=path.join(directory,saved.archive.companionName);try{await fs.writeFile(dest,existing,{flag:'wx',mode:0o600});}catch(e){if(e.code!=='EEXIST')throw e;}if(!(await fs.readFile(dest)).equals(existing))throw Error('Companion Drive già presente con contenuto diverso');}
+  return {bundle:saved,file:localFile,bytes:existing.length,sha256:sha(existing),mirrorVerified:!!directory};
+ }
+ const stableContext=await loadStableGrowthContext(nativeDirectory,asOf);
+ const valid=usableSnapshot(snapshot,asOf),currentRaw=valid&&asOf-valid.source.collectedAt<=900000?valid:null;
+ const current=currentRaw?filterStableSnapshot(currentRaw,stableContext):null;
  const candidates=[usableSnapshot(previous,asOf),await loadVerifiedReportArchive(nativeDirectory,asOf),current?null:valid].filter(Boolean);
  // Prefer the dated complete portfolio with known holdings over a partial capture.
  candidates.sort((a,b)=>Number(b.positions.every(p=>Number.isFinite(p.quantity)))-Number(a.positions.every(p=>Number.isFinite(p.quantity)))||
@@ -85,10 +96,10 @@ export async function archivePortfolioBundle({nativeDirectory,reportFile,slotAt,
  const bundle={schema:1,kind:'tr-portfolio-report-bundle-v1',report:{slotAt,asOf,text:localText.toString('utf8'),bytes:localText.length,sha256:reportSha},
   snapshot:current,archivedSnapshot:archived,archive:{status:directory?'local_mirror_verified':'drive_pending',cloudUploadVerified:false,
    folderId:'10-V62kebiPyVmDUF3EOhav0wx6P-GuIv',name:archiveName(slotAt),companionName:archiveName(slotAt).replace(/\.txt$/,'.json')},
-  accountStatus:current?'observed_recently':'fresh_portfolio_unavailable'};
+  accountStatus:current?'observed_recently':'fresh_portfolio_unavailable',stableGrowthFilter:{version:STABLE_POLICY_VERSION,currentProposalsFiltered:review.stableGrowthFilter?.version===STABLE_POLICY_VERSION&&review.stableGrowthFilter?.asOf===asOf,archivedProposalsAreNotCurrent:true}};
  await validateReportBundle(bundle,asOf);
- const raw=Buffer.from(JSON.stringify(bundle)),localFile=path.join(reports,stem+'.bundle.json');
- await writeJSON(localFile,bundle);
+ const raw=Buffer.from(JSON.stringify(bundle)),temp=localFile+'.'+randomUUID()+'.tmp';
+ try{await fs.writeFile(temp,raw,{mode:0o600,flag:'wx'});try{await fs.link(temp,localFile);}catch(e){if(e.code!=='EEXIST')throw e;if(!(await fs.readFile(localFile)).equals(raw))throw Error('Bundle originale già presente con contenuto diverso');}}finally{await fs.unlink(temp).catch(()=>{});}
  if(directory){
   const dest=path.join(directory,bundle.archive.companionName);
   try{await fs.writeFile(dest,raw,{flag:'wx',mode:0o600});}catch(e){if(e.code!=='EEXIST')throw e;}
@@ -118,7 +129,9 @@ export async function syncPortfolioReport(args){
   }
   if(state?.status==='accepted_by_push_service')return {...base,status:'already_sent',partsAccepted:state.next,partsExpected:state.messages.length,mirrorVerified:state.mirrorVerified};
   if(!state){
-   const prepared=await archivePortfolioBundle(args),wire=prepareReportDelivery(prepared.bundle,{now});
+   const prepared=await archivePortfolioBundle(args);
+   if(prepared.bundle.stableGrowthFilter?.version!==STABLE_POLICY_VERSION||prepared.bundle.stableGrowthFilter.currentProposalsFiltered!==true)return {...base,status:'legacy_report_archived_only',reason:'Rapporto conservato come storico; proposte correnti prive del filtro intraday.'};
+   const wire=prepareReportDelivery(prepared.bundle,{now});
    state={schema:1,recipient,slotAt,asOf,startedAt:now,mirrorVerified:prepared.mirrorVerified,sha256:wire.sha256,bytes:wire.bytes,
     messages:wire.messages,next:0,status:'prepared',snapshotId:prepared.bundle.snapshot?.id??null,archivedSnapshotId:prepared.bundle.archivedSnapshot?.id??null};
    await writeJSON(file,state);

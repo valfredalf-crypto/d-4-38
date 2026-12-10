@@ -11,7 +11,8 @@ const subscription=ep=>({endpoint:ep,keys:{p256dh:'SYNTHETIC_PUBLIC',auth:'SYNTH
 const config=()=>({channel:'segnali',verifiedBy:'user_device_id',endpointHash:sha(endpoint)});
 const source=()=>({source:{kind:'trade-republic-session',collectedAt:now,portfolioComplete:false,portfolioWidgetComplete:true,scope:'brokerage_visible_panel',quoteTimeKnown:false},positions:[{id:'TESTPOSITION',name:'Synthetic example',type:'etf',marketValueEUR:1000,quantity:10,costBasisKnown:false}],cashEUR:null,candidates:[],horizonDays:365});
 async function setup(t,{status=201,ok=true,fail=false}={}){
- const dir=await fs.mkdtemp(path.join(os.tmpdir(),'tr-segnali-test-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ const native=await fs.mkdtemp(path.join(os.tmpdir(),'tr-segnali-test-')),dir=path.join(native,'push');
+ await fs.mkdir(dir);t.after(()=>fs.rm(native,{recursive:true,force:true}));
  const cache=path.join(dir,'data/cache');await fs.mkdir(cache,{recursive:true});await fs.mkdir(path.join(dir,'lib'));await fs.writeFile(path.join(dir,'package.json'),JSON.stringify({type:'module'}));
  await fs.writeFile(path.join(cache,'push-iscritti.json'),JSON.stringify([subscription(other),subscription(endpoint),subscription(endpoint)]));
  await fs.writeFile(path.join(cache,'push-portafoglio.json'),'{INVALID AND MUST NEVER BE READ');
@@ -20,6 +21,19 @@ async function setup(t,{status=201,ok=true,fail=false}={}){
  const calls=path.join(dir,'calls.jsonl'),state=path.join(cache,'segnali-mobile-sync-state.json'),input=path.join(dir,'source.json');await fs.writeFile(input,JSON.stringify(source()));
  await fs.writeFile(path.join(dir,'lib/webpush.js'),`import fs from 'node:fs/promises';export async function sendPush(sub,message,keys,options){await fs.appendFile(${JSON.stringify(calls)},JSON.stringify({endpoint:sub.endpoint,message,options})+'\n');${fail?"throw Error('synthetic transport failure')":`return {ok:${ok},status:${status}}`};}`.replace("+'\n'", "+'\\n'"));
  return{dir,cache,calls,state,input};
+}
+async function writeStableEvidence(pushRoot,at,isins){
+ const step=5*60000,end=at-60000,first=end-312*step;
+ const prices=Array.from({length:313},(_,index)=>100*Math.pow(1.00005,index));
+ const bars=prices.slice(1).map((close,index)=>({startAt:first+index*step,endAt:first+(index+1)*step,
+  open:prices[index],high:close*1.00005,low:prices[index]*.99995,close}));
+ const rows=Object.fromEntries(isins.map(isin=>[isin,{schema:'tr-stable-intraday-v1',isin,exchange:'TIB',currency:'EUR',
+  source:'trade_republic',priceBasis:'trade_ohlc',cadenceMs:step,collectedAt:at-500,
+  calendar:{source:'exchange_calendar',exchange:'TIB',fromAt:first-step,toAt:at+3600000,
+   sessions:[{openAt:first-step,closeAt:at+3600000}]},bars}]));
+ const privateRoot=path.join(path.dirname(pushRoot),'mobile/private');
+ await fs.mkdir(privateRoot,{recursive:true});
+ await fs.writeFile(path.join(privateRoot,'stable-growth-evidence.json'),JSON.stringify({schema:1,rows}));
 }
 test('only the selected Segnali device receives one encrypted-message input, despite two registrations and duplicate',async t=>{
  const f=await setup(t),r=await sendSnapshot(f.input,f.dir,{now});assert.equal(r.status,'accepted_by_push_service');assert.equal(r.sent,1);assert.equal(r.lastHttp,201);assert.equal(r.deviceReceiptVerified,false);
@@ -91,6 +105,7 @@ test('selected device receives exact verified and current named-screen outcomes 
  const report={schema:1,asOf:now-1000,examined:3,screenCoverage:[{name:label,expected:45,received:30,selectedLive:3,membershipAsOf}],rows:[base,{...base,horizonDays:91},{...base,isin:'US9581021055',quoteAt:now-125000},
   {...base,isin:'DE000A0H08L5',sourceScreen:'Other'},{...base,isin:'IE00BP3QZB59',validation:'unavailable'}]};
  await fs.mkdir(path.join(f.cache,'balanced-candidates'));await fs.writeFile(path.join(f.cache,'balanced-candidates/screen-live.json'),JSON.stringify(report));
+ await writeStableEvidence(f.dir,now,[base.isin]);
  let r=await sendSnapshot(f.input,f.dir,{now});assert.equal(r.rankingsIncluded,2);assert.equal(r.sent,1);
  const msg=JSON.parse((await fs.readFile(f.calls,'utf8')).trim()).message,snapshot=JSON.parse(gunzipSync(Buffer.from(msg.data,'base64')));
  assert.deepEqual(snapshot.rankings.map(r=>[r.id,r.horizonDays,r.rank,r.netP90EUR,r.quoteAt]),[[base.isin,91,1,null,base.quoteAt],[base.isin,365,1,null,base.quoteAt]]);
@@ -110,10 +125,32 @@ test('quote-side refresh reuses the actual portfolio timestamp and delivers the 
  const at=now+10000,stock='Azioni selezione 2';
  const report={schema:1,asOf:at,examined:1,screenCoverage:[{name:stock,received:20,expected:40,selectedLive:1,membershipAsOf:now}],rows:[{isin:'US29084Q1004',name:'Sample',assetType:'stock',horizonDays:365,sourceScreen:stock,membershipAsOf:now,quoteAt:at,capitalEUR:5000,currency:'EUR',exchange:'TIB',venueVerified:true,validation:'scenario_only',incomeBasis:'price_only',bid:10,ask:10.2,netEUR:23,p10EUR:-12,probability:.61}]};
  const cache=path.join(push,'data/cache/balanced-candidates');await fs.mkdir(cache);await fs.writeFile(path.join(cache,'screen-live.json'),JSON.stringify(report));
+ await writeStableEvidence(push,at,['US29084Q1004']);
  const first=await updateScreenSnapshot(native,report,at);assert.equal(first.rankingsSent,1);assert.equal(first.sent,1);
  const s=JSON.parse(await fs.readFile(path.join(priv,'portfolio-snapshot.json')));assert.equal(s.rankings.length,1);assert.equal(s.generatedAt,at);assert.equal(s.source.collectedAt,now);
  assert.equal((await updateScreenSnapshot(native,report,at)).pushStatus,'unchanged');
  assert.equal((await updateScreenSnapshot(native,report,at+900001)).pushStatus,'source_expired');
+});
+
+test('main snapshot delivery without intraday evidence removes purchase proposals and rankings but preserves holdings',async t=>{
+ const f=await setup(t);
+ const asset=(id,grossReturnPct)=>({id,name:id,type:'stock',forecasts:[{horizonDays:365,asOf:now,validated:false,scenarios:[{grossReturnPct,grossIncomePct:0,probability:1}]}],
+  costs:{buyFeeEUR:0,sellFeeEUR:0,buySpreadPct:0,sellSpreadPct:0,source:'observed',asOf:now},
+  tax:{capitalGainsRate:.26,feesDeductible:false,annualHoldingRate:0,incomeRate:.26},risk:{annualVolatilityPct:20,sector:'broad',region:'global'}});
+ const s={source:{kind:'trade-republic-session',collectedAt:now,portfolioComplete:true},
+  positions:[{...asset('US29084Q1004',10),marketValueEUR:9000,quantity:90,unitCostBasisEUR:50,costBasisKnown:true}],
+  cashEUR:1000,candidates:[asset('IE00BK5BQT80',20)],horizonDays:365};
+ const prepared=summarize(s,now),original=structuredClone(prepared);
+ assert.ok(prepared.reallocation.proposals.length>0,'unfiltered fixture contains a proposed purchase');
+ assert.ok(prepared.rankings.length>0,'unfiltered fixture contains a ranked target');
+ await fs.writeFile(f.input,JSON.stringify(s));
+ const result=await sendSnapshot(f.input,f.dir,{now,preparedSnapshot:prepared});
+ assert.equal(result.status,'accepted_by_push_service');assert.equal(result.rankingsIncluded,0);
+ const calls=(await fs.readFile(f.calls,'utf8')).trim().split('\n').map(JSON.parse);
+ const delivered=JSON.parse(gunzipSync(Buffer.from(calls[0].message.data,'base64')));
+ assert.deepEqual(delivered.rankings,[]);assert.deepEqual(delivered.reallocation.proposals,[]);
+ assert.deepEqual(delivered.positions,original.positions);assert.equal(delivered.cashEUR,original.cashEUR);
+ assert.deepEqual(prepared,original,'filtering delivery does not mutate the source snapshot');
 });
 
 test('first funded delivery needs a live comparison, all five terms and observed cash',async()=>{

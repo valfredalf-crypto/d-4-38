@@ -1,3 +1,4 @@
+import {loadStableGrowthContext,filterStableReview} from './stable-growth-filter.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
@@ -135,6 +136,8 @@ async function writeJSON(file,data){
 }
 
 export async function sendPortfolioReview({root=process.env.TR_LIVE || 'C:/Users/utente/Documents/TR-Screener-Autorun/push',review,now=Date.now()}={}){
+ const stableContext=await loadStableGrowthContext(path.resolve(root,'..'),now);
+ review=filterStableReview(review,stableContext);
  const prepared=fitPortfolioReview(review,now),{report,positionsIncluded,positionsTotal,compact,payloadBytes}=prepared;
  const base={slotAt:report.slotAt,sent:0,positionsIncluded,positionsTotal,compact,payloadBytes,deviceReceiptVerified:false};
  if(now<report.slotAt || now>=report.slotAt+SLOT_MS)return {...base,status:'expired_slot'};

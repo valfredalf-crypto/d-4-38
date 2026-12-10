@@ -18,6 +18,44 @@ const pct = n => new Intl.NumberFormat('it-IT',{maximumFractionDigits:1}).format
 const finite=Number.isFinite;
 const tidy=s=>String(s||'').replace(/[\r\n\t]+/g,' ').trim();
 const fresh=(t,at,ttl)=>Number.isSafeInteger(t)&&t<=at+1000&&t>=at-ttl;
+/** A dated model reference, never a purchase list. The current stability filter is applied separately. */
+export function descriptiveTopFive(report,asOf){
+ const result={asOf:report?.asOf??null,capitalEUR:5000,horizonDays:365,scope:'descriptive_before_stability_filter',
+  purchaseEligible:false,rows:{etf:[],stock:[]},reason:null};
+ if(report?.schema!==1||!fresh(report.asOf,asOf,120000)||!Array.isArray(report.rows)){
+  result.reason='fresh_screen_live_unavailable';return result;
+ }
+ const seen={etf:new Set(),stock:new Set()};
+ for(const type of ['etf','stock']){
+  const rows=report.rows.filter(r=>r?.assetType===type&&r.horizonDays===365&&r.capitalEUR===5000&&
+   r.validation==='scenario_only'&&r.incomeBasis==='price_only'&&r.venueVerified===true&&
+   r.balancedEligible===true&&r.eligibleForPurchase===true&&r.exchange==='TIB'&&r.currency==='EUR'&&
+   typeof r.isin==='string'&&/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(r.isin)&&
+   finite(r.bid)&&r.bid>0&&finite(r.ask)&&r.ask>=r.bid&&fresh(r.quoteAt,asOf,120000)&&
+   fresh(r.membershipAsOf,asOf,86400000)&&finite(r.netEUR)&&r.netEUR>0&&
+   finite(r.p10EUR)&&r.p10EUR>=-5000&&finite(r.probability)&&r.probability>0&&r.probability<=1)
+   .sort((a,b)=>b.netEUR-a.netEUR||b.p10EUR-a.p10EUR||a.isin.localeCompare(b.isin));
+  for(const row of rows){
+   if(seen[type].has(row.isin))continue;
+   seen[type].add(row.isin);
+   result.rows[type].push({isin:row.isin,name:tidy(row.name||row.isin).slice(0,100),assetType:type,
+    rank:result.rows[type].length+1,capitalEUR:5000,horizonDays:365,netMeanEUR:row.netEUR,
+    netP10EUR:row.p10EUR,probabilityGain:row.probability,askEUR:row.ask,bidEUR:row.bid,
+    quoteAt:row.quoteAt,exchange:'TIB',currency:'EUR',modelStatus:'scenario_only',purchaseEligible:false,
+    purchaseReason:'Percorso stabile osservato a 12 e 24 ore non verificato'});
+   if(result.rows[type].length===5)break;
+  }
+ }
+ result.reason=result.rows.etf.length||result.rows.stock.length?'reference_only_not_purchase_eligible':'no_fresh_comparable_estimates';
+ return result;
+}
+async function loadDescriptiveTopFive(root,asOf){
+ try{
+  const file=path.join(root,'data','cache','balanced-candidates','screen-live.json');
+  if((await fs.stat(file)).size>8*1024*1024)throw Error('oversize');
+  return descriptiveTopFive(JSON.parse(await fs.readFile(file,'utf8')),asOf);
+ }catch{return descriptiveTopFive(null,asOf);}
+}
 function provenScreen(screen,label) {
  return screen && screen.verified===true && tidy(screen.name).toLowerCase()===label.toLowerCase() &&
    ((typeof screen.id==='string' && !!screen.id) || (screen.source==='authenticated_rendered_screen' && screen.uiEvidence?.at===screen.membershipAsOf)) && Array.isArray(screen.rows);
@@ -101,7 +139,7 @@ export function holdingChoices(snapshot,id,sourceAt,screenIds,asOf){
  return choices;
 }
 
-export async function buildReview({source,refs,market,markets,context,asOf,root,resolve,readHeld,snapshot}){
+export async function buildReview({source,refs,market,markets,context,asOf,root,resolve,readHeld,snapshot,referenceTopFive}){
  if(source?.source?.method==='passive_visible_dom')source={...source,...currentPortfolioCash(source,asOf)};
  const slotAt=asOf-asOf%HALF_HOUR;
  const sourceAt=source?.source?.collectedAt;
@@ -189,7 +227,8 @@ export async function buildReview({source,refs,market,markets,context,asOf,root,
   (held.some(p=>p.costBasisKnown!==true)?'Costo fiscale mancante per una o più vendite. ':'')+
   (news.length?'Notizie con fonte e data.':'Nessuna notizia recente verificata in questo ciclo.');
  const switches=reviewSwitches(snapshot,sourceAt,new Set(held.map(p=>p.id)),ids,asOf);
- return {slotAt,asOf,sourceAt:stamped?sourceAt:null,cashEUR:cash,positions,summary,coverage,news,screenCoverage,opportunities,switches,marketContext:context||null,portfolioFresh:recent};
+ return {slotAt,asOf,sourceAt:stamped?sourceAt:null,cashEUR:cash,positions,summary,coverage,news,screenCoverage,opportunities,switches,marketContext:context||null,portfolioFresh:recent,
+  referenceTopFive:referenceTopFive||descriptiveTopFive(null,asOf)};
 }
 export async function runReview({directory=nativeRoot,preview=false,now=Date.now}={}){
  const root=path.join(directory,'push');
@@ -203,9 +242,10 @@ export async function runReview({directory=nativeRoot,preview=false,now=Date.now
   import('./rivaluta-alternative.mjs').catch(()=>null),import('./balanced-holdings.mjs').catch(()=>null)
  ]);
  const asOf=now(),stableContext=await loadStableGrowthContext(directory,asOf);
+ const referenceTopFive=await loadDescriptiveTopFive(root,asOf);
  const snapshot=filterStableSnapshot(originalSnapshot,stableContext);
  const filteredMarket=filterStableMarket(market,stableContext),filteredShort=filterStableMarket(shortMarket,stableContext);
- const review=filterStableReview(await buildReview({snapshot,source,refs,market:filteredMarket,markets:{7:filteredShort,365:filteredMarket},context,asOf,root,resolve:engine?.resolveRivaluta,readHeld:holding?.readHeldScenario}),stableContext);
+ const review=filterStableReview(await buildReview({snapshot,source,refs,market:filteredMarket,markets:{7:filteredShort,365:filteredMarket},context,asOf,root,resolve:engine?.resolveRivaluta,readHeld:holding?.readHeldScenario,referenceTopFive}),stableContext);
  if(originalSnapshot){
   review.captureId=originalSnapshot.id;
   if(!reviewMatchesSnapshot(review,originalSnapshot))throw Error('Acquisizioni discordanti: revisione sospesa prima di inviare.');

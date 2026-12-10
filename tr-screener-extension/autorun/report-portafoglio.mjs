@@ -113,6 +113,17 @@ export function formatPortfolioReport(snapshot,review,lastComplete=null,stableCo
    }
    if(!rows.length)add('Nessuna stima comparabile disponibile.');
   }
+  const reference=review.referenceTopFive;
+  add('','Graduatoria descrittiva prima del filtro intraday · 1 anno · 5.000 € per investimento',
+   'Queste stime del modello non sono proposte di acquisto: crescita stabile osservata a 12 e 24 ore non verificata. La graduatoria corrente idonea all’acquisto resta quella filtrata sopra.');
+  for(const [type,category] of [['etf','ETF'],['stock','Azioni']]){
+   const rows=Array.isArray(reference?.rows?.[type])?reference.rows[type].slice(0,5):[];
+   add('Top '+category+' descrittiva · '+rows.length+' strumenti.'+(rows.length<5?' Campione inferiore a cinque per i controlli disponibili.':''));
+   for(const row of rows)add(row.rank+'. '+clean(row.name)+' ('+row.isin+') · netto medio atteso '+eur(row.netMeanEUR)+
+    ', decimo percentile '+eur(row.netP10EUR)+', probabilità simulata '+pct(row.probabilityGain)+
+    '. Lettera '+eur(row.askEUR)+' '+row.currency+' su '+row.exchange+' alle '+when(row.quoteAt)+' (Roma). '+clean(row.purchaseReason)+'.');
+  }
+  if(!reference?.rows?.etf?.length&&!reference?.rows?.stock?.length)add('Nessuna stima descrittiva con book e modello recenti in questo ciclo.');
   add('','Le graduatorie si riferiscono agli strumenti valutati delle schede ETF selezione 2 e Azioni selezione 2. Gli scenari di riallocazione usano lotti interi, prezzi dei titoli senza dividendi, ipotesi fiscale italiana del 26% e bollo annuo dello 0,2%. Nel confronto marginale sulla vendita parziale, la chiusura futura delle quote residue del titolo originario richiede un ordine in entrambi i casi. Il cambio include anche il costo di chiusura del nuovo titolo. La liquidità residua resta al valore nominale. Includere dividendi monetari e interessi potrebbe cambiare la classifica. Le stime dipendono dal modello e dai dati indicati.');
  }
  if(lastComplete){

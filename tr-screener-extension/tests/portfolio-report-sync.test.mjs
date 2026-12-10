@@ -27,14 +27,30 @@ async function fixture(t){
  await fs.writeFile(path.join(cache,'push-vapid.json'),'{}');
  return {nativeDirectory,root,cache,privateRoot,reports,now,slotAt,asOf,reportFile,text,snapshot:snapshot(asOf)};
 }
-test('full bundle preserves every report byte, original dates and bounded push fragments',async t=>{
+test('complete current portfolio omits redundant archive while preserving report and bounded fragments',async t=>{
  const f=await fixture(t),archived=snapshot(f.asOf-3600000,'historical');
  const result=await archivePortfolioBundle({...f,previous:archived});
- assert.equal(result.bundle.snapshot.generatedAt,f.asOf);assert.equal(result.bundle.archivedSnapshot.generatedAt,archived.generatedAt);
+ assert.equal(result.bundle.snapshot.generatedAt,f.asOf);assert.equal(result.bundle.archivedSnapshot,null);
  assert.equal(result.bundle.archive.status,'drive_pending');assert.equal(result.bundle.report.bytes,Buffer.byteLength(f.text));
  const wire=prepareReportDelivery(result.bundle,{now:f.now});assert.ok(wire.messages.length>2);
  for(const m of wire.messages){checkReportPart(m,f.now);assert.ok(Buffer.byteLength(JSON.stringify(m))<=3000);}
  assert.deepEqual(await restoreReport(wire.messages[0],wire.messages.map(m=>m.data)),result.bundle);
+});
+test('a partial current portfolio retains the complete dated archive',async t=>{
+ const f=await fixture(t),archived=snapshot(f.asOf-3600000,'historical');
+ f.snapshot.positions[0].quantity=null;
+ const result=await archivePortfolioBundle({...f,previous:archived});
+ assert.equal(result.bundle.snapshot?.source?.portfolioComplete,true);
+ assert.equal(result.bundle.archivedSnapshot?.id,archived.id);
+});
+test('a verified passive panel with quantities omits redundant archive without claiming account completeness',async t=>{
+ const f=await fixture(t),archived=snapshot(f.asOf-3600000,'historical');
+ f.snapshot.source={...f.snapshot.source,portfolioComplete:false,method:'passive_visible_dom',
+  scope:'brokerage_visible_panel',portfolioWidgetComplete:true};
+ const result=await archivePortfolioBundle({...f,previous:archived});
+ assert.equal(result.bundle.snapshot?.source?.portfolioComplete,false);
+ assert.equal(result.bundle.snapshot?.source?.portfolioWidgetComplete,true);
+ assert.equal(result.bundle.archivedSnapshot,null);
 });
 test('verified mirror archives immutable TXT plus companion JSON and detects tampering',async t=>{
  const f=await fixture(t),base=path.join(f.nativeDirectory,'Drive'),drive=path.join(base,'analisi portafoglio');await fs.mkdir(drive,{recursive:true});

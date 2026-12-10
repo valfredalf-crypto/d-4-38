@@ -98,7 +98,16 @@ export async function archivePortfolioBundle({nativeDirectory,reportFile,slotAt,
  // Prefer the dated complete portfolio with known holdings over a partial capture.
  candidates.sort((a,b)=>Number(b.positions.every(p=>Number.isFinite(p.quantity)))-Number(a.positions.every(p=>Number.isFinite(p.quantity)))||
   Number(!!b.reallocation?.byPosition?.some(p=>p.horizons?.some(h=>h.scenarios?.length)))-Number(!!a.reallocation?.byPosition?.some(p=>p.horizons?.some(h=>h.scenarios?.length)))||b.source.collectedAt-a.source.collectedAt);
- const archived=candidates.find(s=>s.id!==current?.id)||null;
+ // A verified, complete current portfolio already contains the holdings needed
+ // by the phone. Omit the large dated snapshot in this case: each push part is
+ // delivered independently by iOS, so unnecessary parts reduce reliability.
+ // Keep the archive when the current capture is partial or unavailable.
+ const source=current?.source;
+ const currentPanelVerified=source?.kind==='trade-republic-session'&&source.method==='passive_visible_dom'&&
+  source.scope==='brokerage_visible_panel'&&source.portfolioWidgetComplete===true;
+ const currentHoldingsVerified=!!current&&(source.portfolioComplete===true||currentPanelVerified)&&
+  Array.isArray(current.positions)&&current.positions.every(p=>Number.isFinite(p.quantity)&&p.quantity>0);
+ const archived=currentHoldingsVerified?null:candidates.find(s=>s.id!==current?.id)||null;
  const bundle={schema:1,kind:'tr-portfolio-report-bundle-v1',report:{slotAt,asOf,text:localText.toString('utf8'),bytes:localText.length,sha256:reportSha},
   snapshot:current,archivedSnapshot:archived,archive:{status:directory?'local_mirror_verified':'drive_pending',cloudUploadVerified:false,
    folderId:'10-V62kebiPyVmDUF3EOhav0wx6P-GuIv',name:archiveName(slotAt),companionName:archiveName(slotAt).replace(/\.txt$/,'.json')},

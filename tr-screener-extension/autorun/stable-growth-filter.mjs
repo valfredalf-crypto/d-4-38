@@ -6,6 +6,27 @@ export const STABLE_POLICY_VERSION='stable-observed-12h24h-v1';
 export const DEFAULT_STABLE_POLICY=Object.freeze({maxDrawdownPct:1,maxBarDropPct:.5,maxDrawdownEpisodes:2,episodeThresholdPct:.3,minSessionCoverage:.9,maxGapMs:900000,maxAgeMs:120000,cadenceMs:600000});
 const HOUR=3600000,finite=Number.isFinite,stamp=x=>Number.isSafeInteger(x)&&x>=1e12,hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const idOK=x=>typeof x==='string'&&/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(x);
+// Archive bars are genuine observations, not proof of their calendar or price
+// basis. Keep that distinction when wiring the archive into the normal reader.
+export function nativeObservationEvidence(row,isin){
+ if(!row||row.schema!=='tr-native-intraday-retention-v1'||row.isin!==isin||!idOK(isin)||row.exchange!=='TIB'||row.currency!=='EUR'||row.requestId!==isin+'.TIB'||row.source!=='Trade Republic aggregateHistoryLight 1d'||!stamp(row.receivedAt)||![60000,300000,600000].includes(row.cadenceMs)||!Array.isArray(row.bars))return null;
+ const receipts=Array.isArray(row.receipts)?row.receipts:[];
+ const receipt=receipts.findLast(r=>r?.requestId===row.requestId&&r.receivedAt===row.receivedAt&&/^[a-f0-9]{64}$/i.test(r.rawSha256||'')&&/^[a-f0-9]{64}$/i.test(r.identitySha256||''));
+ if(!receipt)return null;
+ return {schema:'tr-stable-intraday-v1',isin,exchange:row.exchange,currency:row.currency,source:'trade_republic',cadenceMs:row.cadenceMs,collectedAt:row.receivedAt,bars:row.bars,
+   // Never infer these from the first bar, expectedClosingTime, or another venue.
+   priceBasis:null,calendar:null,metadataStatus:'unverified_native_observations',
+   observationProvenance:{schema:row.schema,requestId:row.requestId,receivedAt:row.receivedAt,rawSha256:receipt.rawSha256,identitySha256:receipt.identitySha256}};
+}
+function observedDiagnostics(e,asOf){
+ const inputCount=Array.isArray(e?.bars)?e.bars.length:0;
+ const bars=inputCount<=3000&&Array.isArray(e?.bars)?e.bars.filter(b=>b&&stamp(b.startAt)&&stamp(b.endAt)&&b.endAt<=asOf):[];
+ const end=bars.length?Math.max(...bars.map(b=>b.endAt)):null;
+ return {source:e?.source??null,exchange:e?.exchange??null,currency:e?.currency??null,inputKind:e?.observationProvenance?'native_observations':'verified_evidence',
+  observations:bars.length,inputObservations:inputCount,collectedAt:e?.collectedAt??null,collectionAgeMs:stamp(e?.collectedAt)?asOf-e.collectedAt:null,lastBarAt:end,lastBarAgeMs:end===null?null:asOf-end,
+  calendarStatus:e?.calendar?'present_not_yet_validated':'missing',priceBasisStatus:['trade_ohlc','midpoint_ohlc'].includes(e?.priceBasis)?'present_not_yet_validated':'missing',
+  windows:[12,24].map(hours=>({hours,startAt:end===null?null:end-hours*HOUR,endAt:end,observations:end===null?0:bars.filter(b=>b.endAt>end-hours*HOUR).length,expectedObservations:null,coverage:null,maxMissingOpenMs:null,calendarVerified:false}))};
+}
 export function stablePolicy(raw={}){
  if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('Configurazione stabilità non valida');
  const p={...DEFAULT_STABLE_POLICY};
@@ -16,10 +37,19 @@ export function stablePolicy(raw={}){
 export function evaluateStableGrowth(e,{isin,exchange,currency='EUR',asOf,policy={}}={}){
  let p;try{p=stablePolicy(policy);}catch{return {eligible:false,status:'excluded',reason:'invalid_policy',policy:null,windows:[]};}
  const BAR=e?.cadenceMs;
- const base={eligible:false,status:'excluded',policy:p,version:STABLE_POLICY_VERSION,windows:[]};
+ const base={eligible:false,status:'excluded',policy:p,version:STABLE_POLICY_VERSION,windows:[],diagnostics:observedDiagnostics(e,asOf)};
  const no=reason=>({...base,reason});
  if(!stamp(asOf)||!idOK(isin)||!exchange||currency!=='EUR')return no('invalid_identity');
- if(e?.schema!=='tr-stable-intraday-v1'||e.isin!==isin||e.exchange!==exchange||e.currency!==currency||!['trade_republic','ls_exchange','yahoo_verified_listing'].includes(e.source)||!['trade_ohlc','midpoint_ohlc'].includes(e.priceBasis)||![300000,600000].includes(BAR)||BAR>p.cadenceMs)return no('missing_verified_intraday');
+ if(!e)return no('series_absent');
+ if(e.schema!=='tr-stable-intraday-v1')return no('invalid_intraday_schema');
+ if(e.isin!==isin||e.exchange!==exchange||e.currency!==currency)return no('intraday_identity_mismatch');
+ if(!['trade_republic','ls_exchange','yahoo_verified_listing'].includes(e.source))return no('unverified_source');
+ if(!Array.isArray(e.bars)||!e.bars.length)return no('series_absent');
+ const missingMetadata=[];
+ if(!['trade_ohlc','midpoint_ohlc'].includes(e.priceBasis))missingMetadata.push('price_basis');
+ if(!e.calendar)missingMetadata.push('calendar');
+ if(missingMetadata.length)return {...no('missing_verified_metadata'),diagnostics:{...base.diagnostics,missingMetadata}};
+ if(![300000,600000].includes(BAR)||BAR>p.cadenceMs)return no('unsupported_native_cadence');
  if(!stamp(e.collectedAt)||e.collectedAt>asOf||asOf-e.collectedAt>p.maxAgeMs)return no('stale_collection');
  const c=e.calendar;
  if(c?.source!=='exchange_calendar'||c.exchange!==exchange||!stamp(c.fromAt)||!stamp(c.toAt)||c.toAt<asOf||c.fromAt>asOf-24*HOUR||!Array.isArray(c.sessions)||!c.sessions.length||c.sessions.length>128||c.sessions.some(s=>!s||typeof s!=='object')||asOf-c.fromAt>7*24*HOUR||c.toAt-asOf>7*24*HOUR)return no('unverified_calendar');
@@ -41,13 +71,15 @@ export function evaluateStableGrowth(e,{isin,exchange,currency='EUR',asOf,policy
   return old;
  };
  const windows=[];
+ let firstFailure=null;
  for(const hours of [12,24]){
   const start=end-hours*HOUR,old=baseline(start),want=expected(start,end),rows=bars.filter(b=>b.endAt>start&&b.endAt<=end);
-  if(!old||rows.length<12||want.length<12)return no('insufficient_'+hours+'h_history');
   let missing=0,longest=0,run=0;
   for(const t of want){if(!map.has(t)){missing++;run+=BAR;longest=Math.max(longest,run);}else run=0;}
-  const coverage=(want.length-missing)/want.length;
-  if(coverage<p.minSessionCoverage||longest>p.maxGapMs)return no('incomplete_'+hours+'h_path');
+  const coverage=want.length?(want.length-missing)/want.length:0;
+  const coverageResult={hours,startAt:start,endAt:end,baselineAt:old?.endAt??null,observations:rows.length,expectedObservations:want.length,coverage,maxMissingOpenMs:longest};
+  if(!old||rows.length<12||want.length<12){windows.push({...coverageResult,status:'insufficient_history'});firstFailure??='insufficient_'+hours+'h_history';continue;}
+  if(coverage<p.minSessionCoverage||longest>p.maxGapMs){windows.push({...coverageResult,status:'incomplete_path'});firstFailure??='incomplete_'+hours+'h_path';continue;}
   let peak=old.close,maxDD=0,maxBar=0,episodes=0,inEpisode=false,previous=old.close;
   for(const b of rows){
    maxBar=Math.max(maxBar,100*(1-b.low/Math.max(previous,b.open,b.high)));
@@ -62,25 +94,36 @@ export function evaluateStableGrowth(e,{isin,exchange,currency='EUR',asOf,policy
   }
   const returnPct=100*(rows.at(-1).close/old.close-1);
   const result={hours,startAt:start,endAt:end,baselineAt:old.endAt,returnPct,maxDrawdownPct:maxDD,maxBarDropPct:maxBar,drawdownEpisodes:episodes,observations:rows.length,expectedObservations:want.length,coverage,maxMissingOpenMs:longest};windows.push(result);
-  if(!(returnPct>0))return {...no('nonpositive_'+hours+'h'),windows};
-  if(maxDD>p.maxDrawdownPct+1e-10||maxBar>p.maxBarDropPct+1e-10||episodes>p.maxDrawdownEpisodes)return {...no('unstable_'+hours+'h'),windows};
+  if(!(returnPct>0))firstFailure??='nonpositive_'+hours+'h';
+  if(maxDD>p.maxDrawdownPct+1e-10||maxBar>p.maxBarDropPct+1e-10||episodes>p.maxDrawdownEpisodes)firstFailure??='unstable_'+hours+'h';
  }
+ base.diagnostics={...base.diagnostics,calendarStatus:'verified',priceBasisStatus:'verified',windows:windows.map(w=>({...w,calendarVerified:true}))};
+ if(firstFailure)return {...no(firstFailure),windows};
  const hourBase=baseline(end-HOUR);
  if(!hourBase||expected(end-HOUR,end).length<1)return {...no('insufficient_last_hour'),windows};
  const lastHourPct=100*(bars.at(-1).close/hourBase.close-1);
  if(lastHourPct< -1e-10)return {...no('last_hour_negative'),windows,lastHourPct};
  return {...base,eligible:true,status:'eligible',reason:'observed_stable_growth',windows,lastHourPct,receipt:{isin,source:e.source,exchange,currency,priceBasis:e.priceBasis,collectedAt:e.collectedAt,evaluatedAt:asOf,endAt:end,barsSha256:hash(bars),calendarSha256:hash(c),policySha256:hash(p),definition:'OHLC drawdown conservatively; episodes include intrabar lows, recovery below threshold; 12/24 elapsed hours; no forecast guarantee'}};
 }
-export function emptyStableContext(asOf,reason='complete_intraday_unavailable'){return {asOf,policy:{...DEFAULT_STABLE_POLICY},rows:{},reason,decisions:new Map()};}
+export function emptyStableContext(asOf,reason='complete_intraday_unavailable'){return {asOf,policy:{...DEFAULT_STABLE_POLICY},rows:{},reason,inputStatus:{},decisions:new Map()};}
 export async function loadStableGrowthContext(directory,asOf){
  const context=emptyStableContext(asOf),root=path.join(directory,'mobile','private');
  try{context.policy=stablePolicy(JSON.parse(await fs.readFile(path.join(root,'stable-growth-policy.json'),'utf8')));}catch(e){if(e.code!=='ENOENT'){context.reason='invalid_policy';context.invalidPolicy=true;}}
- try{
-  const f=path.join(root,'stable-growth-evidence.json'),st=await fs.stat(f);if(st.size>32*1024*1024)throw Error('oversize');
-  const v=JSON.parse(await fs.readFile(f,'utf8'));
+ const read=async(name,maxBytes)=>{try{
+  const f=path.join(root,name),st=await fs.stat(f);if(st.size>maxBytes)throw Error('oversize');
+  const bytes=await fs.readFile(f);if(bytes.length>maxBytes)throw Error('oversize');
+  const v=JSON.parse(bytes.toString('utf8'));
   if(v.schema!==1||!v.rows||typeof v.rows!=='object'||Array.isArray(v.rows))throw Error('schema');
-  context.rows=v.rows;if(!context.invalidPolicy)context.reason='evidence_loaded';
- }catch{}
+  context.inputStatus[name]={status:'loaded',rows:Object.keys(v.rows).length,asOf:stamp(v.asOf)?v.asOf:null};return v.rows;
+ }catch(e){context.inputStatus[name]={status:e.code==='ENOENT'?'absent':e.message==='oversize'?'oversize':'invalid'};return {};}};
+ const [evidence,native]=await Promise.all([read('stable-growth-evidence.json',32*1024*1024),read('stable-intraday-observations.json',64*1024*1024)]);
+ const rows=Object.create(null);let nativeAccepted=0,nativeRejected=0;
+ for(const [isin,row] of Object.entries(native)){const converted=nativeObservationEvidence(row,isin);if(converted){rows[isin]=converted;nativeAccepted++;}else nativeRejected++;}
+ // Complete, explicitly supplied evidence keeps precedence. Never attach a
+ // different venue's metadata to native TIB bars, or silently refresh its dates.
+ for(const [isin,row] of Object.entries(evidence))if(idOK(isin))rows[isin]=row;
+ context.rows=rows;context.inputStatus.nativeAdapted=nativeAccepted;context.inputStatus.nativeRejected=nativeRejected;
+ if(!context.invalidPolicy)context.reason=Object.keys(evidence).length?'evidence_loaded':nativeAccepted?'native_observations_metadata_unverified':'complete_intraday_unavailable';
  return context;
 }
 export function stableDecision(context,isin,exchange='TIB'){
@@ -109,13 +152,25 @@ export function filterStableSnapshot(snapshot,context){
   a.scenarioCoverage={...a.scenarioCoverage,qualifiedPairs:(a.byPosition||[]).reduce((n,p)=>n+(p.horizons||[]).reduce((s,h)=>s+(h.scenarios?.length||0),0),0),reason:'Filtro osservato 12/24 ore applicato; le stime di guadagno restano scenari.'};
  }
  const receipt=stableFilterReceipt(context);
- copy.stableGrowthFilter={version:receipt.version,asOf:receipt.asOf,policySha256:receipt.policySha256,sourceStatus:receipt.sourceStatus,examined:receipt.examined,eligible:receipt.eligible,evidenceSha256:hash(receipt.decisions.map(d=>({...d,receipt:d.receipt?{...d.receipt,evaluatedAt:null}:undefined})))};return copy;
+ copy.stableGrowthFilter={version:receipt.version,asOf:receipt.asOf,policySha256:receipt.policySha256,sourceStatus:receipt.sourceStatus,examined:receipt.examined,eligible:receipt.eligible,inputStatus:receipt.inputStatus,exclusions:receipt.exclusions,diagnostics:receipt.decisions.slice(0,100).map(d=>({isin:d.isin,exchange:d.exchange,eligible:d.eligible,reason:d.reason,windows:d.windows,diagnostics:d.diagnostics})),diagnosticsOmitted:Math.max(0,receipt.decisions.length-100),evidenceSha256:hash(receipt.decisions.map(d=>({...d,receipt:d.receipt?{...d.receipt,evaluatedAt:null}:undefined})))};return copy;
 }
 export function stableFilterReceipt(context){
- const ctx=context||emptyStableContext(Date.now());const decisions=[...(ctx.decisions?.entries()||[])].map(([key,v])=>({isin:key.split('|')[0],exchange:key.split('|')[1],eligible:v.eligible,reason:v.reason,windows:v.windows,receipt:v.receipt}));
- return {version:STABLE_POLICY_VERSION,asOf:ctx.asOf,policy:ctx.policy,policySha256:hash(ctx.policy),sourceStatus:ctx.reason,examined:decisions.length,eligible:decisions.filter(x=>x.eligible).length,decisions};
+ const ctx=context||emptyStableContext(Date.now());const decisions=[...(ctx.decisions?.entries()||[])].map(([key,v])=>({isin:key.split('|')[0],exchange:key.split('|')[1],eligible:v.eligible,reason:v.reason,windows:v.windows,diagnostics:v.diagnostics,receipt:v.receipt}));
+ const exclusions={};for(const d of decisions)if(!d.eligible)exclusions[d.reason]=(exclusions[d.reason]||0)+1;
+ return {version:STABLE_POLICY_VERSION,asOf:ctx.asOf,policy:ctx.policy,policySha256:hash(ctx.policy),sourceStatus:ctx.reason,inputStatus:ctx.inputStatus||{},examined:decisions.length,eligible:decisions.filter(x=>x.eligible).length,exclusions,decisions};
 }
-export function stableFilterText(context){const p=context?.policy||DEFAULT_STABLE_POLICY;return 'Filtro notifiche: rialzo osservato positivo a 12 e 24 ore; arretramento massimo '+p.maxDrawdownPct+'%, calo per barra fino a '+p.cadenceMs/60000+' minuti massimo '+p.maxBarDropPct+'%, massimo '+p.maxDrawdownEpisodes+' episodi dal picco di almeno '+p.episodeThresholdPct+'%, ultima ora non negativa. Copertura delle sedute almeno '+Math.round(p.minSessionCoverage*100)+'%; nessun buco aperto oltre '+p.maxGapMs/60000+' minuti; ultimo dato entro '+p.maxAgeMs/60000+' minuti. Dati insufficienti: strumento escluso. Stabilità osservata, non garanzia futura.';}
+export function stableDiagnosticText(context){
+ const receipt=stableFilterReceipt(context),labels={series_absent:'serie assente',missing_verified_metadata:'metadato calendario/base di prezzo mancante',intraday_identity_mismatch:'sede, valuta o identità non corrispondenti',unverified_calendar:'calendario non verificato',invalid_calendar:'calendario incoerente',stale_collection:'raccolta non aggiornata',stale_last_bar:'ultima barra non aggiornata',unsupported_native_cadence:'cadenza nativa non idonea'};
+ const counts=Object.entries(receipt.exclusions).map(([reason,n])=>n+' '+(labels[reason]||reason));
+ const lines=receipt.decisions.slice(0,100).map(d=>{
+  const windows=d.diagnostics?.windows||d.windows||[];
+  const age=d.diagnostics?.lastBarAgeMs;
+  return d.isin+' '+d.exchange+': '+(labels[d.reason]||d.reason)+'; '+windows.map(w=>w.hours+'h '+(w.expectedObservations===null?w.observations+' barre osservate, attese non determinabili senza calendario':w.observations+'/'+w.expectedObservations+' barre')+(w.coverage===null||w.coverage===undefined?'':', copertura '+(100*w.coverage).toFixed(1)+'%')).join('; ')+(finite(age)?'; ultima barra '+(age/60000).toFixed(1)+' minuti fa':'');
+ });
+ if(receipt.decisions.length>100)lines.push((receipt.decisions.length-100)+' ulteriori diagnosi nel JSON completo.');
+ return ['Diagnostica serie: '+(counts.join('; ')||(receipt.examined?'nessuna esclusione':'nessun candidato esaminato')),...lines].join('\n');
+}
+export function stableFilterText(context){const p=context?.policy||DEFAULT_STABLE_POLICY;return 'Filtro notifiche: rialzo osservato positivo a 12 e 24 ore; arretramento massimo '+p.maxDrawdownPct+'%, calo per barra fino a '+p.cadenceMs/60000+' minuti massimo '+p.maxBarDropPct+'%, massimo '+p.maxDrawdownEpisodes+' episodi dal picco di almeno '+p.episodeThresholdPct+'%, ultima ora non negativa. Copertura delle sedute almeno '+Math.round(p.minSessionCoverage*100)+'%; nessun buco aperto oltre '+p.maxGapMs/60000+' minuti; ultimo dato entro '+p.maxAgeMs/60000+' minuti. Dati insufficienti: strumento escluso. Stabilità osservata, non garanzia futura.\n'+stableDiagnosticText(context);}
 export function filterStableReview(review,context){
  const result=structuredClone(review);
  result.opportunities=(result.opportunities||[]).filter(r=>r.status==='unavailable'||stableDecision(context,r.isin,r.exchange||'TIB').eligible);

@@ -12,7 +12,7 @@ function section(start, end) {
   return content.slice(offset, endpoint);
 }
 const feed = section('  const recentFeedBase =', '  function pruneObserved');
-const boardScope = section('  const ALG_BOARD_PATHS=', '  let algLastBoardPath;');
+const boardScope = section('  const ALG_LEGACY_BOARD_PATHS=', '  let algLastBoardPath;');
 const choose = section('  function observedIntraday(row, minutes', '  function observedIntradayNative');
 const streams = section('  async function algReadLimited(', '  async function algReadAsset(');
 const board = '/boards/cdbb92c0-93ba-41cc-bb23-518c7a279cab';
@@ -41,7 +41,7 @@ function engine({index, response, cache, path=board, hidden=false}={}) {
   const calls={http:[],index:[],store:[],adoptions:0}, time={now};
   const context = {
     Date:class extends Date {static now(){return time.now;}},Object,ArrayBuffer,Uint8Array,TextDecoder,crypto:webcrypto,Response,Blob,DecompressionStream,atob,
-    algBoardVisible:()=>path===board, document:{hidden},location:{pathname:path},observedColumnsChanged(){calls.adoptions++;},
+    document:{hidden,querySelectorAll:()=>[],querySelector:selector=>selector==='.widgetScreener'&&path===board?{}:null},location:{pathname:path},observedColumnsChanged(){calls.adoptions++;},
     async algReadAsset(url){calls.index.push(url);return typeof index==='function'?index(url):index;},
     async fetch(url,options){calls.http.push({url,options});return response(url);},
     async algStore(key,...values){if(values.length)calls.store.push({key,value:values[0]});else return cache;}

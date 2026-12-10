@@ -1,4 +1,5 @@
 import {stableFilterReceipt,emptyStableContext} from '../autorun/stable-growth-filter.mjs';
+import {WEEKLY_TREND_VERSION} from '../autorun/weekly-trend-evidence.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -31,6 +32,8 @@ test('complete current portfolio omits redundant archive while preserving report
  const f=await fixture(t),archived=snapshot(f.asOf-3600000,'historical');
  const result=await archivePortfolioBundle({...f,previous:archived});
  assert.equal(result.bundle.snapshot.generatedAt,f.asOf);assert.equal(result.bundle.archivedSnapshot,null);
+ assert.equal(result.bundle.stableGrowthFilter.version,WEEKLY_TREND_VERSION);
+ assert.equal(result.bundle.stableGrowthFilter.currentProposalsFiltered,true);
  assert.equal(result.bundle.archive.status,'drive_pending');assert.equal(result.bundle.report.bytes,Buffer.byteLength(f.text));
  const wire=prepareReportDelivery(result.bundle,{now:f.now});assert.ok(wire.messages.length>2);
  for(const m of wire.messages){checkReportPart(m,f.now);assert.ok(Buffer.byteLength(JSON.stringify(m))<=3000);}

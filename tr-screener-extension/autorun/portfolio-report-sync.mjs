@@ -1,5 +1,6 @@
 import {reviewMatchesSnapshot,assertReportHoldings} from './portfolio-report-capture.mjs';
-import {loadStableGrowthContext,filterStableSnapshot,STABLE_POLICY_VERSION} from './stable-growth-filter.mjs';
+import {loadStableGrowthContext,filterStableSnapshot} from './stable-growth-filter.mjs';
+import {WEEKLY_TREND_VERSION} from './weekly-trend-evidence.mjs';
 // Full private report delivery. The Google Drive desktop mirror is read back;
 // its verification is distinct from cloud upload or receipt on the iPhone.
 import fs from 'node:fs/promises';
@@ -111,7 +112,7 @@ export async function archivePortfolioBundle({nativeDirectory,reportFile,slotAt,
  const bundle={schema:1,kind:'tr-portfolio-report-bundle-v1',report:{slotAt,asOf,text:localText.toString('utf8'),bytes:localText.length,sha256:reportSha},
   snapshot:current,archivedSnapshot:archived,archive:{status:directory?'local_mirror_verified':'drive_pending',cloudUploadVerified:false,
    folderId:'10-V62kebiPyVmDUF3EOhav0wx6P-GuIv',name:archiveName(slotAt),companionName:archiveName(slotAt).replace(/\.txt$/,'.json')},
-  accountStatus:current?'observed_recently':'fresh_portfolio_unavailable',stableGrowthFilter:{version:STABLE_POLICY_VERSION,currentProposalsFiltered:review.stableGrowthFilter?.version===STABLE_POLICY_VERSION&&review.stableGrowthFilter?.asOf===asOf,archivedProposalsAreNotCurrent:true}};
+  accountStatus:current?'observed_recently':'fresh_portfolio_unavailable',stableGrowthFilter:{version:WEEKLY_TREND_VERSION,currentProposalsFiltered:review.stableGrowthFilter?.version===WEEKLY_TREND_VERSION&&review.stableGrowthFilter?.asOf===asOf,archivedProposalsAreNotCurrent:true}};
  await validateReportBundle(bundle,asOf);
  const raw=Buffer.from(JSON.stringify(bundle)),temp=localFile+'.'+randomUUID()+'.tmp';
  try{await fs.writeFile(temp,raw,{mode:0o600,flag:'wx'});try{await fs.link(temp,localFile);}catch(e){if(e.code!=='EEXIST')throw e;if(!(await fs.readFile(localFile)).equals(raw))throw Error('Bundle originale già presente con contenuto diverso');}}finally{await fs.unlink(temp).catch(()=>{});}
@@ -158,7 +159,7 @@ export async function syncPortfolioReport(args){
   }
   if(!state){
    const prepared=await archivePortfolioBundle(args);
-   if(prepared.bundle.stableGrowthFilter?.version!==STABLE_POLICY_VERSION||prepared.bundle.stableGrowthFilter.currentProposalsFiltered!==true)return {...base,status:'legacy_report_archived_only',reason:'Rapporto conservato come storico; proposte correnti prive del filtro intraday.'};
+   if(prepared.bundle.stableGrowthFilter?.version!==WEEKLY_TREND_VERSION||prepared.bundle.stableGrowthFilter.currentProposalsFiltered!==true)return {...base,status:'legacy_report_archived_only',reason:'Rapporto conservato come storico; proposte correnti prive del filtro sul trend settimanale.'};
    const wire=prepareReportDelivery(prepared.bundle,{now});
    state={schema:1,recipient,slotAt,asOf,startedAt:now,mirrorVerified:prepared.mirrorVerified,sha256:wire.sha256,bytes:wire.bytes,
     messages:wire.messages,next:0,status:'prepared',snapshotId:prepared.bundle.snapshot?.id??null,archivedSnapshotId:prepared.bundle.archivedSnapshot?.id??null};

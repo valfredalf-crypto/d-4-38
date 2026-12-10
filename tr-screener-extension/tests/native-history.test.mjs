@@ -6,7 +6,7 @@ import model from '../algsto/algsto-model.cjs';
 
 const content=readFileSync(new URL('../content.js', import.meta.url),'utf8');
 const section=(start,end)=>content.slice(content.indexOf(start),content.indexOf(end,content.indexOf(start)));
-const native=section('  function algBars(response','  const ALG_BOARD_PATHS=');
+const native=section('  function algBars(response','  const ALG_LEGACY_BOARD_PATHS=');
 const isin='IE00B4L5Y983', exchange='TIB', row={isin,kind:'etf'};
 const periods=[['1w'],['3m'],['6m'],['1y']];
 const home={exchangeId:exchange,currencyId:'EUR'};

@@ -8,6 +8,7 @@ import {resolveRivaluta} from './rivaluta-alternative.mjs';
 import {formatProposalTerms} from './report-portafoglio.mjs';
 import {holdingChoices} from './revisione-portafoglio.mjs';
 import {brokerSample,portfolioPosition,validObservedEvidence,OBSERVED_LIMITS} from './observed-leverage-monitor.mjs';
+import {cryptoBook,validObservedCrypto,CRYPTO_LIMITS} from './observed-crypto-monitor.mjs';
 const SITE='https://valfredalf-crypto.github.io/d-4-38';
 export const fingerprint=endpoint=>createHash('sha256').update(endpoint).digest('hex');
 export function selectTarget(subscriptions,config){
@@ -91,6 +92,35 @@ export function observedLeverageNotice(e,now=Date.now()){
    lockscreenBody:'Apri TR Segnali per controllare i prezzi osservati.'};
 }
 
+export function observedCryptoNotice(e,now=Date.now()){
+ if(!validObservedCrypto(e,now))return null;
+ const name=String(e.name||e.isin).replace(/[\x00-\x1f\x7f]/g,' ').slice(0,70);
+ const rise=e.side==='rise';
+ const headline=(rise?'Rialzo rapido crypto osservato':e.movementBasis==='peak_retracement'?
+   'Arretramento crypto dal massimo osservato':'Calo rapido crypto osservato')+
+   (e.action==='consider_entry'?' · valuta ingresso':e.action==='consider_exit'?' · valuta uscita':'');
+ const body=[
+  e.isin+' · '+name+' · crypto · '+e.exchange+' · EUR.',
+  'Tre o più book Trade Republic in '+Math.round((e.quoteAt-e.baselineAt)/60000)+
+    ' minuti; ultimo alle '+dt.format(e.quoteAt)+' (Roma).',
+  rise?'Lettera iniziale '+price.format(e.baselineAsk)+' € → denaro attuale '+price.format(e.bid)+
+    ' €: '+price.format(e.changePct)+'% osservato prima di imposte e commissioni.':
+    'Denaro attuale '+price.format(e.bid)+' €: '+price.format(e.changePct)+
+    '% dal '+(e.movementBasis==='peak_retracement'?'massimo osservato':'primo prezzo osservato')+'.',
+  'Book attuale: denaro '+price.format(e.bid)+' € · lettera '+price.format(e.ask)+
+    ' € · spread '+price.format(e.spreadBps)+' bps.',
+  e.bidDepthEUR===null?'Profondità del book non disponibile: avviso di prezzo soltanto.':
+    'Profondità denaro '+amount.format(e.bidDepthEUR)+' · lettera '+amount.format(e.askDepthEUR)+'.',
+  e.action==='consider_entry'?'Ingresso da valutare alla lettera attuale; liquidità del conto e book verificati.':
+  e.action==='consider_exit'?'Uscita da valutare al denaro attuale; quota detenuta e book verificati.':
+    (e.portfolioReason||'Portafoglio non verificato.')+' Nessuna indicazione di acquisto o vendita.',
+  'Movimento osservato, non previsione né ordine. Il prezzo può invertire rapidamente.'
+ ].join('\n');
+ return {tag:'tr-crypto-movimento-'+e.side+'-'+e.isin,title:headline+' · '+name,body,
+   action:null,actionVersion:'tr-crypto-osservata-v1',lockscreenTitle:'TR Segnali · Movimento crypto',
+   lockscreenBody:'Apri TR Segnali per controllare i prezzi osservati.'};
+}
+
 export async function prepareObservedNotice({title,body,tag,root},lookup=resolveRivaluta){
  const notice=observedNotice(title,body,tag);
  if(notice.action!=='Rivaluta')return notice;
@@ -147,9 +177,51 @@ export function buildSignalPayload({notice,tag,at=Date.now()}){
  if(Buffer.byteLength(JSON.stringify(payload))>3000)throw Error('Avviso oltre il limite; nessun invio');
  return payload;
 }
-export async function sendSignal({title,body='',tag='tr-screener',evidence,observedLeverage,ttl=900,root=process.env.TR_LIVE || 'C:/Users/utente/Documents/TR-Screener-Autorun/push'}={}){
+export async function sendSignal({title,body='',tag='tr-screener',evidence,observedLeverage,observedCrypto,ttl=900,root=process.env.TR_LIVE || 'C:/Users/utente/Documents/TR-Screener-Autorun/push'}={}){
  let notice;
- if(observedLeverage!==undefined){
+ if(observedCrypto!==undefined){
+   if(evidence!==undefined||observedLeverage!==undefined||!validObservedCrypto(observedCrypto))
+     return {status:'suspended_unvalidated_signal',sent:0,failed:0,channel:'segnali'};
+   const e=observedCrypto,now=Date.now(),cache=path.join(root,'data','cache','crypto-tactical');
+   let live,market,catalog,venues,state;
+   try{
+     live=JSON.parse(fs.readFileSync(path.join(cache,'live.json'),'utf8'));
+     market=JSON.parse(fs.readFileSync(path.join(cache,'market-status.json'),'utf8'));
+     catalog=JSON.parse(fs.readFileSync(path.join(cache,'catalog.json'),'utf8'));
+     venues=JSON.parse(fs.readFileSync(path.join(cache,'account-venues.json'),'utf8'));
+     state=JSON.parse(fs.readFileSync(path.join(cache,'observed-crypto-state.json'),'utf8'));
+   }catch{return {status:'stale_quote',sent:0,failed:0,channel:'segnali'};}
+   if(market?.blocked||live.generation!==market.generation||live.asOfMs!==market.asOfMs||
+      catalog.generation!==market.generation||
+      !catalog.rows?.some(p=>p.isin===e.isin&&p.name===e.name&&p.assetType==='crypto'))
+     return {status:'stale_quote',sent:0,failed:0,channel:'segnali'};
+   const stored=state?.rows?.[e.isin],fields=['at','bid','ask','bidSize','askSize',
+     'bidDepthEUR','askDepthEUR','depthBasis','rawSha256'];
+   if(!Array.isArray(stored)||stored.length!==e.samples||
+      !stored.every((row,index)=>fields.every(field=>row[field]===e.observations?.[index]?.[field])))
+     return {status:'suspended_unvalidated_signal',sent:0,failed:0,channel:'segnali'};
+   const checked=cryptoBook({isin:e.isin,assetType:'crypto'},live.rows?.[e.isin],venues,now).sample;
+   if(!checked||checked.at!==e.quoteAt||checked.bid!==e.bid||checked.ask!==e.ask||
+      checked.exchange!==e.exchange||checked.rawSha256!==e.rawSha256||
+      checked.bidSize!==e.bidSize||checked.askSize!==e.askSize||
+      checked.bidDepthEUR!==e.bidDepthEUR||checked.askDepthEUR!==e.askDepthEUR||
+      checked.depthBasis!==e.depthBasis||
+      checked.sessionClose!==e.sessionClose)
+     return {status:'stale_quote',sent:0,failed:0,channel:'segnali'};
+   if(e.action!=='price_only'){
+     let snapshot=null;try{snapshot=JSON.parse(fs.readFileSync(path.join(root,'..','mobile','private','portfolio-source.json'),'utf8'));}catch{}
+     const position=portfolioPosition(snapshot,e.isin,now);
+     if(position.portfolioAt!==e.portfolioAt||
+       e.action==='consider_entry'&&(position.status!=='absent'||position.entryFunded!==true||position.cashObservedAt!==e.cashObservedAt)||
+       e.action==='consider_exit'&&(position.status!=='held'||position.quantity!==e.quantity||
+         position.quantityObservedAt!==e.quantityObservedAt||checked.bidSize<position.quantity))
+       return {status:'portfolio_stale',sent:0,failed:0,channel:'segnali'};
+   }
+   notice=observedCryptoNotice(e,now);
+   if(!notice)return {status:'suspended_unvalidated_signal',sent:0,failed:0,channel:'segnali'};
+   tag=notice.tag;ttl=Math.floor((e.quoteAt+CRYPTO_LIMITS.quoteAgeMs-now)/1000);
+   if(ttl<1)return {status:'stale_quote',sent:0,failed:0,channel:'segnali'};
+ } else if(observedLeverage!==undefined){
    if(evidence!==undefined||!validObservedEvidence(observedLeverage))return {status:'suspended_unvalidated_signal',sent:0,failed:0,channel:'segnali'};
    const e=observedLeverage,now=Date.now();
    const list=JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'tactical-products.json'),'utf8'));
@@ -201,7 +273,7 @@ export async function sendSignal({title,body='',tag='tr-screener',evidence,obser
  const keys=read('push-vapid.json'),{sendPush}=await import(pathToFileURL(path.join(root,'lib','webpush.js')).href);
  const topic=createHash('sha256').update(tag).digest('base64url').slice(0,24);
  const payload=buildSignalPayload({notice,tag});let sent=0,failed=0,lastHttp=null;
- for(const sub of selection.targets){const r=await sendPush(sub,payload,keys,{subject:SITE+'/',ttl:evidence||observedLeverage ? ttl : Math.min(3600,Math.max(60,Number(ttl)||900)),topic});lastHttp=r.status;if(r.ok===true && lastHttp>=200 && lastHttp<300)sent++;else failed++;}
+ for(const sub of selection.targets){const r=await sendPush(sub,payload,keys,{subject:SITE+'/',ttl:evidence||observedLeverage||observedCrypto ? ttl : Math.min(3600,Math.max(60,Number(ttl)||900)),topic});lastHttp=r.status;if(r.ok===true && lastHttp>=200 && lastHttp<300)sent++;else failed++;}
  return {status:sent?'accepted_by_push_service':'failed',sent,failed,lastHttp,channel:'segnali',deviceReceiptVerified:false};
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){

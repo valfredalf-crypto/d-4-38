@@ -54,10 +54,10 @@ function evidence(get, stamp, now, acceptedTypes) {
   return {exchange:venue,currency:'EUR',asOf,source:'authenticated_native_ticker_export',requestId:id+'.'+venue};
 }
 
-export async function deriveAccountVenues({exportsDirectory, destination, products, now=Date.now(), includeStocks=false}) {
+export async function deriveAccountVenues({exportsDirectory, destination, products, now=Date.now(), includeStocks=false, includeCrypto=false}) {
   const ids=new Set(products.map(product=>product.isin));
-  const acceptedTypes=new Set(includeStocks?['ETF','STOCK']:['ETF']);
-  const cohort=(includeStocks?'ETF,STOCK:':'')+[...ids].sort().join(',');
+  const acceptedTypes=new Set(['ETF',...(includeStocks?['STOCK']:[]),...(includeCrypto?['CRYPTO']:[])]);
+  const cohort=(includeCrypto?[...acceptedTypes].join(',')+':':includeStocks?'ETF,STOCK:':'')+[...ids].sort().join(',');
   const candidates=(await fs.readdir(exportsDirectory)).map(file=>filename.exec(file)).filter(Boolean)
     .sort((a,b)=>Number(b[2])-Number(a[2]));
   let input;

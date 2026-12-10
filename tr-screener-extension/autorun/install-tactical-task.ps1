@@ -2,7 +2,7 @@
 param(
     [ValidateSet('Status','Install')]
     [string]$Mode = 'Status',
-    [ValidateSet('Tactical','Balanced','Review')]
+    [ValidateSet('Tactical','Balanced','Review','Crypto')]
     [string]$Workload = 'Tactical',
     [string]$NativeDirectory = 'C:\Users\utente\Documents\TR-Screener-Autorun'
 )
@@ -10,7 +10,14 @@ $ErrorActionPreference = 'Stop'
 $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $intervalMinutes = 1
 $starts = (Get-Date).AddMinutes(1)
-if ($Workload -eq 'Review') {
+if ($Workload -eq 'Crypto') {
+    $taskName = 'TR-Segnali-Crypto-1min'
+    $entry = Join-Path $NativeDirectory 'crypto-tactical-cycle.mjs'
+    $arguments = '"' + $entry + '" --notify'
+    $dependencies = @('crypto-collect-market.mjs', 'observed-crypto-monitor.mjs', 'collect-market.mjs', 'tactical-account-venues.mjs', 'observed-leverage-monitor.mjs', 'tr-push.mjs')
+    $deadline = New-TimeSpan -Seconds 55
+    $description = 'TR Segnali. Verifica quotazioni crypto nella sede Trade Republic autenticata e segnala solo movimenti osservati.'
+} elseif ($Workload -eq 'Review') {
     $taskName = 'TR-Segnali-Revisione-Portafoglio-30min'
     $entry = Join-Path $NativeDirectory 'revisione-portafoglio.mjs'
     $arguments = '"' + $entry + '"'

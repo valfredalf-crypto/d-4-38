@@ -17,18 +17,19 @@ async function scenario(changes = {}, extra = {}) {
   const stamp=now-120000, id='exp-'+stamp+'-test', name='trade-republic-'+id+'.csv';
   const receipts=path.join(exportsDirectory,'.partial-'+id);
   await fs.mkdir(receipts,{recursive:true});
+  const cryptoIsin=extra.isin||isin;
   const base={bid:'98,8',ask:'99,1',bidAt:stamp-2000,askAt:stamp-1000,retrievedAt:stamp,
     exchange:'TIB',bidCurrency:'EUR',askCurrency:'EUR','currencyEvidence.bid.currency':'EUR',
-    'currencyEvidence.ask.currency':'EUR',source:'Trade Republic ticker',requestId:isin+'.TIB',...changes};
+    'currencyEvidence.ask.currency':'EUR',source:'Trade Republic ticker',requestId:cryptoIsin+'.TIB',...changes};
   const quote = value=>'"'+String(value).replaceAll('"','""')+'"';
-  const row = [isin,extra.assetType||'ETF',...suffix.map(key=>base[key]),'note; "quoted"'].map(quote).join(';');
+  const row = [cryptoIsin,extra.assetType||'ETF',...suffix.map(key=>base[key]),'note; "quoted"'].map(quote).join(';');
   const other = ['US0378331005','Stock',...suffix.map(()=>''),'embedded newline\n'+isin+';not a real row'].map(quote).join(';');
   const csv=[header.join(';'),other,row,...(extra.double?[row]:[])].join('\r\n')+'\r\n';
   await fs.writeFile(path.join(exportsDirectory,name),csv);
   await fs.writeFile(path.join(receipts,'receipt.json'),JSON.stringify({
     ok:true,id,righe:(extra.double?3:2)+(extra.extraCount||0),csvBytes:Buffer.byteLength(csv)
   }));
-  const options={exportsDirectory,destination:path.join(temp,'venues.json'),products:[{isin}],now};
+  const options={exportsDirectory,destination:path.join(temp,'venues.json'),products:[{isin:cryptoIsin}],now};
   return {temp,options};
 }
 
@@ -54,6 +55,15 @@ test('il portafoglio può documentare la rotta di un’azione senza modificare i
   const {temp,options}=await scenario({},{assetType:'Stock'});t.after(()=>fs.rm(temp,{recursive:true,force:true}));
   assert.deepEqual((await deriveAccountVenues(options)).rows,{});
   assert.equal((await deriveAccountVenues({...options,includeStocks:true})).rows[isin].exchange,'TIB');
+  assert.deepEqual((await deriveAccountVenues(options)).rows,{});
+});
+
+test('la rotta crypto richiede abilitazione esplicita e non altera il monitor ETF',async t=>{
+  const crypto='XF000BTC0017';
+  const {temp,options}=await scenario({}, {assetType:'crypto',isin:crypto});
+  t.after(()=>fs.rm(temp,{recursive:true,force:true}));
+  assert.deepEqual((await deriveAccountVenues(options)).rows,{});
+  assert.equal((await deriveAccountVenues({...options,includeCrypto:true})).rows[crypto].exchange,'TIB');
   assert.deepEqual((await deriveAccountVenues(options)).rows,{});
 });
 

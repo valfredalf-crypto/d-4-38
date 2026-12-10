@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {cryptoCatalog,cryptoQuoteRow,collectCrypto} from '../autorun/crypto-collect-market.mjs';
-import {CRYPTO_LIMITS,cryptoBook,observedCryptoMove,validObservedCrypto,
+import {CRYPTO_LIMITS,cryptoBook,cryptoPortfolioPosition,observedCryptoMove,validObservedCrypto,
   runObservedCrypto} from '../autorun/observed-crypto-monitor.mjs';
 import {observedCryptoNotice} from '../autorun/tr-push.mjs';
 import {sendSignal,fingerprint} from '../autorun/tr-push.mjs';
@@ -72,8 +72,38 @@ test('observed rise needs five minutes, two confirmations; missing depth permits
   const deep=rows.map(r=>({...r,bidSize:1000,askSize:1000,bidDepthEUR:r.bid*1000,
     askDepthEUR:r.ask*1000,depthBasis:'native_eur_depth'}));
   const funded={status:'absent',entryFunded:true,portfolioAt:now-10000,cashObservedAt:now-10000};
-  const action=observedCryptoMove(product,deep,funded,now).signal;
-  assert.equal(action?.action,'consider_entry');assert.equal(validObservedCrypto(action,now),true);
+  assert.equal(observedCryptoMove(product,deep,funded,now).signal.action,'price_only');
+  const withWalletProof=observedCryptoMove(product,deep,{...funded,cryptoPortfolioComplete:true,
+    cryptoPortfolioAt:now-10000},now).signal;
+  assert.equal(withWalletProof?.action,'price_only');assert.equal(validObservedCrypto(withWalletProof,now),true);
+  assert.equal(validObservedCrypto({...withWalletProof,action:'consider_entry'},now),false);
+  const falling=times.map((at,i)=>({at,bid:[105,104,103,102,101][i],
+    ask:[105.1,104.1,103.1,102.1,101.1][i],exchange:'TRX',bidSize:1000,askSize:1000,
+    bidDepthEUR:[105,104,103,102,101][i]*1000,
+    askDepthEUR:[105.1,104.1,103.1,102.1,101.1][i]*1000,
+    depthBasis:'native_eur_depth',spreadBps:10000*.1/[105.1,104.1,103.1,102.1,101.1][i],
+    rawSha256:hash,sessionClose:now+3600000}));
+  const held={status:'held',quantity:1,quantityObservedAt:now-10000,portfolioAt:now-10000};
+  const exit=observedCryptoMove(product,falling,held,now).signal;
+  assert.equal(exit?.side,'fall');assert.equal(exit?.action,'price_only');
+  assert.equal(validObservedCrypto(exit,now),true);
+});
+
+test('a complete securities panel does not prove a crypto wallet is empty',()=>{
+  const source={kind:'trade-republic-session',method:'passive_visible_dom',scope:'brokerage_visible_panel',
+    portfolioWidgetComplete:true,collectedAt:now-10000,accountContext:'accountContext12345'};
+  const snapshot={source,positions:[],captureErrors:[],cashAccountContext:source.accountContext,
+    cashEUR:10000,cashObservedAt:now-10000};
+  assert.equal(cryptoPortfolioPosition(snapshot,id,now).status,'unverified');
+  assert.equal(cryptoPortfolioPosition({...snapshot,source:{...source,cryptoPortfolioComplete:true}},id,now).status,'unverified');
+  const complete={...snapshot,source:{...source,cryptoPortfolioComplete:true,
+    cryptoPortfolioScope:'account_crypto_all',cryptoPortfolioObservedAt:now-10000}};
+  const absent=cryptoPortfolioPosition(complete,id,now);
+  assert.equal(absent.status,'absent');assert.equal(absent.entryFunded,true);
+  assert.equal(absent.cryptoPortfolioComplete,true);
+  const held={...snapshot,positions:[{isin:id,quantity:1,marketValueEUR:100,
+    quantityObservedAt:now-10000}]};
+  assert.equal(cryptoPortfolioPosition(held,id,now).status,'held');
 });
 
 test('no authenticated crypto route records blocked and never invokes sender',async()=>{

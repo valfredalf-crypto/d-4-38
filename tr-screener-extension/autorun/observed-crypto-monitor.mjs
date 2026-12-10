@@ -18,6 +18,16 @@ const pct=(a,b)=>100*(a/b-1);
 const cryptoId=validCryptoId;
 const key=(id,side,action)=>id+'|'+side+'|'+(action==='price_only'?'price':'action');
 
+/** Absence from the securities panel does not prove absence from a separate crypto wallet. */
+export function cryptoPortfolioPosition(snapshot,id,now=Date.now()){
+  const position=portfolioPosition(snapshot,id,now);
+  if(position.status!=='absent')return position;
+  const source=snapshot?.source;
+  if(source?.cryptoPortfolioComplete!==true||source.cryptoPortfolioScope!=='account_crypto_all'||
+    !age(source.cryptoPortfolioObservedAt,now,300000))return {status:'unverified'};
+  return {...position,cryptoPortfolioComplete:true,cryptoPortfolioAt:source.cryptoPortfolioObservedAt};
+}
+
 async function readJson(file,fallback){try{return JSON.parse(await fs.readFile(file,'utf8'));}
   catch(e){if(e.code==='ENOENT'&&fallback!==undefined)return fallback;throw e;}}
 async function saveJson(file,value){const tmp=file+'.'+randomUUID()+'.tmp';
@@ -93,15 +103,9 @@ export function observedCryptoMove(product,rows,position,now=Date.now()){
     dropPeak(r)>=CRYPTO_LIMITS.fallPeakPct);
   const side=falling?'fall':rising?'rise':null;
   if(!side)return {reason:'movement_below_threshold',risePct:rise(last),dropPct:Math.max(dropFirst(last),dropPeak(last))};
-  const depthNeeded=CRYPTO_LIMITS.capitalEUR/CRYPTO_LIMITS.maxDepthShare;
-  const entryDepth=first.askDepthEUR>=depthNeeded&&previous.bidDepthEUR>=depthNeeded&&
-    last.bidDepthEUR>=depthNeeded&&last.askDepthEUR>=depthNeeded;
-  const exitDepth=positive(position?.quantity)&&positive(last.bidSize)&&
-    last.bidSize>=position.quantity&&last.bidDepthEUR>=CRYPTO_LIMITS.minDepthEUR&&
-    position.quantity*last.bid<=CRYPTO_LIMITS.maxDepthShare*last.bidDepthEUR;
-  let action='price_only';
-  if(side==='rise'&&entryDepth&&position?.status==='absent'&&position.entryFunded===true)action='consider_entry';
-  if(side==='fall'&&windowDecline&&exitDepth&&position?.status==='held')action='consider_exit';
+  // The current brokerage capture does not prove crypto wallet units/category.
+  // Depth and holdings are diagnostic only; release v1 is price-only by design.
+  const action='price_only';
   const changePct=side==='rise'?rise(last):-(windowDecline?dropFirst(last):dropPeak(last));
   const signal={schema:'tr-crypto-osservata-v1',side,action,isin:product.isin,name:product.name,
     assetType:'crypto',exchange:last.exchange,currency:'EUR',asOf:now,baselineAt:first.at,
@@ -114,11 +118,9 @@ export function observedCryptoMove(product,rows,position,now=Date.now()){
     bid:last.bid,ask:last.ask,bidSize:last.bidSize,askSize:last.askSize,
     bidDepthEUR:last.bidDepthEUR,askDepthEUR:last.askDepthEUR,spreadBps:last.spreadBps,
     depthBasis:last.depthBasis,rawSha256:last.rawSha256,sessionClose:last.sessionClose,
-    quantity:action==='consider_exit'?position.quantity:null,
-    quantityObservedAt:action==='consider_exit'?position.quantityObservedAt:null,
-    cashObservedAt:action==='consider_entry'?position.cashObservedAt:null,
-    portfolioAt:action==='price_only'?null:position.portfolioAt,
-    portfolioReason:action==='price_only'?'Portafoglio o profondità del book non verificati per un’azione operativa':null,
+    quantity:null,quantityObservedAt:null,cashObservedAt:null,cryptoPortfolioAt:null,
+    cryptoPortfolioComplete:null,portfolioAt:null,
+    portfolioReason:'Unità delle quantità e wallet crypto non verificati per un’azione operativa',
     eventKey:'observed-crypto-v1|'+product.isin+'|'+side+'|'+(action==='price_only'?'price':'action')+'|'+Math.floor(now/CRYPTO_LIMITS.cooldownMs)};
   return {signal,risePct:rise(last),dropPct:Math.max(dropFirst(last),dropPeak(last))};
 }
@@ -126,7 +128,7 @@ export function observedCryptoMove(product,rows,position,now=Date.now()){
 /** Validate every claimed observation again at the push boundary. */
 export function validObservedCrypto(e,now=Date.now()){
   if(e?.schema!=='tr-crypto-osservata-v1'||!['rise','fall'].includes(e.side)||
-    !['price_only','consider_entry','consider_exit'].includes(e.action)||!cryptoId(e.isin)||
+    e.action!=='price_only'||!cryptoId(e.isin)||
     e.assetType!=='crypto'||e.currency!=='EUR'||!/^[A-Z0-9]{2,12}$/.test(e.exchange||'')||
     !age(e.asOf,now,CRYPTO_LIMITS.quoteAgeMs)||!age(e.quoteAt,now,CRYPTO_LIMITS.quoteAgeMs)||
     e.quoteAt>e.asOf||!stamp(e.baselineAt)||e.quoteAt-e.baselineAt<CRYPTO_LIMITS.minSpanMs||
@@ -153,13 +155,15 @@ export function validObservedCrypto(e,now=Date.now()){
         Math.abs(pct(r.ask,rows[i-1].ask))>CRYPTO_LIMITS.maxStepPct)))return false;
   const position={status:e.action==='consider_exit'?'held':e.action==='consider_entry'?'absent':'unverified',
     quantity:e.quantity,quantityObservedAt:e.quantityObservedAt,portfolioAt:e.portfolioAt,
-    cashObservedAt:e.cashObservedAt,entryFunded:e.action==='consider_entry'};
+    cashObservedAt:e.cashObservedAt,entryFunded:e.action==='consider_entry',
+    cryptoPortfolioComplete:e.cryptoPortfolioComplete,cryptoPortfolioAt:e.cryptoPortfolioAt};
   const rebuilt=observedCryptoMove({isin:e.isin,name:e.name,assetType:'crypto'},rows,position,now).signal;
   if(!rebuilt||rebuilt.side!==e.side||rebuilt.action!==e.action||rebuilt.movementBasis!==e.movementBasis||
     Math.abs(rebuilt.changePct-e.changePct)>1e-6||rebuilt.peakBid!==e.peakBid||
     rebuilt.bid!==e.bid||rebuilt.ask!==e.ask)return false;
   if(e.action!=='price_only'&&!age(e.portfolioAt,now,300000))return false;
-  if(e.action==='consider_entry'&&!age(e.cashObservedAt,now,300000))return false;
+  if(e.action==='consider_entry'&&(!age(e.cashObservedAt,now,300000)||
+    e.cryptoPortfolioComplete!==true||!age(e.cryptoPortfolioAt,now,300000)))return false;
   if(e.action==='consider_exit'&&(!positive(e.quantity)||!age(e.quantityObservedAt,now,300000)))return false;
   return true;
 }
@@ -215,7 +219,7 @@ export async function runObservedCrypto({notify=false,asOf=Date.now(),
       status.validBooks++;
       const updated=updateCryptoSamples(state.rows[id],book.sample,asOf);state.rows[id]=updated.rows;
       if(updated.added)status.samplesAdded++;
-      const position=portfolioPosition(portfolio,id,asOf);
+      const position=cryptoPortfolioPosition(portfolio,id,asOf);
       const result=observedCryptoMove(product,updated.rows,position,asOf);
       for(const side of ['rise','fall']){
         const strength=side==='rise'?result.risePct:result.dropPct;

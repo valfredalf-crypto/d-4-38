@@ -8,7 +8,7 @@ import {resolveRivaluta} from './rivaluta-alternative.mjs';
 import {formatProposalTerms} from './report-portafoglio.mjs';
 import {holdingChoices} from './revisione-portafoglio.mjs';
 import {brokerSample,portfolioPosition,validObservedEvidence,OBSERVED_LIMITS} from './observed-leverage-monitor.mjs';
-import {cryptoBook,validObservedCrypto,CRYPTO_LIMITS} from './observed-crypto-monitor.mjs';
+import {cryptoBook,cryptoPortfolioPosition,validObservedCrypto,CRYPTO_LIMITS} from './observed-crypto-monitor.mjs';
 const SITE='https://valfredalf-crypto.github.io/d-4-38';
 export const fingerprint=endpoint=>createHash('sha256').update(endpoint).digest('hex');
 export function selectTarget(subscriptions,config){
@@ -97,8 +97,7 @@ export function observedCryptoNotice(e,now=Date.now()){
  const name=String(e.name||e.isin).replace(/[\x00-\x1f\x7f]/g,' ').slice(0,70);
  const rise=e.side==='rise';
  const headline=(rise?'Rialzo rapido crypto osservato':e.movementBasis==='peak_retracement'?
-   'Arretramento crypto dal massimo osservato':'Calo rapido crypto osservato')+
-   (e.action==='consider_entry'?' · valuta ingresso':e.action==='consider_exit'?' · valuta uscita':'');
+   'Arretramento crypto dal massimo osservato':'Calo rapido crypto osservato');
  const body=[
   e.isin+' · '+name+' · crypto · '+e.exchange+' · EUR.',
   'Tre o più book Trade Republic in '+Math.round((e.quoteAt-e.baselineAt)/60000)+
@@ -111,9 +110,7 @@ export function observedCryptoNotice(e,now=Date.now()){
     ' € · spread '+price.format(e.spreadBps)+' bps.',
   e.bidDepthEUR===null?'Profondità del book non disponibile: avviso di prezzo soltanto.':
     'Profondità denaro '+amount.format(e.bidDepthEUR)+' · lettera '+amount.format(e.askDepthEUR)+'.',
-  e.action==='consider_entry'?'Ingresso da valutare alla lettera attuale; liquidità del conto e book verificati.':
-  e.action==='consider_exit'?'Uscita da valutare al denaro attuale; quota detenuta e book verificati.':
-    (e.portfolioReason||'Portafoglio non verificato.')+' Nessuna indicazione di acquisto o vendita.',
+  'Solo movimento di prezzo: nessuna indicazione di acquisto o vendita. Wallet e unità delle quantità crypto non verificati.',
   'Movimento osservato, non previsione né ordine. Il prezzo può invertire rapidamente.'
  ].join('\n');
  return {tag:'tr-crypto-movimento-'+e.side+'-'+e.isin,title:headline+' · '+name,body,
@@ -210,9 +207,11 @@ export async function sendSignal({title,body='',tag='tr-screener',evidence,obser
      return {status:'stale_quote',sent:0,failed:0,channel:'segnali'};
    if(e.action!=='price_only'){
      let snapshot=null;try{snapshot=JSON.parse(fs.readFileSync(path.join(root,'..','mobile','private','portfolio-source.json'),'utf8'));}catch{}
-     const position=portfolioPosition(snapshot,e.isin,now);
+     const position=cryptoPortfolioPosition(snapshot,e.isin,now);
      if(position.portfolioAt!==e.portfolioAt||
-       e.action==='consider_entry'&&(position.status!=='absent'||position.entryFunded!==true||position.cashObservedAt!==e.cashObservedAt)||
+       e.action==='consider_entry'&&(position.status!=='absent'||position.entryFunded!==true||
+         position.cashObservedAt!==e.cashObservedAt||position.cryptoPortfolioComplete!==true||
+         position.cryptoPortfolioAt!==e.cryptoPortfolioAt)||
        e.action==='consider_exit'&&(position.status!=='held'||position.quantity!==e.quantity||
          position.quantityObservedAt!==e.quantityObservedAt||checked.bidSize<position.quantity))
        return {status:'portfolio_stale',sent:0,failed:0,channel:'segnali'};

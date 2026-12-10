@@ -100,6 +100,40 @@ export function formatPortfolioReport(snapshot,review,lastComplete=null,stableCo
     });
    }
   }
+  const conditional=Array.isArray(review.conditionalAlternatives)?review.conditionalAlternatives:[];
+  if(conditional.length){
+   add('','Migliori alternative condizionali del modello per ciascuna posizione',
+    'Sono ipotesi da approfondire, non proposte di acquisto corrente: crescita stabile osservata a 12 e 24 ore non verificata. I riferimenti su 5.000 € non sono scalati al capitale liberato dalla vendita.');
+   for(const group of conditional){
+    if(!positions.some(p=>p.id===group.fromId))continue;
+    add('',clean(group.fromName)+' ('+group.fromId+') · valore osservato '+eur(group.marketValueEUR)+
+     ' · '+(group.taxBasisKnown?'base fiscale presente':'base fiscale sconosciuta')+
+     ' · '+(group.quantityKnown?'quantità presente':'quantità vendibile da verificare')+'.');
+    if(!group.alternatives?.length){add('Nessuna quotazione e stima recente comparabile per indicare un ISIN alternativo in questa fascia.');continue;}
+    for(const [i,item] of group.alternatives.slice(0,3).entries()){
+     if(item.toId===group.fromId)continue;
+     add((i+1)+'. '+clean(item.toName)+' ('+item.toId+') · '+clean(item.sourceScreen)+
+      ' · quotazione del '+when(item.quoteAt)+' (Roma).');
+     if(item.kind==='paired_sale_model'){
+      const r=item.comparison;
+      add('   Confronto condizionale sul lotto: vendita '+r.sellQty+' quote a '+eur(r.sellBidEUR)+' = '+eur(r.amountEUR)+
+       '; acquisto '+r.buyQty+' quote a '+eur(r.buyAskEUR)+' = '+eur(r.buyValueEUR)+'.',
+       '   Capitale netto liberato '+eur(r.saleProceedsEUR)+', reinvestito '+eur(r.buyCapitalEUR)+
+       ', residuo '+eur(r.residualCashEUR)+', commissioni immediate '+eur(r.feesNowEUR)+'.',
+       '   Differenza media rispetto a mantenere sulla scadenza '+(periods.get(r.horizonDays)||r.horizonDays+' giorni')+
+       ': '+signedEUR(r.incrementalEUR)+'. '+(r.taxBasisKnown?'Base fiscale disponibile.':'Base fiscale ignota: ipotesi centrale senza plusvalenza tassabile alla vendita.')+
+       ' Decimo percentile del cambio '+eur(r.switchP10EUR)+'.');
+      add(...formatProposalTerms(r).map(line=>'   '+line));
+     }else{
+      add('   Riferimento del modello su 5.000 € nuovi a 1 anno: netto medio '+eur(item.netMeanEUR)+
+       ', decimo percentile '+eur(item.netP10EUR)+', probabilità simulata '+pct(item.probabilityGain)+
+       '. Denaro '+eur(item.bidEUR)+' / lettera '+eur(item.askEUR)+' '+item.currency+' su '+item.exchange+'.',
+       '   Guadagno netto sul ricavo della vendita e differenza rispetto a mantenere: non calcolabili senza due curve e lotti confrontabili nella stessa revisione.',
+       '   1 mese: n.d. · 3 mesi: n.d. · 6 mesi: n.d. · 1 anno: solo riferimento standard da 5.000 € · 3 anni: n.d.');
+     }
+    }
+   }
+  }
   add('','Classifiche a parità di capitale · 5.000 € per investimento');
   for(const [days,label] of periods)for(const [type,category] of [['etf','ETF'],['stock','Azioni']]){
    const rows=(snapshot.rankings||[]).filter(r=>r.assetType===type && r.horizonDays===days && Number.isFinite(r.netMeanEUR)).sort((a,b)=>b.netMeanEUR-a.netMeanEUR).slice(0,5);

@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {mirrorVerifiedReport} from './portfolio-drive-mirror.mjs';
 import {syncPortfolioReport} from './portfolio-report-sync.mjs';
 import {writePortfolioReport,formatProposalTerms} from './report-portafoglio.mjs';
+import {conditionalAlternatives} from './conditional-alternatives.mjs';
 const nativeRoot = path.dirname(fileURLToPath(import.meta.url));
 const HALF_HOUR = 1800000;
 const names = ['ETF selezione 2','Azioni selezione 2'];
@@ -139,7 +140,7 @@ export function holdingChoices(snapshot,id,sourceAt,screenIds,asOf){
  return choices;
 }
 
-export async function buildReview({source,refs,market,markets,context,asOf,root,resolve,readHeld,snapshot,referenceTopFive}){
+export async function buildReview({source,refs,market,markets,context,asOf,root,resolve,readHeld,snapshot,conditionalSnapshot,referenceTopFive}){
  if(source?.source?.method==='passive_visible_dom')source={...source,...currentPortfolioCash(source,asOf)};
  const slotAt=asOf-asOf%HALF_HOUR;
  const sourceAt=source?.source?.collectedAt;
@@ -221,6 +222,11 @@ export async function buildReview({source,refs,market,markets,context,asOf,root,
  const distinct=datedNews.filter(n=>!sources.has(n.source)&&sources.add(n.source));
  const news=[...distinct,...datedNews.filter(n=>!distinct.includes(n))].slice(0,3);
  const bookCoverage=allowedRows.filter(r=>fresh(r.quoteAt,asOf,120000)).length;
+ const conditional=conditionalAlternatives({snapshot:conditionalSnapshot??snapshot,source,referenceTopFive,asOf,screenIds:ids});
+ for(const p of positions){
+  const first=conditional.find(row=>row.fromId===p.isin)?.alternatives?.[0];
+  if(first)p.detail+=' Scenario condizionale da approfondire: '+tidy(first.toName)+' ('+first.toId+'). Non è un acquisto approvato: percorso stabile 12/24 ore non verificato. Il confronto sui proventi della vendita è nel rapporto solo se calcolato sul lotto.';
+ }
  const summary=!panelOK||!valid?'Portafoglio da aggiornare dal PC.':(recent?'Portafoglio letto dal PC. ':'Ultimo portafoglio disponibile. ')+
   held.length+' posizioni, titoli '+euro(total)+'. '+(cash===null?'Liquidità non rilevata.':'Saldo '+euro(cash)+', spendibile '+euro(Math.max(cash,0))+'.');
  const coverage='Classifica limitata alle alternative rivalutate con book recente ('+bookCoverage+' a 1 anno). '+
@@ -228,7 +234,7 @@ export async function buildReview({source,refs,market,markets,context,asOf,root,
   (news.length?'Notizie con fonte e data.':'Nessuna notizia recente verificata in questo ciclo.');
  const switches=reviewSwitches(snapshot,sourceAt,new Set(held.map(p=>p.id)),ids,asOf);
  return {slotAt,asOf,sourceAt:stamped?sourceAt:null,cashEUR:cash,positions,summary,coverage,news,screenCoverage,opportunities,switches,marketContext:context||null,portfolioFresh:recent,
-  referenceTopFive:referenceTopFive||descriptiveTopFive(null,asOf)};
+  referenceTopFive:referenceTopFive||descriptiveTopFive(null,asOf),conditionalAlternatives:conditional};
 }
 export async function runReview({directory=nativeRoot,preview=false,now=Date.now}={}){
  const root=path.join(directory,'push');
@@ -245,7 +251,7 @@ export async function runReview({directory=nativeRoot,preview=false,now=Date.now
  const referenceTopFive=await loadDescriptiveTopFive(root,asOf);
  const snapshot=filterStableSnapshot(originalSnapshot,stableContext);
  const filteredMarket=filterStableMarket(market,stableContext),filteredShort=filterStableMarket(shortMarket,stableContext);
- const review=filterStableReview(await buildReview({snapshot,source,refs,market:filteredMarket,markets:{7:filteredShort,365:filteredMarket},context,asOf,root,resolve:engine?.resolveRivaluta,readHeld:holding?.readHeldScenario,referenceTopFive}),stableContext);
+ const review=filterStableReview(await buildReview({snapshot,conditionalSnapshot:originalSnapshot,source,refs,market:filteredMarket,markets:{7:filteredShort,365:filteredMarket},context,asOf,root,resolve:engine?.resolveRivaluta,readHeld:holding?.readHeldScenario,referenceTopFive}),stableContext);
  if(originalSnapshot){
   review.captureId=originalSnapshot.id;
   if(!reviewMatchesSnapshot(review,originalSnapshot))throw Error('Acquisizioni discordanti: revisione sospesa prima di inviare.');

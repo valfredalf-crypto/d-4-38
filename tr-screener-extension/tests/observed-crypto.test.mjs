@@ -47,7 +47,12 @@ test('collector preserves missing depth rather than inventing book size',()=>{
   const row=cryptoQuoteRow(product,listing,session,ticker,now);
   assert.equal(row.bidSize,null);assert.equal(row.bidDepthEUR,null);
   assert.equal(cryptoBook(product,row,route,now).sample.bidSize,null);
+  const noExchange={...ticker};delete noExchange.exchangeId;
+  assert.equal(cryptoQuoteRow(product,listing,session,noExchange,now).exchange,'TRX');
+  assert.equal(cryptoQuoteRow(product,listing,session,{...noExchange,exchange:{id:'TRX'}},now).exchange,'TRX');
   assert.throws(()=>cryptoQuoteRow(product,listing,session,{...ticker,exchangeId:'LSX'},now),/identity/);
+  assert.throws(()=>cryptoQuoteRow(product,listing,session,{...noExchange,exchange:'LSX'},now),/identity/);
+  assert.throws(()=>cryptoQuoteRow(product,listing,session,{...ticker,exchange:{id:'LSX'}},now),/identity/);
 });
 
 test('observed rise needs five minutes, two confirmations; missing depth permits price-only',()=>{
@@ -110,7 +115,7 @@ test('complete authenticated crypto route produces a separate observed book with
       if(q.type==='neonSearch')return {results:++search===1?[{isin:id,name:'Bitcoin'}]:[]};
       if(q.type==='instrument')return {isin:id,jurisdictions:{IT:{active:true}},tradable:true,
         sanctioned:false,listings:[{slug:'TRX',active:true,currencyId:'EUR'}]};
-      if(q.type==='ticker')return {exchangeId:'TRX',qualityId:'realtime',currencyId:'EUR',
+      if(q.type==='ticker')return {qualityId:'realtime',currencyId:'EUR',
         bid:{price:101,time:now-1000},ask:{price:101.1,time:now-1000}};
       if(q.type==='aggregateHistoryLight')return {resolution:60000,expectedClosingTime:now+3600000,
         lastAggregateEndTime:now-60000,aggregates:[{time:now-60000,close:101}]};

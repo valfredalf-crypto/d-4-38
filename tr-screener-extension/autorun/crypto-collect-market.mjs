@@ -43,10 +43,12 @@ export async function cryptoCatalog(wire){
 /** Optional sizes remain null; an absent size is never a zero-depth book. */
 export function cryptoQuoteRow(product,listing,session,ticker,receivedAt){
   const id=product?.isin,exchange=listing?.exchangeId;
+  const statedExchanges=[ticker?.exchangeId,ticker?.exchange].filter(x=>x!==undefined&&x!==null);
   if(!validCryptoId(id)||listing?.currency?.id!=='EUR'||!session?.open||
      session.openBasis!=='native_intraday_session_and_realtime_book'||
      !stamp(session.sessionClose)||session.sessionClose<=receivedAt+60000||
-     ticker?.exchangeId!==exchange||ticker?.qualityId!=='realtime'||
+     statedExchanges.some(x=>(typeof x==='object'?x?.id:x)!==exchange)||
+     ticker?.qualityId!=='realtime'||
      [ticker,ticker.bid,ticker.ask].some(x=>strictCurrency(x)&&strictCurrency(x)!=='EUR'))
     throw Error('crypto_book_identity_or_quality_unverified');
   const bid=Number(ticker.bid?.price),ask=Number(ticker.ask?.price),bidAt=ticker.bid?.time,askAt=ticker.ask?.time;

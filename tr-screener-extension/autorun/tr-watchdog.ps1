@@ -1,10 +1,10 @@
 ﻿# Watchdog app Trade Republic (attivita pianificata "TR Screener - Autorun app", al login di Windows).
-# - riapre l'app se resta chiusa (controllo ogni 3 minuti)
+# - riapre l'app se resta chiusa (controllo ogni 30 secondi)
 # - lun-ven alle 7:25 porta l'app in primo piano e la ricarica (se la sessione e scaduta compare l'accesso)
 # - legge lo stato scritto dall'estensione nel titolo della finestra e manda notifiche al telefono (app TR Segnali):
 #   "serve l'accesso", "TR Screener attivo" dopo l'accesso o all'apertura della borsa, "indicatori fermi"
 # Prova senza notifiche vere: -Prova -Titoli 'Trade Republic · accesso richiesto' -Ora '2026-12-07 08:00'
-param([int]$Intervallo = 180, [switch]$Prova, [string[]]$Titoli, [string]$Ora)
+param([int]$Intervallo = 30, [switch]$Prova, [string[]]$Titoli, [string]$Ora)
 
 if (-not $Prova) {
   $mtx = New-Object System.Threading.Mutex($false, 'Local\TRScreenerWatchdog')
@@ -34,21 +34,67 @@ $appId = 'nmigedhdcdbboapkefhmgjmebjcpcodd'
 $chrome = @("${env:ProgramFiles}\Google\Chrome\Application", "${env:ProgramFiles(x86)}\Google\Chrome\Application", "$env:LOCALAPPDATA\Google\Chrome\Application") |
   Where-Object { Test-Path (Join-Path $_ 'chrome.exe') } | Select-Object -First 1
 $proxy = Join-Path $chrome 'chrome_proxy.exe'; if (-not (Test-Path $proxy)) { $proxy = Join-Path $chrome 'chrome.exe' }
-$node = (Get-Command node -ErrorAction SilentlyContinue).Source
+$node = $null
 if (-not $node) { $node = @("$env:ProgramFiles\nodejs\node.exe", "$env:LOCALAPPDATA\Programs\nodejs\node.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1 }
 $log = Join-Path $PSScriptRoot 'watchdog.log'
 $statoFile = Join-Path $PSScriptRoot 'stato.json'
 
 function Log($t) { if ($Prova) { Write-Host $t; return }; try { Add-Content $log ("{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date), $t) -Encoding utf8; if ((Get-Item $log).Length -gt 300KB) { Remove-Item $log } } catch {} }
+function Read-WatchdogPushResult($raw, $exitCode) {
+  try { $receipt = (($raw -join [Environment]::NewLine).Trim()) | ConvertFrom-Json -ErrorAction Stop }
+  catch { return @{ accepted=$false; status='uncertain'; lastHttp=$null } }
+  if ($exitCode -eq 0 -and $receipt.status -eq 'accepted_by_push_service' -and $receipt.sent -eq 1 -and $receipt.failed -eq 0 -and $receipt.lastHttp -ge 200 -and $receipt.lastHttp -lt 300) {
+    return @{ accepted=$true; status='accepted_by_push_service'; lastHttp=$receipt.lastHttp }
+  }
+  if ($receipt.status -eq 'failed' -and $receipt.sent -eq 0 -and $receipt.lastHttp -ge 300) {
+    return @{ accepted=$false; status='failed'; lastHttp=$receipt.lastHttp }
+  }
+  if ($receipt.status -in @('device_selection_required','selected_device_not_registered','suspended_unvalidated_signal')) {
+    return @{ accepted=$false; status='not_sent'; lastHttp=$null }
+  }
+  return @{ accepted=$false; status='uncertain'; lastHttp=$receipt.lastHttp }
+}
+function NodeLoginActive($now) {
+  $epoch = ([DateTimeOffset]$now).ToUnixTimeMilliseconds()
+  try {
+    $health = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'session-login-health.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    $age = $epoch - [double]$health.t
+    if ($health.owner -eq 'session-login-watch' -and $health.active -eq $true -and $age -ge 0 -and $age -le 90000) { return $true }
+  } catch {}
+  $nodeState = Join-Path $PSScriptRoot 'session-login-state.json'
+  if (-not (Test-Path -LiteralPath $nodeState)) { return $false }
+  try {
+    $ns = Get-Content -LiteralPath $nodeState -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    if ($ns.version -ne 1) { return $true }
+    if ($ns.deliveryStatus -in @('pending','uncertain')) { return $true }
+    if ($ns.lastAcceptedAt -and ($epoch - [double]$ns.lastAcceptedAt) -lt 7200000) { return $true }
+    if ($ns.lastAttemptAt -and ($epoch - [double]$ns.lastAttemptAt) -lt 180000) { return $true }
+    return $false
+  } catch { return $true }
+}
 function Push($titolo, $testo, $tag) {
-  if ($Prova) { Log "PUSH (prova, non spedita) [$tag] $titolo | $testo"; return }
-  if (-not $node) { Log 'push non spedita: node non trovato'; return }
-  try { $r = & $node (Join-Path $PSScriptRoot 'tr-push.mjs') $titolo $testo $tag 2>&1; Log "push [$tag] $titolo -> $($r -join ' ')" } catch { Log "push errore: $($_.Exception.Message)" }
+  if ($Prova) { Log "PUSH (prova, non spedita) [$tag] $titolo | $testo"; return @{accepted=$false;status='preview';lastHttp=$null} }
+  if (-not $node) { Log 'push non spedita: node non trovato'; return @{accepted=$false;status='not_sent';lastHttp=$null} }
+  try {
+    $r = & $node (Join-Path $PSScriptRoot 'tr-push.mjs') $titolo $testo $tag 2>&1
+    $code = $LASTEXITCODE
+    Log "push [$tag] $titolo -> $($r -join ' ')"
+    return Read-WatchdogPushResult $r $code
+  } catch { Log "push errore: $($_.Exception.Message)"; return @{accepted=$false;status='uncertain';lastHttp=$null} }
+}
+function Save-LoginAttempt($s) {
+  if ($Prova) { return $true }
+  $tmp = $statoFile + '.login-' + $PID + '.tmp'
+  try {
+    $s | ConvertTo-Json | Set-Content -LiteralPath $tmp -Encoding utf8 -ErrorAction Stop
+    Move-Item -LiteralPath $tmp -Destination $statoFile -Force -ErrorAction Stop
+    return $true
+  } catch { Log 'stato watchdog non salvato: scrittura atomica non riuscita'; return $false }
 }
 function Feriale($t) { $t.DayOfWeek -ne 'Saturday' -and $t.DayOfWeek -ne 'Sunday' }
 function BorsaAperta($t) { (Feriale $t) -and $t.TimeOfDay -ge [TimeSpan]'07:30' -and $t.TimeOfDay -lt [TimeSpan]'23:00' }
 function Carica() { try { $o = Get-Content $statoFile -Raw | ConvertFrom-Json; $h = @{}; $o.PSObject.Properties | ForEach-Object { $h[$_.Name] = $_.Value }; $h } catch { @{} } }
-function Salva($s) { if (-not $Prova) { try { $s | ConvertTo-Json | Set-Content $statoFile -Encoding utf8 } catch {} } }
+function Salva($s) { if (-not $Prova) { [void](Save-LoginAttempt $s) } }
 function D($v) { if ($v) { [datetime]$v } else { $null } }
 
 function Giro($s, $now, $titoli) {
@@ -59,22 +105,34 @@ function Giro($s, $now, $titoli) {
     if ((Feriale $now) -and $now.TimeOfDay -ge [TimeSpan]'07:25') { $s.apertura = $oggi }
     return 20
   }
+  $login = @($titoli | Where-Object { $_ -match 'accesso richiesto' }).Count -gt 0
+  if ($login) {
+    if (NodeLoginActive $now) { return 0 }
+    $firstLogin = -not $s.loginDa
+    if ($firstLogin) {
+      $s.loginDa = $now.ToString('o'); $s.loginEsito = $null; $s.loginTentativo = $null
+      Log 'pagina di accesso rilevata'
+    }
+    $notifyWindow = $now.TimeOfDay -ge [TimeSpan]'07:30' -and $now.TimeOfDay -lt [TimeSpan]'23:00'
+    $uncertain = $s.loginEsito -in @('pending','uncertain')
+    $due = $firstLogin -or -not $s.loginAvviso -or ($now - (D $s.loginAvviso)).TotalHours -ge 2
+    $retryDue = -not $s.loginTentativo -or ($now - (D $s.loginTentativo)).TotalSeconds -ge 180
+    if ($notifyWindow -and -not $uncertain -and $due -and $retryDue) {
+      $s.loginTentativo = $now.ToString('o'); $s.loginEsito = 'pending'
+      if (-not (Save-LoginAttempt $s)) { $s.loginEsito = 'state_write_failed'; return 0 }
+      $delivery = Push "Trade Republic: accesso richiesto" "Trade Republic richiede nuovamente l'accesso sul PC. La sincronizzazione del portafoglio e sospesa finche la sessione non e confermata. Apri l'app sul PC; conferma sul telefono solo quando compare la richiesta ufficiale." 'tr-accesso'
+      $s.loginEsito = $delivery.status; $s.loginHttp = $delivery.lastHttp
+      if ($delivery.accepted -eq $true) { $s.loginAvviso = $now.ToString('o') }
+      elseif ($delivery.status -eq 'uncertain') { Log 'esito avviso accesso incerto: nessun reinvio automatico per questo episodio' }
+    }
+    return 0
+  }
   # apertura del mattino: primo piano e ricarica (lun-ven dalle 7:25, una volta al giorno)
   if ((Feriale $now) -and $now.TimeOfDay -ge [TimeSpan]'07:25' -and $now.TimeOfDay -lt [TimeSpan]'12:00' -and $s.apertura -ne $oggi) {
     $ok = if ($Prova) { $true } else { [TRW]::Primo($true) }
     Log "apertura del mattino: app in primo piano e ricaricata ($ok)"
     $s.apertura = $oggi
     return 30
-  }
-  $login = @($titoli | Where-Object { $_ -match 'accesso richiesto' }).Count -gt 0
-  if ($login) {
-    if (-not $s.loginDa) { $s.loginDa = $now.ToString('o'); Log 'pagina di accesso rilevata' }
-    elseif (($now - (D $s.loginDa)).TotalMinutes -ge 2.5 -and (Feriale $now) -and $now.Hour -ge 7 -and $now.Hour -lt 23 -and
-            (-not $s.loginAvviso -or ($now - (D $s.loginAvviso)).TotalHours -ge 2)) {
-      Push "🔐 Trade Republic: serve l'accesso" "Apri l'app Trade Republic sul PC e conferma l'accesso dalla notifica sul telefono. Poi gli indicatori ripartono da soli." 'tr-accesso'
-      $s.loginAvviso = $now.ToString('o')
-    }
-    return 0
   }
   $eraLogin = [bool]$s.loginDa
   $s.loginDa = $null
@@ -88,10 +146,10 @@ function Giro($s, $now, $titoli) {
   $hm = $ult.ToString('HH:mm')
   if ($buoni -and ($s.loginAvviso -or $eraLogin -or ($aperta -and $now.TimeOfDay -ge [TimeSpan]'07:25' -and $s.ok -ne $oggi))) {
     $perche = if ($s.loginAvviso -or $eraLogin) { 'Accesso fatto' } else { 'Borsa aperta' }
-    Push '✅ TR Screener attivo' "${perche}: indicatori aggiornati alle $hm ($fr di $tot strumenti). Ricalcolo automatico ogni 20 minuti a borsa aperta." 'tr-ok'
+    Push '✅ TR Screener attivo' "${perche}: indicatori aggiornati alle $hm ($fr di $tot strumenti). Ricalcolo automatico ogni 20 minuti a borsa aperta." 'tr-ok' | Out-Null
     $s.ok = $oggi; $s.loginAvviso = $null; $s.fermi = $null
   } elseif ($aperta -and $now.TimeOfDay -ge [TimeSpan]'08:00' -and $eta -gt 45 -and (-not $s.fermi -or ($now - (D $s.fermi)).TotalHours -ge 2)) {
-    Push '⚠️ TR Screener: indicatori fermi' "Ultimo aggiornamento alle $hm ($fr di $tot strumenti aggiornati). Controlla l'app Trade Republic sul PC." 'tr-fermi'
+    Push '⚠️ TR Screener: indicatori fermi' "Ultimo aggiornamento alle $hm ($fr di $tot strumenti aggiornati). Controlla l'app Trade Republic sul PC." 'tr-fermi' | Out-Null
     $s.fermi = $now.ToString('o')
   }
   return 0

@@ -97,10 +97,11 @@ export async function prepareObservedNotice({title,body,tag,root},lookup=resolve
  return {...decorateObservedAlert({title,body,tag,alternative}),alternative};
 }
 export function buildSignalPayload({notice,tag,at=Date.now()}){
+ const authRequired=tag==='tr-accesso';
  const financial=!tag.startsWith('tr-notifiche-test'),url=SITE+(notice.action==='Rivaluta'?'/segnali/mobile/?tab=reallocate':'/segnali/');
  const detailTitle=String(notice.title||'').slice(0,120),body=String(notice.body||'');
- const payload={kind:'info',src:'tr',cat:'info',tag,title:financial?(notice.lockscreenTitle || 'TR Segnali · Monitoraggio'):detailTitle,
-   body:financial?(notice.lockscreenBody || 'Apri TR Segnali per leggere i dettagli.'):body,at,url};
+ const payload={kind:'info',src:'tr',cat:'info',tag,title:authRequired?'TR Segnali - Accesso richiesto':financial?(notice.lockscreenTitle || 'TR Segnali · Monitoraggio'):detailTitle,
+   body:authRequired?'Serve un nuovo accesso a Trade Republic sul PC. Apri TR Segnali per i dettagli.':financial?(notice.lockscreenBody || 'Apri TR Segnali per leggere i dettagli.'):body,at,url};
  if(financial){
    payload.detail={title:detailTitle,body,action:notice.action||null,actionReason:notice.actionReason||null,actionVersion:notice.actionVersion||null};
    if(notice.action==='Rivaluta'&&notice.alternative)payload.detail.alternative=notice.alternative;

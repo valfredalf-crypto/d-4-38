@@ -8,6 +8,7 @@ const capture=()=>({kind:'tr-portfolio-dom-v1',source:{kind:'trade-republic-sess
 test('visible acquisition never promotes a UI average to a certified tax basis',()=>{
   const s=sanitizeCapture(capture(),now);
   assert.equal(s.positions[0].quantity,10);assert.equal(s.positions[0].avgPurchaseUIEUR,80);
+  assert.equal(s.positions[0].quantityObservedAt,now);
   assert.equal(s.positions[0].costBasisKnown,false);assert.equal(s.positions[0].unitCostBasisEUR,null);
   assert.equal(s.source.portfolioComplete,false);assert.equal(s.source.scope,'brokerage_visible_panel');assert.equal(s.source.quoteTimeKnown,false);
 });
@@ -18,7 +19,8 @@ test('unreconciled or duplicated visible positions do not replace a good capture
 });
 test('stale quantities and cash remain unknown, without zero filling',()=>{
   const raw=capture();raw.positions[0].quantityObservedAt=now-16*60000;raw.cashObservedAt=now-16*60000;
-  const s=sanitizeCapture(raw,now);assert.equal(s.positions[0].quantity,null);assert.equal(s.positions[0].avgPurchaseUIEUR,null);assert.equal(s.cashEUR,null);
+  const s=sanitizeCapture(raw,now);assert.equal(s.positions[0].quantity,null);assert.equal(s.positions[0].avgPurchaseUIEUR,null);
+  assert.equal(s.positions[0].quantityObservedAt,null);assert.equal(s.cashEUR,null);
 });
 
 test('a signed observed account balance remains distinct from unobserved cash and position values',()=>{

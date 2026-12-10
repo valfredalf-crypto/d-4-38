@@ -32,6 +32,7 @@ async function child(name, args, timeout) {
 async function cycle(mode) {
   const started = Date.now();
   const status = { startedAt:new Date(started).toISOString(), mode:mode.slice(2), stage:'collector' };
+  let observedFailed=false;
   try {
     await fs.mkdir(directory, { recursive:true, mode:0o700 });
     const products = await fs.readFile(path.join(application, 'tactical-products.json'));
@@ -57,6 +58,20 @@ async function cycle(mode) {
     status.freshBooks=market.withBook;
     status.histories=market.withHistory;
 
+    // Independent observed-price monitor. A legacy tactical-model failure must
+    // not prevent the fresh-book check from recording or delivering its result.
+    try {
+      const observedMode=mode==='--notify'?'--notify':'--check';
+      const observed=await child('observed-leverage-monitor.mjs',[observedMode],15000);
+      status.observed={state:observed.status,validBooks:observed.validBooks,
+        eligible:observed.eligible,actionable:observed.actionable,priceOnly:observed.priceOnly,
+        sent:observed.sent,reasons:observed.reasons};
+      if(observed.status!=='completed')observedFailed=true;
+    } catch (e) {
+      observedFailed=true;
+      status.observed={state:'failed',reason:e.killed?'child_timeout':'observer_failed'};
+    }
+
     // Always update the private diagnostic report, including on an empty market.
     // The valuation and freshness checks inside the monitor remain per instrument.
     status.stage='monitor';
@@ -65,8 +80,9 @@ async function cycle(mode) {
     status.signals = { state:result.status, bookReceived:result.bookReceived, eligible:result.eligible,
       sent:result.sent, suppressed:result.suppressed, samplesAdded:result.samplesAdded,
       archivedDates:result.archivedDates, window:result.window };
-    status.ok=true;
-    status.stage='complete';
+    status.ok=!observedFailed;
+    status.stage=observedFailed?'partial':'complete';
+    if(observedFailed){status.reason='observer_failed';process.exitCode=1;}
     status.monitorMode=action.slice(2);
   } catch (e) {
     status.ok=false;

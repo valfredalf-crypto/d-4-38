@@ -7,6 +7,7 @@ import {decorateObservedAlert} from './observed-action.mjs';
 import {resolveRivaluta} from './rivaluta-alternative.mjs';
 import {formatProposalTerms} from './report-portafoglio.mjs';
 import {holdingChoices} from './revisione-portafoglio.mjs';
+import {brokerSample,portfolioPosition,validObservedEvidence,OBSERVED_LIMITS} from './observed-leverage-monitor.mjs';
 const SITE='https://valfredalf-crypto.github.io/d-4-38';
 export const fingerprint=endpoint=>createHash('sha256').update(endpoint).digest('hex');
 export function selectTarget(subscriptions,config){
@@ -68,6 +69,28 @@ export function tacticalNotice(e, now=Date.now()) {
   return {tag:'tr-tattico-'+e.side+'-'+e.isin,title,body,action,actionReason:null,actionVersion:'tr-tattico-v1',lockscreenTitle:'TR Segnali · '+action,lockscreenBody:'Apri TR Segnali per controllare i dettagli.'};
 }
 
+export function observedLeverageNotice(e,now=Date.now()){
+ if(!validObservedEvidence(e,now))return null;
+ const name=String(e.name||e.isin).replace(/[\x00-\x1f\x7f]/g,' ').slice(0,70);
+ const rise=e.side==='rise',action=e.action==='consider_entry'?'valuta ingresso':e.action==='consider_exit'?'valuta uscita':null;
+ const headline=(rise?'Rialzo rapido osservato':e.movementBasis==='peak_retracement'?'Arretramento dal massimo osservato':'Calo rapido osservato')+(action?' · '+action:'');
+ const body=[
+  e.isin+' · '+name+' · ETF a leva '+price.format(e.leverage)+'× · '+e.exchange+' · EUR.',
+  'Tre o più book Trade Republic in '+Math.round((e.quoteAt-e.baselineAt)/60000)+' minuti; ultimo alle '+dt.format(e.quoteAt)+' (Roma).',
+  rise?'Dal prezzo lettera iniziale '+price.format(e.baselineAsk)+' € al denaro attuale '+price.format(e.bid)+' €: '+price.format(e.changePct)+'% osservato su 5.000 € con 2 € di costi ipotetici.':
+    e.movementBasis==='peak_retracement'?'Denaro dal massimo osservato '+price.format(e.peakBid)+' € a '+price.format(e.bid)+' €: '+price.format(e.changePct)+'%. Il denaro resta sopra quello iniziale o non mostra un calo sufficiente sull’intera finestra.':
+    'Denaro iniziale '+price.format(e.baselineBid)+' € e attuale '+price.format(e.bid)+' €: '+price.format(e.changePct)+'% sulla finestra osservata.',
+  'Book attuale: denaro '+price.format(e.bid)+' € · lettera '+price.format(e.ask)+' € · spread '+price.format(e.spreadBps)+' bps.',
+  e.action==='consider_entry'?'Ingresso da valutare alla lettera attuale '+price.format(e.ask)+' €; la variazione passata non predice la prossima.':
+  e.action==='consider_exit'?'Uscita da valutare al denaro attuale '+price.format(e.bid)+' €; posizione verificata nel portafoglio.':
+  (e.portfolioReason||'Portafoglio non verificato.')+' Solo movimento di prezzo, nessuna indicazione di ingresso o uscita.',
+  'Osservazione, non previsione né ordine.'
+ ].join('\n');
+ return {tag:'tr-leva-movimento-'+e.side+'-'+e.isin,title:headline+' · '+name,body,
+   action:null,actionVersion:'tr-leva-osservata-v1',lockscreenTitle:'TR Segnali · Movimento ETF a leva',
+   lockscreenBody:'Apri TR Segnali per controllare i prezzi osservati.'};
+}
+
 export async function prepareObservedNotice({title,body,tag,root},lookup=resolveRivaluta){
  const notice=observedNotice(title,body,tag);
  if(notice.action!=='Rivaluta')return notice;
@@ -124,9 +147,42 @@ export function buildSignalPayload({notice,tag,at=Date.now()}){
  if(Buffer.byteLength(JSON.stringify(payload))>3000)throw Error('Avviso oltre il limite; nessun invio');
  return payload;
 }
-export async function sendSignal({title,body='',tag='tr-screener',evidence,ttl=900,root=process.env.TR_LIVE || 'C:/Users/utente/Documents/TR-Screener-Autorun/push'}={}){
+export async function sendSignal({title,body='',tag='tr-screener',evidence,observedLeverage,ttl=900,root=process.env.TR_LIVE || 'C:/Users/utente/Documents/TR-Screener-Autorun/push'}={}){
  let notice;
- if(evidence!==undefined) {
+ if(observedLeverage!==undefined){
+   if(evidence!==undefined||!validObservedEvidence(observedLeverage))return {status:'suspended_unvalidated_signal',sent:0,failed:0,channel:'segnali'};
+   const e=observedLeverage,now=Date.now();
+   const list=JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'tactical-products.json'),'utf8'));
+   const product=list.find(p=>p.isin===e.isin);
+   if(!product||product.name!==e.name||product.sourceUrl!==e.productSource||
+      product.leverage*(product.direction==='short'?-1:1)!==e.leverage)return {status:'suspended_unvalidated_signal',sent:0,failed:0,channel:'segnali'};
+   const cache=path.join(root,'data','cache','tactical');
+   const live=JSON.parse(fs.readFileSync(path.join(cache,'live.json'),'utf8'));
+   const market=JSON.parse(fs.readFileSync(path.join(cache,'market-status.json'),'utf8'));
+   const venues=JSON.parse(fs.readFileSync(path.join(cache,'account-venues.json'),'utf8'));
+   if(live.generation!==market.generation||live.asOfMs!==market.asOfMs)return {status:'stale_quote',sent:0,failed:0,channel:'segnali'};
+   const checked=brokerSample(product,live.rows?.[e.isin],venues,now).sample;
+   if(!checked||checked.at!==e.quoteAt||checked.bid!==e.bid||checked.ask!==e.ask||checked.exchange!==e.exchange||
+      checked.bidSize!==e.bidSize||checked.askSize!==e.askSize||
+      checked.bidDepthEUR!==e.bidDepthEUR||checked.askDepthEUR!==e.askDepthEUR||
+      checked.rawSha256!==e.rawSha256||checked.sessionClose!==e.sessionClose||
+      e.action==='consider_entry'&&checked.askDepthEUR<OBSERVED_LIMITS.entryEUR/OBSERVED_LIMITS.maxDepthShare||
+      e.action==='consider_exit'&&(e.quantity>checked.bidSize||e.quantity*checked.bid>OBSERVED_LIMITS.maxDepthShare*checked.bidDepthEUR))
+     return {status:'stale_quote',sent:0,failed:0,channel:'segnali'};
+   if(e.action!=='price_only'){
+     let snapshot=null;try{snapshot=JSON.parse(fs.readFileSync(path.join(root,'..','mobile','private','portfolio-source.json'),'utf8'));}catch{}
+     const position=portfolioPosition(snapshot,e.isin,now);
+     if(position.portfolioAt!==e.portfolioAt||
+        e.action==='consider_entry'&&(position.status!=='absent'||position.entryFunded!==true||position.cashObservedAt!==e.cashObservedAt)||
+        e.action==='consider_exit'&&(position.status!=='held'||position.quantity!==e.quantity||
+          position.quantityObservedAt!==e.quantityObservedAt||checked.bidSize<position.quantity))
+       return {status:'portfolio_stale',sent:0,failed:0,channel:'segnali'};
+   }
+   notice=observedLeverageNotice(e,now);
+   if(!notice)return {status:'suspended_unvalidated_signal',sent:0,failed:0,channel:'segnali'};
+   tag=notice.tag;ttl=Math.floor((e.quoteAt+OBSERVED_LIMITS.quoteAgeMs-now)/1000);
+   if(ttl<1)return {status:'stale_quote',sent:0,failed:0,channel:'segnali'};
+ } else if(evidence!==undefined) {
    notice=tacticalNotice(evidence);
    if(!notice)return {status:'suspended_unvalidated_signal',sent:0,failed:0,channel:'segnali'};
    tag=notice.tag;
@@ -145,7 +201,7 @@ export async function sendSignal({title,body='',tag='tr-screener',evidence,ttl=9
  const keys=read('push-vapid.json'),{sendPush}=await import(pathToFileURL(path.join(root,'lib','webpush.js')).href);
  const topic=createHash('sha256').update(tag).digest('base64url').slice(0,24);
  const payload=buildSignalPayload({notice,tag});let sent=0,failed=0,lastHttp=null;
- for(const sub of selection.targets){const r=await sendPush(sub,payload,keys,{subject:SITE+'/',ttl:evidence ? ttl : Math.min(3600,Math.max(60,Number(ttl)||900)),topic});lastHttp=r.status;if(r.ok===true && lastHttp>=200 && lastHttp<300)sent++;else failed++;}
+ for(const sub of selection.targets){const r=await sendPush(sub,payload,keys,{subject:SITE+'/',ttl:evidence||observedLeverage ? ttl : Math.min(3600,Math.max(60,Number(ttl)||900)),topic});lastHttp=r.status;if(r.ok===true && lastHttp>=200 && lastHttp<300)sent++;else failed++;}
  return {status:sent?'accepted_by_push_service':'failed',sent,failed,lastHttp,channel:'segnali',deviceReceiptVerified:false};
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){

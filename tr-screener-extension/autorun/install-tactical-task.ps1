@@ -31,7 +31,7 @@ if ($Workload -eq 'Review') {
     $taskName = 'TR-Segnali-Tattici-1min'
     $entry = Join-Path $NativeDirectory 'tactical-cycle.mjs'
     $arguments = '"' + $entry + '" --notify'
-    $dependencies = @('collect-market.mjs', 'tactical-account-venues.mjs', 'tactical-model.mjs', 'tactical-monitor.mjs', 'tactical-products.json', 'tr-push.mjs')
+    $dependencies = @('collect-market.mjs', 'tactical-account-venues.mjs', 'tactical-model.mjs', 'tactical-monitor.mjs', 'tactical-products.json', 'observed-leverage-monitor.mjs', 'tr-push.mjs')
     $deadline = New-TimeSpan -Minutes 2
     $description = 'TR Segnali. Raccoglie prezzi Trade Republic di ETF a leva e verifica i segnali a 1-3 sedute.'
 }

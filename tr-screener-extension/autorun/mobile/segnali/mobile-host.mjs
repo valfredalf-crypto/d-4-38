@@ -19,6 +19,7 @@ export function sanitizeCapture(raw,now=Date.now()){
   const quantityRecent=Number.isFinite(p.quantityObservedAt) && p.quantityObservedAt<=now+120000 && now-p.quantityObservedAt<=15*60000;
   return {id:p.id,name:String(p.name || p.id).slice(0,100),type:null,marketValueEUR,
    quantity:quantityRecent?finite(p.quantity):null,avgPurchaseUIEUR:quantityRecent?finite(p.avgPurchaseUIEUR):null,
+   quantityObservedAt:quantityRecent?p.quantityObservedAt:null,
    averagePriceMeaning:'acquisto_medio_UI_non_fiscale',costBasisKnown:false,unitCostBasisEUR:null,priceEUR:null};
  });
  const total=finite(raw.portfolioValueEUR),sum=positions.reduce((n,p)=>n+p.marketValueEUR,0);

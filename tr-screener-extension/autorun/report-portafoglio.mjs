@@ -128,6 +128,7 @@ export function formatPortfolioReport(snapshot,review,lastComplete=null,stableCo
       add('   Riferimento del modello su 5.000 € nuovi a 1 anno: netto medio '+eur(item.netMeanEUR)+
        ', decimo percentile '+eur(item.netP10EUR)+', probabilità simulata '+pct(item.probabilityGain)+
        '. Denaro '+eur(item.bidEUR)+' / lettera '+eur(item.askEUR)+' '+item.currency+' su '+item.exchange+'.',
+       '   Ordine dei riferimenti: media netta, rischio P10, probabilità e concentrazione della posizione; settore e area geografica sono dedotti solo dal nome. Correlazione non misurata.',
        '   Guadagno netto sul ricavo della vendita e differenza rispetto a mantenere: non calcolabili senza due curve e lotti confrontabili nella stessa revisione.',
        '   1 mese: n.d. · 3 mesi: n.d. · 6 mesi: n.d. · 1 anno: solo riferimento standard da 5.000 € · 3 anni: n.d.');
      }

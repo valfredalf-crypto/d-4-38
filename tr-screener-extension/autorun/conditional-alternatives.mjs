@@ -4,6 +4,31 @@ const finite=Number.isFinite;
 const isId=x=>typeof x==='string'&&/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(x);
 const recent=(t,at,limit)=>Number.isSafeInteger(t)&&t<=at+1000&&at-t<=limit;
 
+// These labels are inferred only from the displayed names. They avoid an
+// obvious sector overlap; they are not evidence of measured correlation.
+function namedExposure(name){
+ const n=String(name||'').toLowerCase();
+ const sectors=[['health_care',/health[ -]?care|sanit[aà]/],['energy',/\benergy\b|\benergia\b/],
+  ['insurance',/\binsurance\b|\bassicurazion/],['banking',/\bbanks?\b|\bbancar/],
+  ['communication',/communication services|telecomunicazion/],['technology',/\btechnology\b|\btecnologia\b/]];
+ const sector=sectors.find(([,pattern])=>pattern.test(n))?.[0]||null;
+ const region=/north america|\busa\b|united states/.test(n)?'north_america':
+  /\bemu\b|euro ?zone|area euro/.test(n)?'eurozone':/\beurope\b|\beuropa\b/.test(n)?'europe':null;
+ return {sector,region};
+}
+function referenceScore(row,position,total){
+ const own=namedExposure(position.name),candidate=namedExposure(row.name);
+ const concentration=finite(total)&&total>0&&finite(position.marketValueEUR)?
+  Math.min(1,Math.max(0,position.marketValueEUR/total)):0;
+ const downsideWeight=concentration>=.35?.4:.25;
+ const regionOverlap=own.region&&candidate.region&&
+  (own.region===candidate.region||new Set([own.region,candidate.region]).size===2&&
+   [own.region,candidate.region].every(x=>x==='europe'||x==='eurozone'));
+ return {score:row.netMeanEUR+downsideWeight*Math.min(0,row.netP10EUR)+
+   100*(row.probabilityGain-.5)-(regionOverlap?70:0),sameSector:!!own.sector&&own.sector===candidate.sector,
+   sector:candidate.sector,region:candidate.region,regionOverlap:!!regionOverlap,concentration};
+}
+
 function paired(row,fromId,sourceAt,asOf,screenIds){
  return row?.fromId===fromId&&isId(row.toId)&&row.toId!==fromId&&
   [7,91,365].includes(row.horizonDays)&&row.portfolioAt===sourceAt&&
@@ -27,6 +52,7 @@ export function conditionalAlternatives({snapshot,source,referenceTopFive,asOf,s
    finite(r.netMeanEUR)&&finite(r.netP10EUR)&&finite(r.probabilityGain)&&
    finite(r.askEUR)&&r.askEUR>0&&finite(r.bidEUR)&&r.bidEUR<=r.askEUR)
   .sort((a,b)=>b.netMeanEUR-a.netMeanEUR||b.netP10EUR-a.netP10EUR||a.isin.localeCompare(b.isin));
+ const total=positions.reduce((sum,p)=>sum+(finite(p.marketValueEUR)&&p.marketValueEUR>0?p.marketValueEUR:0),0);
  return positions.map(position=>{
   const found=[];const seen=new Set([position.id]);
   const groups=snapshot?.source?.collectedAt===sourceAt?snapshot?.reallocation?.byPosition?.find(p=>p.fromId===position.id)?.horizons:[];
@@ -39,14 +65,24 @@ export function conditionalAlternatives({snapshot,source,referenceTopFive,asOf,s
     sourceScreen:row.sourceScreen,purchaseEligible:false,stableGrowthVerified:false,comparison:row});
    if(found.length===3)break;
   }
-  for(const row of references){
+  const ranked=references.map(row=>({row,fit:referenceScore(row,position,total)}))
+   .filter(x=>!x.fit.sameSector)
+   .sort((a,b)=>b.fit.score-a.fit.score||b.row.netMeanEUR-a.row.netMeanEUR||a.row.isin.localeCompare(b.row.isin));
+  const selectedSectors=new Set(found.map(x=>namedExposure(x.toName).sector).filter(Boolean));
+  for(const {row,fit} of ranked){
    if(found.length===3)break;
-   if(seen.has(row.isin))continue;seen.add(row.isin);
+   if(seen.has(row.isin))continue;
+   if(fit.sector&&selectedSectors.has(fit.sector))continue;
+   seen.add(row.isin);
+   if(fit.sector)selectedSectors.add(fit.sector);
    found.push({kind:'standard_capital_reference',toId:row.isin,toName:row.name,quoteAt:row.quoteAt,
     sourceScreen:row.assetType==='stock'?'Azioni selezione 2':'ETF selezione 2',
     purchaseEligible:false,stableGrowthVerified:false,capitalEUR:5000,horizonDays:365,
     netMeanEUR:row.netMeanEUR,netP10EUR:row.netP10EUR,probabilityGain:row.probabilityGain,
-    bidEUR:row.bidEUR,askEUR:row.askEUR,exchange:'TIB',currency:'EUR'});
+    bidEUR:row.bidEUR,askEUR:row.askEUR,exchange:'TIB',currency:'EUR',
+    selectionBasis:'media_netto_P10_probabilita_concentrazione_e_settore_dal_nome',
+    exposureInferredFromName:true,correlationVerified:false,
+    regionOverlapWithHolding:fit.regionOverlap,holdingWeightPct:100*fit.concentration});
   }
   return {fromId:position.id,fromName:position.name||position.id,marketValueEUR:position.marketValueEUR,
    taxBasisKnown:position.costBasisKnown===true,quantityKnown:finite(position.quantity)&&position.quantity>0,

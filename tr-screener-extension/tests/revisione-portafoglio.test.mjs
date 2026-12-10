@@ -64,3 +64,13 @@ test('una posizione non riceve la proposta generica su nuova liquidità, un auto
  const r=await buildReview({asOf:at,source,snapshot,refs,market:{rows:[{isin:target},{isin:ids[0]}]},resolve:async()=>({kind:'switch',sourceIsin:ids[0],toIsin:ids[0]})});
  assert.equal(r.positions[0].alternative,null);assert.match(r.positions[0].detail,/Globale/);
 });
+
+test('il riferimento standard non si presenta come cambio personalizzato nella notifica',async()=>{
+ const candidate={isin:ids[1],name:'ETF generico',assetType:'etf',capitalEUR:5000,horizonDays:365,
+  purchaseEligible:false,exchange:'TIB',currency:'EUR',quoteAt:at-1000,netMeanEUR:100,
+  netP10EUR:-200,probabilityGain:.7,bidEUR:99,askEUR:100};
+ const review=await buildReview({asOf:at,source,referenceTopFive:{rows:{etf:[candidate],stock:[]}}});
+ assert.equal(review.conditionalAlternatives[0].alternatives[0].kind,'standard_capital_reference');
+ assert.match(review.positions[0].detail,/riferimenti di mercato su 5.000/);
+ assert.doesNotMatch(review.positions[0].detail,/ETF generico|Scenario condizionale sul lotto/);
+});

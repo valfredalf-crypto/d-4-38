@@ -225,7 +225,8 @@ export async function buildReview({source,refs,market,markets,context,asOf,root,
  const conditional=conditionalAlternatives({snapshot:conditionalSnapshot??snapshot,source,referenceTopFive,asOf,screenIds:ids});
  for(const p of positions){
   const first=conditional.find(row=>row.fromId===p.isin)?.alternatives?.[0];
-  if(first)p.detail+=' Scenario condizionale da approfondire: '+tidy(first.toName)+' ('+first.toId+'). Non è un acquisto approvato: percorso stabile 12/24 ore non verificato. Il confronto sui proventi della vendita è nel rapporto solo se calcolato sul lotto.';
+  if(first?.kind==='paired_sale_model')p.detail+=' Scenario condizionale sul lotto da approfondire: '+tidy(first.toName)+' ('+first.toId+'). Non è un acquisto approvato: percorso stabile 12/24 ore non verificato. Il confronto sui proventi della vendita è nel rapporto.';
+  else if(first)p.detail+=' Il rapporto include riferimenti di mercato su 5.000 € che non costituiscono confronti personalizzati sui proventi della vendita.';
  }
  const summary=!panelOK||!valid?'Portafoglio da aggiornare dal PC.':(recent?'Portafoglio letto dal PC. ':'Ultimo portafoglio disponibile. ')+
   held.length+' posizioni, titoli '+euro(total)+'. '+(cash===null?'Liquidità non rilevata.':'Saldo '+euro(cash)+', spendibile '+euro(Math.max(cash,0))+'.');

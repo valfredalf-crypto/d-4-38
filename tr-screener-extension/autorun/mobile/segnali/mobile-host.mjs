@@ -61,6 +61,8 @@ export async function updateScreenSnapshot(nativeDirectory,screenReport,now=Date
  if(!release)return {pushStatus:'busy'};
  try{
   let source;try{source=JSON.parse(await fs.readFile(file,'utf8'));}catch(e){if(e.code==='ENOENT')return {pushStatus:'awaiting_portfolio'};throw e;}
+  if(!Array.isArray(source?.positions) || source.positions.some(p=>!Number.isFinite(p?.marketValueEUR)||p.marketValueEUR<=0))
+    return {pushStatus:'incomplete_portfolio_capture'};
   const sourceAt=source?.source?.collectedAt;
   if(!Number.isSafeInteger(sourceAt)||sourceAt>now||now-sourceAt>900000||source.source.portfolioWidgetComplete!==true)return {pushStatus:'source_expired'};
   const switchInputs=await readSwitchInputs(path.join(nativeDirectory,'push'));

@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import {evaluateWeeklyTrend,WEEKLY_TREND_VERSION,WEEKLY_TREND_POLICY} from './weekly-trend-evidence.mjs';
 export const STABLE_POLICY_VERSION='stable-observed-12h24h-v1';
 export const DEFAULT_STABLE_POLICY=Object.freeze({maxDrawdownPct:1,maxBarDropPct:.5,maxDrawdownEpisodes:2,episodeThresholdPct:.3,minSessionCoverage:.9,maxGapMs:900000,maxAgeMs:120000,cadenceMs:600000});
 const HOUR=3600000,finite=Number.isFinite,stamp=x=>Number.isSafeInteger(x)&&x>=1e12,hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -129,10 +130,9 @@ export function scanHistoricalStableGrowth(e,{isin,exchange,currency='EUR',asOf,
  }
  return {...base,status:'no_historical_window',reason:latestReason??'no_completed_bars_in_72h',scanned};
 }
-export function emptyStableContext(asOf,reason='complete_intraday_unavailable'){return {asOf,policy:{...DEFAULT_STABLE_POLICY},rows:{},reason,inputStatus:{},decisions:new Map()};}
+export function emptyStableContext(asOf,reason='weekly_chart_unavailable'){return {asOf,policy:{...WEEKLY_TREND_POLICY},rows:{},reason,inputStatus:{},decisions:new Map(),mode:'weekly'};}
 export async function loadStableGrowthContext(directory,asOf){
  const context=emptyStableContext(asOf),root=path.join(directory,'mobile','private');
- try{context.policy=stablePolicy(JSON.parse(await fs.readFile(path.join(root,'stable-growth-policy.json'),'utf8')));}catch(e){if(e.code!=='ENOENT'){context.reason='invalid_policy';context.invalidPolicy=true;}}
  const read=async(name,maxBytes)=>{try{
   const f=path.join(root,name),st=await fs.stat(f);if(st.size>maxBytes)throw Error('oversize');
   const bytes=await fs.readFile(f);if(bytes.length>maxBytes)throw Error('oversize');
@@ -140,23 +140,18 @@ export async function loadStableGrowthContext(directory,asOf){
   if(v.schema!==1||!v.rows||typeof v.rows!=='object'||Array.isArray(v.rows))throw Error('schema');
   context.inputStatus[name]={status:'loaded',rows:Object.keys(v.rows).length,asOf:stamp(v.asOf)?v.asOf:null};return v.rows;
  }catch(e){context.inputStatus[name]={status:e.code==='ENOENT'?'absent':e.message==='oversize'?'oversize':'invalid'};return {};}};
- const [evidence,native]=await Promise.all([read('stable-growth-evidence.json',32*1024*1024),read('stable-intraday-observations.json',64*1024*1024)]);
- const rows=Object.create(null);let nativeAccepted=0,nativeRejected=0;
- for(const [isin,row] of Object.entries(native)){const converted=nativeObservationEvidence(row,isin);if(converted){rows[isin]=converted;nativeAccepted++;}else nativeRejected++;}
- // Complete, explicitly supplied evidence keeps precedence. Never attach a
- // different venue's metadata to native TIB bars, or silently refresh its dates.
- for(const [isin,row] of Object.entries(evidence))if(idOK(isin))rows[isin]=row;
- context.rows=rows;context.inputStatus.nativeAdapted=nativeAccepted;context.inputStatus.nativeRejected=nativeRejected;
- if(!context.invalidPolicy)context.reason=Object.keys(evidence).length?'evidence_loaded':nativeAccepted?'native_observations_metadata_unverified':'complete_intraday_unavailable';
+ const weekly=await read('stable-weekly-trend.json',16*1024*1024);
+ context.rows=Object.fromEntries(Object.entries(weekly).filter(([isin])=>idOK(isin)));
+ context.reason=Object.keys(context.rows).length?'trade_republic_5d_loaded':'weekly_chart_unavailable';
  return context;
 }
 export function stableDecision(context,isin,exchange='TIB'){
  const ctx=context||emptyStableContext(Date.now());const key=isin+'|'+exchange;
  if(!ctx.decisions)ctx.decisions=new Map();
- if(!ctx.decisions.has(key))ctx.decisions.set(key,ctx.invalidPolicy?{eligible:false,status:'excluded',reason:'invalid_policy'}:evaluateStableGrowth(ctx.rows?.[isin],{isin,exchange,currency:'EUR',asOf:ctx.asOf,policy:ctx.policy}));
+ if(!ctx.decisions.has(key))ctx.decisions.set(key,evaluateWeeklyTrend(ctx.rows?.[isin],{isin,exchange,asOf:ctx.asOf,policy:ctx.policy}));
  return ctx.decisions.get(key);
 }
-export function filterStableMarket(market,context){return {...market,rows:(market?.rows||[]).filter(r=>stableDecision(context,r.isin,r.exchange||'TIB').eligible),reason:'Sono ammesse solo alternative con percorso intraday stabile verificato a 12 e 24 ore.'};}
+export function filterStableMarket(market,context){return {...market,rows:(market?.rows||[]).filter(r=>stableDecision(context,r.isin,r.exchange||'TIB').eligible),reason:'Sono ammesse solo alternative con trend settimanale Trade Republic osservato e verificato.'};}
 export function filterStableSnapshot(snapshot,context){
  if(!snapshot||typeof snapshot!=='object')return snapshot;
  const copy=structuredClone(snapshot),quoteFresh=row=>stamp(row?.quoteAt)&&row.quoteAt<=context?.asOf&&context.asOf-row.quoteAt<=120000,accept=row=>quoteFresh(row)&&stableDecision(context,row.toId,'TIB').eligible;
@@ -170,46 +165,36 @@ export function filterStableSnapshot(snapshot,context){
   for(const p of a.byPosition||[])for(const group of p.horizons||[]){
    group.scenarios=(group.scenarios||[]).filter(accept);
    if(group.lastComparison)group.lastComparison={...group.lastComparison,scenarios:[]};
-   if(!group.scenarios.length){group.reason='Nessuna alternativa con rialzo stabile verificato a 12 e 24 ore. Dati intraday completi mancanti oppure soglie non superate.';}
+   if(!group.scenarios.length){group.reason='Trend settimanale Trade Republic non verificato per un nuovo acquisto oppure condizioni di rischio e costo non soddisfatte.';}
   }
-  if(!a.scenarios.length&&!a.proposals.length&&!(a.byPosition||[]).some(p=>(p.horizons||[]).some(h=>h.scenarios?.length))){a.status='blocked';a.reason='Nessuna alternativa con percorso stabile verificato a 12 e 24 ore e prezzi attuali. Le posizioni e i controlli di rischio restano visibili.';}
-  a.scenarioCoverage={...a.scenarioCoverage,qualifiedPairs:(a.byPosition||[]).reduce((n,p)=>n+(p.horizons||[]).reduce((s,h)=>s+(h.scenarios?.length||0),0),0),reason:'Filtro osservato 12/24 ore applicato; le stime di guadagno restano scenari.'};
+  if(!a.scenarios.length&&!a.proposals.length&&!(a.byPosition||[]).some(p=>(p.horizons||[]).some(h=>h.scenarios?.length))){a.status='blocked';a.reason='Trend settimanale Trade Republic e prezzi attuali non bastano per approvare un cambio. Le posizioni e i controlli di rischio restano visibili.';}
+  a.scenarioCoverage={...a.scenarioCoverage,qualifiedPairs:(a.byPosition||[]).reduce((n,p)=>n+(p.horizons||[]).reduce((s,h)=>s+(h.scenarios?.length||0),0),0),reason:'Filtro settimanale osservato Trade Republic applicato; le stime di guadagno restano scenari.'};
  }
  const receipt=stableFilterReceipt(context);
- // When every examined candidate has real intraday bars but lacks verified
- // calendar/price-basis metadata, a generic "thresholds not met" message is
- // misleading. This changes wording only; eligibility is unchanged.
- if(receipt.examined>0&&receipt.exclusions.missing_verified_metadata===receipt.examined&&a){
-  const explanation='Serie intraday presenti per '+receipt.examined+' strumenti, incluse le osservazioni di ieri quando disponibili nell’archivio di 72 ore, ma calendario e base del prezzo non verificati. Non è stato possibile misurare la stabilità; sono ammesse piccole oscillazioni entro le soglie dichiarate.';
+ if(receipt.examined>0&&receipt.exclusions.series_absent===receipt.examined&&a){
+  const explanation='Grafico Trade Republic a 5 giorni non disponibile per i candidati esaminati. I riferimenti del modello restano informativi e non sono acquisti approvati.';
   for(const p of a.byPosition||[])for(const group of p.horizons||[])if(!group.scenarios?.length)group.reason=explanation;
-  if(a.status==='blocked')a.reason=explanation+' Le posizioni e i controlli di rischio restano visibili.';
+  if(a.status==='blocked')a.reason=explanation;
  }
- copy.stableGrowthFilter={version:receipt.version,asOf:receipt.asOf,policySha256:receipt.policySha256,sourceStatus:receipt.sourceStatus,examined:receipt.examined,eligible:receipt.eligible,inputStatus:receipt.inputStatus,exclusions:receipt.exclusions,diagnostics:receipt.decisions.slice(0,100).map(d=>({isin:d.isin,exchange:d.exchange,eligible:d.eligible,reason:d.reason,windows:d.windows,diagnostics:d.diagnostics,historical:d.historical})),diagnosticsOmitted:Math.max(0,receipt.decisions.length-100),evidenceSha256:hash(receipt.decisions.map(d=>({...d,receipt:d.receipt?{...d.receipt,evaluatedAt:null}:undefined})))};return copy;
+ copy.stableGrowthFilter={version:receipt.version,asOf:receipt.asOf,policySha256:receipt.policySha256,sourceStatus:receipt.sourceStatus,examined:receipt.examined,eligible:receipt.eligible,inputStatus:receipt.inputStatus,exclusions:receipt.exclusions,diagnostics:receipt.decisions.slice(0,100).map(d=>({isin:d.isin,exchange:d.exchange,eligible:d.eligible,reason:d.reason,metrics:d.metrics,observations:d.observations,collectedAt:d.collectedAt,receipt:d.receipt})),diagnosticsOmitted:Math.max(0,receipt.decisions.length-100),evidenceSha256:hash(receipt.decisions)};return copy;
 }
 export function stableFilterReceipt(context){
- const ctx=context||emptyStableContext(Date.now());ctx.historicalCache??=new Map();
- const decisions=[...(ctx.decisions?.entries()||[])].map(([key,v])=>{
-  const [isin,exchange]=key.split('|');
-  if(!ctx.historicalCache.has(key))ctx.historicalCache.set(key,scanHistoricalStableGrowth(ctx.rows?.[isin],{isin,exchange,asOf:ctx.asOf,policy:ctx.policy}));
-  return {isin,exchange,eligible:v.eligible,reason:v.reason,windows:v.windows,diagnostics:v.diagnostics,receipt:v.receipt,historical:ctx.historicalCache.get(key)};
- });
+ const ctx=context||emptyStableContext(Date.now());
+ const decisions=[...(ctx.decisions?.entries()||[])].map(([key,v])=>{const [isin,exchange]=key.split('|');return {isin,exchange,...v};});
  const exclusions={};for(const d of decisions)if(!d.eligible)exclusions[d.reason]=(exclusions[d.reason]||0)+1;
- return {version:STABLE_POLICY_VERSION,asOf:ctx.asOf,policy:ctx.policy,policySha256:hash(ctx.policy),sourceStatus:ctx.reason,inputStatus:ctx.inputStatus||{},examined:decisions.length,eligible:decisions.filter(x=>x.eligible).length,exclusions,decisions};
+ return {version:WEEKLY_TREND_VERSION,asOf:ctx.asOf,policy:ctx.policy,policySha256:hash(ctx.policy),sourceStatus:ctx.reason,inputStatus:ctx.inputStatus||{},examined:decisions.length,eligible:decisions.filter(x=>x.eligible).length,exclusions,decisions};
 }
 export function stableDiagnosticText(context){
- const receipt=stableFilterReceipt(context),labels={series_absent:'serie assente',missing_verified_metadata:'metadato calendario/base di prezzo mancante',intraday_identity_mismatch:'sede, valuta o identità non corrispondenti',unverified_calendar:'calendario non verificato',invalid_calendar:'calendario incoerente',stale_collection:'raccolta non aggiornata',stale_last_bar:'ultima barra non aggiornata',unsupported_native_cadence:'cadenza nativa non idonea'};
+ const receipt=stableFilterReceipt(context),labels={series_absent:'grafico 5 giorni assente',weekly_identity_unverified:'sede, valuta o identità non verificati',stale_collection:'grafico non aggiornato',stale_book:'book non aggiornato',short_or_altered_weekly_path:'percorso troppo corto o modificato',weekly_span_or_last_bar:'periodo o ultima barra insufficienti',weekly_coverage:'copertura settimanale insufficiente',weekly_trend_not_stable:'rialzo regolare settimanale non superato'};
  const counts=Object.entries(receipt.exclusions).map(([reason,n])=>n+' '+(labels[reason]||reason));
  const lines=receipt.decisions.slice(0,100).map(d=>{
-  const windows=d.diagnostics?.windows||d.windows||[];
-  const age=d.diagnostics?.lastBarAgeMs;
-  const historical=d.historical?.status==='historical_window_found'?'; ultima finestra retrospettiva completa '+new Date(d.historical.lastHistoricalEndAt).toISOString()+' (non idoneità corrente)':
-    d.historical?.reason==='calendar_or_price_basis_unverified'?'; retrospettiva 72h non calcolabile senza calendario/base del prezzo verificati':'';
-  return d.isin+' '+d.exchange+': '+(labels[d.reason]||d.reason)+'; '+windows.map(w=>w.hours+'h '+(w.expectedObservations===null?w.observations+' barre osservate, attese non determinabili senza calendario':w.observations+'/'+w.expectedObservations+' barre')+(w.coverage===null||w.coverage===undefined?'':', copertura '+(100*w.coverage).toFixed(1)+'%')).join('; ')+(finite(age)?'; ultima barra '+(age/60000).toFixed(1)+' minuti fa':'')+historical;
+  const m=d.metrics;
+  return d.isin+' '+d.exchange+': '+(labels[d.reason]||d.reason)+'; '+d.observations+' barre TR'+(m?'; rendimento '+m.returnPct.toFixed(2)+'%, crescita retta '+m.fittedGrowthPct.toFixed(2)+'%, arretramento max '+m.maxDrawdownPct.toFixed(2)+'%, Ulcer '+m.ulcerPct.toFixed(2)+'%, '+m.substantialDates+' giornate coperte':'')+(stamp(d.collectedAt)?'; raccolto '+new Date(d.collectedAt).toISOString():'');
  });
  if(receipt.decisions.length>100)lines.push((receipt.decisions.length-100)+' ulteriori diagnosi nel JSON completo.');
  return ['Diagnostica serie: '+(counts.join('; ')||(receipt.examined?'nessuna esclusione':'nessun candidato esaminato')),...lines].join('\n');
 }
-export function stableFilterText(context){const p=context?.policy||DEFAULT_STABLE_POLICY;return 'Filtro notifiche: rialzo osservato positivo a 12 e 24 ore; arretramento massimo '+p.maxDrawdownPct+'%, calo per barra fino a '+p.cadenceMs/60000+' minuti massimo '+p.maxBarDropPct+'%, massimo '+p.maxDrawdownEpisodes+' episodi dal picco di almeno '+p.episodeThresholdPct+'%, ultima ora non negativa. Copertura delle sedute almeno '+Math.round(p.minSessionCoverage*100)+'%; nessun buco aperto oltre '+p.maxGapMs/60000+' minuti; ultimo dato entro '+p.maxAgeMs/60000+' minuti. Dati insufficienti: strumento escluso. Stabilità osservata, non garanzia futura.\n'+stableDiagnosticText(context);}
+export function stableFilterText(context){const p=context?.policy||WEEKLY_TREND_POLICY;return 'Filtro notifiche: trend osservato sul grafico Trade Republic a 5 giorni, almeno '+p.minDates+' giornate e '+p.minBars+' barre, rendimento e pendenza positivi, arretramento massimo '+p.maxDrawdownPct+'%, indice Ulcer massimo '+p.maxUlcerPct+'%, flessione nell’ultima giornata non oltre '+p.maxLastDateDropPct+'%. Book entro '+p.maxBookAgeMs/60000+' minuti; barra del grafico entro '+p.maxChartBarAgeMs/HOUR+' ore. Soglie operative iniziali, non validate come previsione. Dati insufficienti: strumento escluso.\n'+stableDiagnosticText(context);}
 export function filterStableReview(review,context){
  const result=structuredClone(review);
  result.opportunities=(result.opportunities||[]).filter(r=>r.status==='unavailable'||stableDecision(context,r.isin,r.exchange||'TIB').eligible);
@@ -217,10 +202,10 @@ export function filterStableReview(review,context){
  result.positions=(result.positions||[]).map(p=>{
   const verified=Array.isArray(p.stableTargetIds)&&p.stableTargetIds.every(id=>stableDecision(context,id,'TIB').eligible);
   if(p.alternative&&!stableDecision(context,p.alternative.toIsin,'TIB').eligible)p.alternative=null;
-  if(!verified){p.alternative=null;p.detail='Proposte di acquisto sospese: percorso stabile a 12 e 24 ore non verificato.'+(finite(p.marketValueEUR)?' Valore posizione '+p.marketValueEUR.toFixed(2)+' EUR.':'')+(finite(p.weightPct)?' Peso '+p.weightPct.toFixed(2)+'%.':'');if(/cambio|riallocaz/i.test(p.action||''))p.action='Riallocazione sospesa; controlla i rischi della posizione';}
+  if(!verified){p.alternative=null;p.detail='Proposte di acquisto sospese: trend settimanale Trade Republic non verificato.'+(finite(p.marketValueEUR)?' Valore posizione '+p.marketValueEUR.toFixed(2)+' EUR.':'')+(finite(p.weightPct)?' Peso '+p.weightPct.toFixed(2)+'%.':'');if(/cambio|riallocaz/i.test(p.action||''))p.action='Riallocazione sospesa; controlla i rischi della posizione';}
   return p;
  });
  result.stableGrowthFilter=stableFilterReceipt(context);
- result.coverage=[result.coverage,'Filtro rialzo stabile 12/24 ore: '+result.stableGrowthFilter.eligible+' idonei su '+result.stableGrowthFilter.examined+' verificati; dati mancanti esclusi.'].filter(Boolean).join(' ');
+ result.coverage=[result.coverage,'Filtro trend settimanale Trade Republic: '+result.stableGrowthFilter.eligible+' idonei su '+result.stableGrowthFilter.examined+' verificati; dati mancanti esclusi.'].filter(Boolean).join(' ');
  return result;
 }

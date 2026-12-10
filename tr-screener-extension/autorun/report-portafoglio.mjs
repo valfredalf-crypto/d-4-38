@@ -1,4 +1,4 @@
-import {loadStableGrowthContext,emptyStableContext,filterStableSnapshot,stableFilterText} from './stable-growth-filter.mjs';
+import {loadStableGrowthContext,emptyStableContext,filterStableSnapshot,stableFilterText,stableDecision} from './stable-growth-filter.mjs';
 import {randomUUID} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -76,7 +76,7 @@ export function formatPortfolioReport(snapshot,review,lastComplete=null,stableCo
      .sort((a,b)=>b.incrementalEUR-a.incrementalEUR).filter(row=>{if(targets.has(row.toId))return false;targets.add(row.toId);return true;}).slice(0,3);
     add('',clean(p.name)+' ('+p.id+') · '+(rows.length?(reference?'Previsioni precedenti':group.decision==='conditional_review'?'Valuta il cambio':'Mantieni'):'Confronto indisponibile')+' · '+rows.length+' alternative.');
     if(!rows.length){add(clean(group?.reason||snapshot.reallocation?.scenarioCoverage?.reason||'Mancano dati confrontabili.'));continue;}
-    if(reference)add('ARCHIVIO: queste alternative non sono proposte correnti e non hanno superato il filtro intraday di questa revisione.','Previsioni calcolate il '+when(reference.sampledAt)+' (Roma), con i prezzi originali indicati sotto. Quotazioni da aggiornare.');
+    if(reference)add('ARCHIVIO: queste alternative non sono proposte correnti e non hanno superato il filtro settimanale di questa revisione.','Previsioni calcolate il '+when(reference.sampledAt)+' (Roma), con i prezzi originali indicati sotto. Quotazioni da aggiornare.');
     rows.forEach((r,i)=>{
      add((i+1)+'. '+clean(r.toName)+' ('+r.toId+'). '+(reference?'Vendita simulata: ':'Vendi ')+r.sellQty+' a '+eur(r.sellBidEUR)+' = '+eur(r.amountEUR)+'. '+(reference?'Acquisto simulato: ':'Acquista ')+r.buyQty+' a '+eur(r.buyAskEUR)+' = '+eur(r.buyValueEUR)+'.',
       '   Netto atteso sulla quota: mantenendo '+eur(r.holdNetEUR)+', cambiando '+eur(r.switchNetEUR)+', differenza '+eur(r.incrementalEUR)+'.',
@@ -103,7 +103,7 @@ export function formatPortfolioReport(snapshot,review,lastComplete=null,stableCo
   const conditional=Array.isArray(review.conditionalAlternatives)?review.conditionalAlternatives:[];
   if(conditional.length){
    add('','Migliori alternative condizionali del modello per ciascuna posizione',
-    'Sono ipotesi da approfondire, non proposte di acquisto corrente: crescita stabile osservata a 12 e 24 ore non verificata. I riferimenti su 5.000 € non sono scalati al capitale liberato dalla vendita.');
+    'Sono ipotesi da approfondire, non proposte di acquisto corrente: trend settimanale Trade Republic non verificato. I riferimenti su 5.000 € non sono scalati al capitale liberato dalla vendita.');
    for(const group of conditional){
     if(!positions.some(p=>p.id===group.fromId))continue;
     add('',clean(group.fromName)+' ('+group.fromId+') · valore osservato '+eur(group.marketValueEUR)+
@@ -142,15 +142,17 @@ export function formatPortfolioReport(snapshot,review,lastComplete=null,stableCo
    add('','Top '+category+' · '+label+' · '+rows.length+' righe'+(Number.isInteger(coverage?.eligible)?' su '+coverage.eligible+' stime nella graduatoria':'')+'.');
    for(const [i,r] of rows.entries()){
     const quoteFresh=r.quoteStatus==='fresh' && Number.isFinite(r.quoteAt) && r.quoteAt<=at && at-r.quoteAt<=120000;
+    const trend=stableDecision(stableContext,r.id,r.exchange||'TIB'),weekly=trend.metrics;
     add((i+1)+'. '+clean(r.name)+' ('+r.id+') · netto medio '+eur(r.netMeanEUR)+', decimo percentile '+eur(r.netP10EUR)+', probabilità simulata '+pct(r.probabilityGain)+'. '+
       (r.forecastSource==='screener_pg'?'Stima PG della scheda del '+when(r.sampledAt):'Stima AlgSto; quotazione del '+when(r.quoteAt??r.sampledAt))+' (Roma).'+
-      (quoteFresh?' Lettera '+eur(r.askEUR)+', '+(r.eligibleForPurchase?'supera':'non supera')+' i filtri di acquisto.':' Prezzo di acquisto attuale da verificare.'));
+      (quoteFresh?' Lettera '+eur(r.askEUR)+', '+(r.eligibleForPurchase?'supera':'non supera')+' i filtri di acquisto.':' Prezzo di acquisto attuale da verificare.')+
+      (trend.eligible&&weekly?' Trend TR 5 giorni: '+weekly.returnPct.toFixed(2)+'%, arretramento max '+weekly.maxDrawdownPct.toFixed(2)+'%, Ulcer '+weekly.ulcerPct.toFixed(2)+'%, '+weekly.observations+' barre su '+weekly.substantialDates+' giornate.':' Trend TR 5 giorni: '+clean(trend.reason)+'.'));
    }
    if(!rows.length)add('Nessuna stima comparabile disponibile.');
   }
   const reference=review.referenceTopFive;
-  add('','Graduatoria descrittiva prima del filtro intraday · 1 anno · 5.000 € per investimento',
-   'Queste stime del modello non sono proposte di acquisto: crescita stabile osservata a 12 e 24 ore non verificata. La graduatoria corrente idonea all’acquisto resta quella filtrata sopra.');
+  add('','Graduatoria descrittiva prima del filtro settimanale · 1 anno · 5.000 € per investimento',
+   'Queste stime del modello non sono proposte di acquisto: trend settimanale Trade Republic non verificato. La graduatoria corrente idonea all’acquisto resta quella filtrata sopra.');
   for(const [type,category] of [['etf','ETF'],['stock','Azioni']]){
    const rows=Array.isArray(reference?.rows?.[type])?reference.rows[type].slice(0,5):[];
    add('Top '+category+' descrittiva · '+rows.length+' strumenti.'+(rows.length<5?' Campione inferiore a cinque per i controlli disponibili.':''));
@@ -163,7 +165,7 @@ export function formatPortfolioReport(snapshot,review,lastComplete=null,stableCo
  }
  if(lastComplete){
   add('','Ultima analisi completa',when(lastComplete.generatedAt)+' (Roma) · '+clean(lastComplete.id),
-   'ARCHIVIO: queste simulazioni non sono proposte correnti e non hanno superato il filtro intraday di questa revisione. Usano il portafoglio osservato il '+when(lastComplete.source.collectedAt)+' e i prezzi alle ore indicate.');
+   'ARCHIVIO: queste simulazioni non sono proposte correnti e non hanno superato il filtro settimanale di questa revisione. Usano il portafoglio osservato il '+when(lastComplete.source.collectedAt)+' e i prezzi alle ore indicate.');
   for(const position of lastComplete.reallocation.byPosition){
    for(const group of position.horizons){
     if(!group.scenarios?.length)continue;

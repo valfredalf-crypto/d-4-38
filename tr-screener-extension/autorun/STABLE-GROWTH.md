@@ -1,41 +1,33 @@
-# Filtro delle proposte di riallocazione
+# Filtro del trend settimanale Trade Republic
 
-La regola `stable-observed-12h24h-v1` si applica ai nuovi acquisti nei report,
-nelle notifiche e nelle copie inviate all'app. Non modifica quote detenute,
-conto, prezzi originali, report storici o avvisi di rischio.
+La regola corrente `tr-native-5d-trend-v1` valuta i nuovi acquisti nei report,
+nelle notifiche e nelle copie inviate a TR Segnali. Usa il grafico nativo
+`aggregateHistoryLight` con `range: 5d`, richiesto per l'ISIN sulla sede TIB.
+La richiesta autenticata, l'anagrafica dello strumento e la quotazione
+denaro/lettera devono concordare su ISIN, sede e valuta EUR. La risposta del
+grafico può omettere questi tre campi: in tal caso la provenienza si lega
+alla richiesta e al listing verificato, senza inventare metadati nel payload.
 
-Occorrono rialzi positivi a 12 e 24 ore trascorse, arretramento massimo 1%,
-calo massimo 0,5% per barra OHLC nativa di 10 minuti, al massimo due episodi
-di calo almeno 0,3% e ultima ora non negativa. Il controllo è conservativo
-rispetto all'ordine ignoto dei massimi e minimi intrabar. La copertura delle
-sedute deve essere almeno 90%, senza buchi oltre 15 minuti a mercato aperto,
-con ultimo dato e quotazioni correnti entro due minuti. Le soglie sono
-criteri operativi, non risultati di validazione predittiva.
+Occorrono almeno 36 barre OHLC native completate, distribuite su quattro date
+con almeno sei barre ciascuna e senza buchi intragiornalieri oltre due
+cadenze. Il periodo deve coprire almeno tre giorni. Rendimento e pendenza
+logaritmica stimata devono essere positivi; il punteggio pendenza meno indice
+Ulcer meno metà dell'arretramento massimo deve essere positivo.
+L'arretramento massimo non può superare il 3%, l'indice Ulcer l'1,5% e la
+flessione dell'ultima giornata lo 0,5%. Il grafico deve essere acquisito
+entro 15 minuti, la sua ultima barra entro due ore e il book entro due minuti.
+Le soglie sono operative iniziali, non validate come predittori di guadagno.
 
-Il filtro richiede identità, sede, valuta, base di prezzo e calendario
-documentati. Non ammette due soli prezzi, barre sintetiche o riempimento
-dei periodi chiusi. Un mercato chiuso non produce una nuova proposta corrente.
-Le copie archiviate rimangono datate e non sono riproposte come acquisti attuali.
+L'algoritmo usa l'intero percorso osservato, compresi massimi e minimi delle
+barre, e rifiuta barre sintetiche, dati alterati e salti di scala evidenti.
+Una crescita passata non garantisce il rendimento futuro. L'OHLC del provider
+può rappresentare quotazioni anziché scambi; per acquistare restano necessari
+il book corrente, il controllo dei costi, delle imposte e del rischio.
+Se il grafico è assente o incompleto il candidato resta un riferimento
+informativo, non diventa una proposta corrente.
 
-`balanced-candidates.mjs` conserva automaticamente 72 ore dei veri OHLC
-già acquisiti dal feed nativo, con risoluzione originale, ricevute e SHA-256.
-L'archivio `mobile/private/stable-intraday-observations.json` non è una prova
-di ammissibilità. Al 10 dicembre 2026 TIB fornisce barre da 10 minuti ma
-`tradingTimes` è nullo: il calendario completo e la base di prezzo non sono
-indipendentemente riconciliati. Perciò il sistema non converte automaticamente
-questo archivio in `stable-growth-evidence.json`. In assenza di prove complete,
-esclude il candidato e comunica il motivo; non inventa un giudizio di stabilità.
-
-La diagnostica può scorrere all'indietro le barre completate nelle ultime 72 ore
-e trovare l'ultima finestra 12/24 ore con percorso stabile **solo se** sono
-disponibili calendario e base del prezzo verificati della stessa sede. Registra
-l'orario di fine finestra e l'orario effettivo della raccolta. Una finestra
-retrospettiva resta `currentPurchaseEligible: false`: non approva un nuovo
-acquisto, non rinnova una quotazione scaduta e non sostituisce la verifica
-corrente delle due finestre. Se i metadati mancano, la scansione segnala il
-blocco anziché dedurre gli orari di seduta dalle sole barre.
-
-L'installer scarica da un commit immutabile gli otto file dichiarati nel
-manifest, verifica hash e sintassi, rifiuta modifiche concorrenti e conserva
-backup degli originali. Senza `-Apply` effettua soltanto la preparazione.
-Il manifest e l'installer non contengono portafogli, credenziali o sottoscrizioni push.
+Il modulo `weekly-trend-evidence.mjs` conserva osservazioni e digest SHA-256
+in `mobile/private/stable-weekly-trend.json`. I vecchi dati intraday
+12/24/72 ore restano archivio diagnostico ma non determinano l'idoneità
+settimanale. Le simulazioni storiche restano datate e distinte dai nuovi
+acquisti. Nessuna regola modifica il conto o invia ordini.

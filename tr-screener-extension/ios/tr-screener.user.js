@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.4.9
+// @version      5.4.10
 // @description  Screener Trade Republic per azioni ed ETF con netti attesi, rialzi osservati e schede Algsto storiche per azioni, ETF e crypto.
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -11087,8 +11087,18 @@ const ALGSTO_ENGINE = (() => {
   const ALG_HASH = {'#azioni-algsto':'stock','#etfalgsto':'etf'};
   const algBoardPath = () => location.pathname.replace(/\/$/,'');
   const ALG_LOGIN_FIELDS='input[type=password],input[type=tel],input[autocomplete=one-time-code]';
+  // Screener numeric filters can use type=tel. A telephone field only implies
+  // an authentication wall when its own form or dialog identifies login.
+  const algAuthTelephone = input => {
+    if(input.type!=='tel')return true;
+    const scope=input.closest?.('form,dialog,[role="dialog"]');
+    const label=[location.pathname,input.getAttribute?.('name'),input.getAttribute?.('autocomplete'),
+      input.getAttribute?.('placeholder'),scope?.getAttribute?.('aria-label'),scope?.className,
+      scope?.textContent?.slice(0,200)].filter(Boolean).join(' ');
+    return /\b(?:login|log.in|accesso|accedi|telefono|phone|otp|verification|verifica|codice|pin)\b/i.test(label);
+  };
   const algLoginVisible = () => [...document.querySelectorAll(ALG_LOGIN_FIELDS)].some(input => {
-    if(!input.isConnected)return false;
+    if(!input.isConnected || !algAuthTelephone(input))return false;
     const style=getComputedStyle(input);
     return style.display!=='none' && style.visibility==='visible' &&
       [...input.getClientRects()].some(rect=>rect.width>0 && rect.height>0);
@@ -11315,7 +11325,11 @@ const ALGSTO_ENGINE = (() => {
     a.pageRows.forEach((row,i)=>{const tr=algControls.body.children[i];if(tr?.dataset.algIsin===row.isin)algPaintObserved(tr,row,now);});
   }
   addEventListener('hashchange',algUiTick);
-  setInterval(algUiTick,1000);
+  let algUiLastError=null,algUiLastTick=null;
+  setInterval(()=>{try{algUiTick();algUiLastError=null;}catch(error){algUiLastError=String(error?.message||error).slice(0,180);}finally{algUiLastTick=Date.now();}},1000);
+  window.__trsortAlgstoMountStatus=()=>({version:'5.4.10',path:algBoardPath(),hidden:document.hidden,
+    boardVisible:algBoardVisible(),loginVisible:algLoginVisible(),widgets:document.querySelectorAll('.widgetScreener').length,
+    strips:document.querySelectorAll('.trsortAlgstoTabs').length,lastTick:algUiLastTick,lastError:algUiLastError});
   addEventListener('resize',()=>{if(algActive)algLayout();});
   document.addEventListener('scroll',e=>{if(algActive&&!algPanel.contains(e.target))algLayout();},{capture:true,passive:true});
   window.__trsortAlgsto=()=>({kind:algActive?.kind||null,horizon:algActive?.h||null,valuation:algActive?.mode||null,capitalEUR:PG_CAP,

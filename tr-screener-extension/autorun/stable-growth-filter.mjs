@@ -152,6 +152,14 @@ export function filterStableSnapshot(snapshot,context){
   a.scenarioCoverage={...a.scenarioCoverage,qualifiedPairs:(a.byPosition||[]).reduce((n,p)=>n+(p.horizons||[]).reduce((s,h)=>s+(h.scenarios?.length||0),0),0),reason:'Filtro osservato 12/24 ore applicato; le stime di guadagno restano scenari.'};
  }
  const receipt=stableFilterReceipt(context);
+ // When every examined candidate has real intraday bars but lacks verified
+ // calendar/price-basis metadata, a generic "thresholds not met" message is
+ // misleading. This changes wording only; eligibility is unchanged.
+ if(receipt.examined>0&&receipt.exclusions.missing_verified_metadata===receipt.examined&&a){
+  const explanation='Serie intraday presenti per '+receipt.examined+' strumenti, incluse le osservazioni di ieri quando disponibili nell’archivio di 48 ore, ma calendario e base del prezzo non verificati. Non è stato possibile misurare la stabilità; sono ammesse piccole oscillazioni entro le soglie dichiarate.';
+  for(const p of a.byPosition||[])for(const group of p.horizons||[])if(!group.scenarios?.length)group.reason=explanation;
+  if(a.status==='blocked')a.reason=explanation+' Le posizioni e i controlli di rischio restano visibili.';
+ }
  copy.stableGrowthFilter={version:receipt.version,asOf:receipt.asOf,policySha256:receipt.policySha256,sourceStatus:receipt.sourceStatus,examined:receipt.examined,eligible:receipt.eligible,inputStatus:receipt.inputStatus,exclusions:receipt.exclusions,diagnostics:receipt.decisions.slice(0,100).map(d=>({isin:d.isin,exchange:d.exchange,eligible:d.eligible,reason:d.reason,windows:d.windows,diagnostics:d.diagnostics})),diagnosticsOmitted:Math.max(0,receipt.decisions.length-100),evidenceSha256:hash(receipt.decisions.map(d=>({...d,receipt:d.receipt?{...d.receipt,evaluatedAt:null}:undefined})))};return copy;
 }
 export function stableFilterReceipt(context){

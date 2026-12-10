@@ -50,3 +50,17 @@ test('review receipt and app snapshot carry the same explicit diagnostic reason'
  const out=filterStableSnapshot({rankings:[{id:ISIN,exchange:'TIB',quoteAt:ASOF}],positions:[]},ctx),receipt=stableFilterReceipt(ctx);
  assert.deepEqual(out.rankings,[]);assert.deepEqual(out.stableGrowthFilter.exclusions,{missing_verified_metadata:1});assert.equal(out.stableGrowthFilter.diagnostics[0].reason,receipt.decisions[0].reason);assert.deepEqual(out.stableGrowthFilter.diagnostics[0].diagnostics.windows,receipt.decisions[0].diagnostics.windows);
 });
+test('missing verified metadata is named precisely without changing purchase eligibility',async t=>{
+ const {dir}=await fixture(t,{observations:{schema:1,rows:{[ISIN]:native()}}}),ctx=await loadStableGrowthContext(dir,ASOF);
+ const snapshot={rankings:[{id:ISIN,exchange:'TIB',quoteAt:ASOF}],reallocation:{
+  scenarios:[{toId:ISIN,quoteAt:ASOF}],proposals:[],
+  byPosition:[{horizons:[{scenarios:[{toId:ISIN,quoteAt:ASOF}]}]}]
+ }};
+ const out=filterStableSnapshot(snapshot,ctx);
+ assert.deepEqual(out.rankings,[]);assert.deepEqual(out.reallocation.scenarios,[]);
+ assert.deepEqual(out.reallocation.byPosition[0].horizons[0].scenarios,[]);
+ assert.match(out.reallocation.byPosition[0].horizons[0].reason,/calendario e base del prezzo non verificati/);
+ assert.doesNotMatch(out.reallocation.byPosition[0].horizons[0].reason,/soglie non superate/);
+ assert.match(out.reallocation.reason,/piccole oscillazioni/);
+ assert.deepEqual(out.stableGrowthFilter.exclusions,{missing_verified_metadata:1});
+});

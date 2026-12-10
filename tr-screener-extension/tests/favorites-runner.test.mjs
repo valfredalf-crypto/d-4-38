@@ -80,3 +80,31 @@ test('old auth event cannot override newer verified source and available health 
  const f=await setup(t);await fs.writeFile(path.join(f.privateDir,'favorites-source-health.json'),JSON.stringify({status:'available',at:at+180000,observedAt:at}));
  const r=await runFavoritesReview({...f,preview:true,now:()=>at+180000});assert.equal(r.reportStatus,'blocked');const report=JSON.parse(await fs.readFile(path.join(r.slotDirectory,'report.json')));assert.equal(report.inputEvidence.capturedAt,at);assert.equal(report.reason,'favorites_membership_stale');
 });
+
+test('delivery receipt exists while the Drive mount is still waiting',async t=>{
+ const fixture=await setup(t);
+ let releaseMirror;
+ const driveWait=new Promise(resolve=>{releaseMirror=resolve;});
+ const result=runFavoritesReview({...fixture,now:()=>at,
+  capture:async()=>({status:'panel_unavailable'}),
+  mirror:()=>driveWait,
+  send:async()=>({status:'accepted_by_push_service',sent:1,lastHttp:201})
+ });
+ const slot=favoritesSlot(at);
+ const receiptFile=path.join(fixture.privateDir,'revisioni-preferiti',slot.key,'receipt.json');
+ try {
+  let early;
+  for(let turn=0;turn<150&&!early;turn++){
+   try{early=JSON.parse(await fs.readFile(receiptFile,'utf8'));}catch(error){if(error.code!=='ENOENT')throw error;}
+   if(!early)await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  assert.equal(early?.delivery.status,'accepted_by_push_service');
+  assert.equal(early?.drive.status,'mirror_pending');
+ } finally {
+  releaseMirror({status:'mount_unverified'});
+  await result;
+ }
+ const final=JSON.parse(await fs.readFile(receiptFile,'utf8'));
+ assert.equal(final.drive.status,'mount_unverified');
+ assert.equal(final.delivery.lastHttp,201);
+});

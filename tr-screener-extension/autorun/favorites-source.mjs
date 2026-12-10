@@ -1,6 +1,7 @@
 /** Private, bounded transport for observed broker favorites. Never submits orders. */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {visibleFavoritesSample} from './favorites-observed.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 
 export const FAVORITES_LIMITS = Object.freeze({bytes:24*1024*1024, frameBytes:750000, chunkBytes:540000, rows:50000, ttl:15*60000, historyBytes:96*1024*1024, historySamplingMinutes:30});
@@ -74,12 +75,13 @@ function importStatus(raw,capturedAt,clean){
 /** Whitelist only; timestamps and original decimal prices are never rewritten. */
 export function sanitizeFavoritesSnapshot(raw,now=Date.now()){
   const clean={omittedFields:0};
-  const top=keep(raw,['schema','kind','source','capturedAt','favoritesSource','coverage','instruments','importStatus'],clean);
-  if(top.schema!==1||top.kind!=='favorites-observed-snapshot'||top.source!==SOURCE||!time(top.capturedAt,now))err('invalid_snapshot');
+  const top=keep(raw,['schema','kind','source','sourcePath','capturedAt','favoritesSource','coverage','instruments','importStatus'],clean);
+  const partial=visibleFavoritesSample(top);
+  if(top.schema!==1||top.kind!=='favorites-observed-snapshot'||(!partial&&top.source!==SOURCE)||!time(top.capturedAt,now))err('invalid_snapshot');
   if(now-top.capturedAt>FAVORITES_LIMITS.ttl)err('snapshot_import_expired');
   const f=keep(top.favoritesSource,['listId','listName','items','checkedAt','statusVerified','complete','identityVerified','authenticated','total','pages','identityBasis'],clean);
   f.listId=string(f.listId,200);f.listName=string(f.listName,200);if(!f.listId||!f.listName)err('missing_list_identity');
-  if(f.statusVerified!==true||f.complete!==true||f.authenticated===false||!time(f.checkedAt,top.capturedAt))err('unverified_favorites');
+  if(f.statusVerified!==true||(!partial&&f.complete!==true)||f.authenticated===false||!time(f.checkedAt,top.capturedAt))err('unverified_favorites');
   optionalBooleans(f,['identityVerified','authenticated']);optionalStrings(f,['identityBasis'],600);optionalCounts(f,['total','pages']);
   if(!/^\s*(preferiti|favou?rites?)\s*$/i.test(f.listName)&&f.identityVerified!==true)err('unverified_list_identity');
   if(!Array.isArray(f.items)||f.items.length>FAVORITES_LIMITS.rows||f.items.some(i=>typeof i!=='string'||!ISIN.test(i))||new Set(f.items).size!==f.items.length)err('invalid_membership');
@@ -103,7 +105,8 @@ export function sanitizeFavoritesSnapshot(raw,now=Date.now()){
     });
     return row;
   });
-  const snapshot={schema:1,kind:top.kind,source:SOURCE,capturedAt:top.capturedAt,favoritesSource:f,coverage:coverage(top.coverage,top.capturedAt,clean),instruments};
+  const snapshot={schema:1,kind:top.kind,source:top.source,capturedAt:top.capturedAt,favoritesSource:f,coverage:coverage(top.coverage,top.capturedAt,clean),instruments};
+  if(typeof top.sourcePath==='string' && /^\/(?:boards|watchlists?)\/[A-Za-z0-9_-]{1,128}\/?$/.test(top.sourcePath)) snapshot.sourcePath=top.sourcePath;
   if(top.importStatus!=null)snapshot.importStatus=importStatus(top.importStatus,top.capturedAt,clean);
   return {snapshot,...clean};
 }
@@ -152,7 +155,7 @@ async function withLock(base,run){
   }
   try{return await run();}finally{const state=await readJSON(path.join(lock,'owner.json'),null);if(state?.token===token)await fs.rm(lock,{recursive:true,force:true});}
 }
-function compact(snapshot){return {schema:1,kind:snapshot.kind,source:snapshot.source,capturedAt:snapshot.capturedAt,favoritesSource:snapshot.favoritesSource,instruments:snapshot.instruments.map(({isin,name,assetClass,daily})=>({isin,name,assetClass,daily,observations:[]}))};}
+function compact(snapshot){return {schema:1,kind:snapshot.kind,source:snapshot.source,sourcePath:snapshot.sourcePath,capturedAt:snapshot.capturedAt,favoritesSource:snapshot.favoritesSource,instruments:snapshot.instruments.map(({isin,name,assetClass,daily})=>({isin,name,assetClass,daily,observations:[]}))};}
 async function archiveSample(base,snapshot){
   const sampledDay=day(snapshot.capturedAt),slot=Math.floor(snapshot.capturedAt/(30*60000));
   const historyFile=path.join(base,'favorites-observed-history-'+sampledDay+'.json');

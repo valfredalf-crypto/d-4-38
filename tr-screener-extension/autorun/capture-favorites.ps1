@@ -86,7 +86,12 @@ function Read-PanelProof {
     try { $p = [IO.File]::ReadAllText($EvidencePath) | ConvertFrom-Json } catch { return }
     $list = $p.favoritesSource
     $age = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - [long]$list.checkedAt
-    if ($list.statusVerified -isnot [bool] -or !$list.statusVerified -or $list.complete -isnot [bool] -or !$list.complete -or $age -lt 0 -or $age -gt 300000 -or
+    $partial = $p.source -ceq 'Trade Republic visible Favorites panel' -and
+        $list.complete -is [bool] -and !$list.complete -and $list.authenticated -is [bool] -and $list.authenticated -and
+        $list.identityVerified -is [bool] -and $list.identityVerified -and $null -eq $list.total -and
+        $list.identityBasis -ceq 'visible instrument identities in a labelled native Favorites panel' -and
+        $list.listId -cmatch '^panel-[a-z0-9]+-[0-9]+$' -and $p.sourcePath -cmatch '^/boards/[A-Za-z0-9_-]+/?$'
+    if ($list.statusVerified -isnot [bool] -or !$list.statusVerified -or (!$partial -and ($list.complete -isnot [bool] -or !$list.complete)) -or $age -lt 0 -or $age -gt 300000 -or
         $list.listId -notmatch '^[a-zA-Z0-9_-]{1,128}$' -or $list.listName -notmatch '^\s*(?:preferiti|favou?rites?)\s*$' -or
         $p.sourcePath -notmatch '^/(?:boards|watchlists?)/[A-Za-z0-9_-]+/?$' -or
         $list.items -isnot [array] -or $list.items.Count -eq 0 -or $p.instruments -isnot [array]) { return }

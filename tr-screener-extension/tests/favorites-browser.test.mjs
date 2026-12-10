@@ -155,3 +155,14 @@ test('HTTP401/403 attests blocked authentication until a successful native respo
  }
  const f=fixture({nativeFetch:async()=>new Response('error',{status:500})});await assert.rejects(f.ctx.wlReq(''));assert.equal(f.ctx.prefPublish(null,'auth word in error').sourceStatus,'source_unavailable');
 });
+
+test('a successful native read with unattested pagination enables only the observation fallback',async()=>{
+ const f=fixture({nativeFetch:async()=>new Response(JSON.stringify({data:[{id:'000',name:'',type:'MANUAL'}]}))});
+ const sample={...list(),completa:false,visibleSample:true};
+ f.ctx.prefVisiblePanel=()=>sample;
+ assert.equal(await f.ctx.prefListForObservation(),sample);
+ await assert.rejects(f.ctx.prefUnGiro(),/fine paginazione/);
+ f.ctx.prefLista=async()=>{throw Object.assign(Error('authentication required'),{stato:401});};
+ f.ctx.prefVisiblePanel=()=>{throw Error('must not inspect DOM on auth failure');};
+ await assert.rejects(f.ctx.prefListForObservation(),/authentication required/);
+});

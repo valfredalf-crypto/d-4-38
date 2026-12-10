@@ -10,6 +10,18 @@ const ISIN = /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/;
 const DAILY_SOURCE = 'Trade Republic ticker.last / ticker.pre';
 const TRADE_SOURCE = 'Trade Republic ticker.last';
 const SNAPSHOT_SOURCE = 'Trade Republic authenticated watchlist API v2';
+export const FAVORITES_PANEL_SOURCE = 'Trade Republic visible Favorites panel';
+export function visibleFavoritesSample(snapshot) {
+  const f = snapshot?.favoritesSource;
+  return snapshot?.source === FAVORITES_PANEL_SOURCE &&
+    /^\/boards\/[A-Za-z0-9_-]+\/?$/.test(snapshot.sourcePath || '') &&
+    f?.complete === false && f.total === null && f.authenticated === true &&
+    f.identityVerified === true && f.statusVerified === true &&
+    /^panel-[a-z0-9]+-[0-9]+$/.test(f.listId || '') &&
+    /^\s*(preferiti|favou?rites?)\s*$/i.test(f.listName || '') &&
+    f.identityBasis === 'visible instrument identities in a labelled native Favorites panel' &&
+    Array.isArray(f.items) && f.items.length > 0;
+}
 const dateFormat = new Intl.DateTimeFormat('en-GB', {
   timeZone: FAVORITES_POLICY.timezone, year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -98,19 +110,20 @@ export function dailyEvidence(record, isin, asOf) {
     aboveOne: fresh ? r.aboveOne : null, reason: fresh ? null : 'daily_stale_or_previous_day'};
 }
 
-function snapshotState(snapshot, asOf) {
+function snapshotState(snapshot, asOf, allowVisibleSample = false) {
+  const partial = allowVisibleSample && visibleFavoritesSample(snapshot);
   if (!validTime(asOf) || snapshot?.schema !== 1 || snapshot.kind !== 'favorites-observed-snapshot' ||
-      snapshot.source !== SNAPSHOT_SOURCE || !validTime(snapshot.capturedAt) || snapshot.capturedAt > asOf ||
+      (!partial && snapshot.source !== SNAPSHOT_SOURCE) || !validTime(snapshot.capturedAt) || snapshot.capturedAt > asOf ||
       !Array.isArray(snapshot.instruments)) return {ok: false, reason: 'snapshot_invalid'};
   const f = snapshot.favoritesSource;
-  if (!f || !text(f.listId) || f.statusVerified !== true || f.authenticated === false || f.complete !== true || !Array.isArray(f.items) ||
+  if (!f || !text(f.listId) || f.statusVerified !== true || f.authenticated === false || (!partial && f.complete !== true) || !Array.isArray(f.items) ||
       f.items.some(i => !ISIN.test(i)) || new Set(f.items).size !== f.items.length)
     return {ok: false, reason: 'favorites_identity_or_complete_membership_missing'};
   if (!/^\s*(preferiti|favou?rites?)\s*$/i.test(f.listName || '') && f.identityVerified !== true)
     return {ok: false, reason: 'favorites_list_identity_not_verified'};
   if (!validTime(f.checkedAt) || f.checkedAt > snapshot.capturedAt || asOf - f.checkedAt > FAVORITES_POLICY.maxMembershipAgeMs)
     return {ok: false, reason: 'favorites_membership_stale'};
-  return {ok: true, id: f.listId, members: new Set(f.items)};
+  return {ok: true, partial, id: f.listId, members: new Set(f.items)};
 }
 function instrumentIndex(snapshot) {
   const rows = new Map(), conflicts = new Set();
@@ -223,7 +236,7 @@ function dailySummary(indexedSnapshots, state, asOf) {
   let validSnapshots = 0;
   for (const {snapshot, rows} of [...indexedSnapshots].sort((a, b) => a.snapshot.capturedAt - b.snapshot.capturedAt)) {
     if (romeDay(snapshot.capturedAt) !== day) continue;
-    const historicalState = snapshotState(snapshot, snapshot.capturedAt);
+    const historicalState = snapshotState(snapshot, snapshot.capturedAt, true);
     if (!historicalState.ok || historicalState.id !== state.id) continue;
     validSnapshots++;
     for (const isin of new Set([...historicalState.members, ...eligible])) {
@@ -272,7 +285,7 @@ function dailySummary(indexedSnapshots, state, asOf) {
 
 /** history contains prior raw snapshots, not prior ranking/report output. */
 export function buildFavoritesReport({snapshot, asOf = snapshot?.capturedAt, history = []} = {}) {
-  const state = snapshotState(snapshot, asOf);
+  const state = snapshotState(snapshot, asOf, true);
   const result = {schema: 1, kind: 'favorites-observed-report', asOf,
     day: validTime(asOf) ? romeClock(asOf).day : null, watchlistId: snapshot?.favoritesSource?.listId || null,
     status: state.ok ? 'partial' : 'blocked', schedule: validTime(asOf) ? favoritesSchedule(asOf) : null,
@@ -281,7 +294,8 @@ export function buildFavoritesReport({snapshot, asOf = snapshot?.capturedAt, his
     rankings: {ETF: [], stock: []}, exclusions: [], coverage: {}, endOfDay: null};
   if (!state.ok) { result.reason = state.reason; return result; }
   const snapshots = [...(Array.isArray(history) ? history : []), snapshot].filter(s =>
-    s?.schema === 1 && s.kind === 'favorites-observed-snapshot' && s.source === SNAPSHOT_SOURCE &&
+    s?.schema === 1 && s.kind === 'favorites-observed-snapshot' && s.source === snapshot.source &&
+    (!state.partial || s.sourcePath === snapshot.sourcePath && visibleFavoritesSample(s)) &&
     validTime(s.capturedAt) && s.capturedAt <= asOf && s.favoritesSource?.listId === state.id && Array.isArray(s.instruments));
   const indexedSnapshots = snapshots.map(snapshot => ({snapshot, ...instrumentIndex(snapshot)}));
   const baselineSnapshots = indexedSnapshots.filter(({snapshot}) => snapshot.capturedAt >=
@@ -291,7 +305,8 @@ export function buildFavoritesReport({snapshot, asOf = snapshot?.capturedAt, his
     upstream: snapshot.coverage || {}, catalogRows: rows.size + conflicts.size, verifiedFavorites: state.members.size,
     favoritesWithInstrument: 0, freshDaily: 0, aboveOne: 0, unsupportedAssetClass: 0, staleDaily: 0,
     missingDaily: 0, comparable30m: 0, positive30m: 0, missing30m: 0, excludedConflicts: 0,
-    completeFavoriteCoverage: false, notForecast: true};
+    membershipScope: state.partial ? 'visible_verified_sample' : 'complete_list',
+    totalFavorites: state.partial ? null : state.members.size, completeFavoriteCoverage: false, notForecast: true};
   for (const isin of state.members) {
     if (conflicts.has(isin)) { c.excludedConflicts++; result.exclusions.push({isin, reason: 'duplicate_instrument_conflict'}); continue; }
     const row = rows.get(isin);
@@ -313,7 +328,7 @@ export function buildFavoritesReport({snapshot, asOf = snapshot?.capturedAt, his
     if (!observed.positive) { result.exclusions.push({isin, reason: observed.reason}); continue; }
     c.positive30m++; eligible[cls].push(observed.value);
   }
-  c.completeFavoriteCoverage = c.missingDaily + c.staleDaily + c.excludedConflicts + c.missing30m + c.unsupportedAssetClass === 0;
+  c.completeFavoriteCoverage = !state.partial && c.missingDaily + c.staleDaily + c.excludedConflicts + c.missing30m + c.unsupportedAssetClass === 0;
   result.status = c.completeFavoriteCoverage ? 'ready' : 'partial';
   result.coverage = c;
   result.rankings = {ETF: ranked(eligible.ETF, 'returnPct'), stock: ranked(eligible.stock, 'returnPct')};

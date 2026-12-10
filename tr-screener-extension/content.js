@@ -9203,7 +9203,67 @@
   function prefLeggi(k, vuoto) { try { const v = JSON.parse(localStorage.getItem(k)); return v === null ? vuoto : v; } catch (_) { return vuoto; } }
   function prefScrivi(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (_) { return false; } }
   function prefSessionOK() { return !/^\/login(?:\/|$)/.test(location.pathname) && !!ws && ws.readyState === 1; }
-  function prefClearSession() { prefAttested = null; prefLastSnapshot = null; }
+  let prefPanelEpoch = 0, prefCatalogLoad = null;
+  function prefClearSession() { prefAttested = null; prefLastSnapshot = null; prefPanelEpoch++; }
+  // An authenticated list response can lack its pagination contract. We may
+  // still report individual members whose identity is visible in the official
+  // widget. This function is not used by the importer or the ownership ledger.
+  function prefVisiblePanel() {
+    if (!prefSessionOK() || prefAuthBlocked || document.hidden ||
+        location.origin !== 'https://app.traderepublic.com' || !/^\/boards\/[A-Za-z0-9_-]+\/?$/.test(location.pathname)) return null;
+    const named = value => /^\s*(preferiti|favou?rites?)\s*$/i.test(value || '');
+    const regions = '.widgetContainer__content,section,[role="region"],[role="group"],[role="list"],[role="table"],[role="grid"]';
+    const headings = 'h1,h2,h3,h4,h5,h6,header,[role="heading"]';
+    const visible = e => {
+      if (!e?.getClientRects().length || e.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
+      const style = getComputedStyle(e);
+      if (style.visibility !== 'visible' || style.display === 'none' || Number(style.opacity) === 0) return false;
+      const b = e.getBoundingClientRect();
+      const left = Math.max(0, b.left), right = Math.min(innerWidth, b.right);
+      const top = Math.max(0, b.top), bottom = Math.min(innerHeight, b.bottom);
+      if (left >= right || top >= bottom) return false;
+      const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      return hit && e.contains(hit);
+    };
+    const exactLabel = e => named(e.getAttribute('aria-label')) ||
+      named((e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => document.getElementById(id)?.innerText || '').join(' '));
+    const matches = [...document.querySelectorAll(regions)].filter(e => visible(e) && (exactLabel(e) ||
+      [...e.querySelectorAll(headings)].some(h => h.closest(regions) === e && visible(h) && named(h.innerText))));
+    const panels = matches.filter(e => !matches.some(other => other !== e && e.contains(other)));
+    if (panels.length !== 1) return null;
+    const panel = panels[0];
+    if (panel.querySelector('input[type="password"],input[type="tel"],.widgetScreener,.brokeragePortfolioView') ||
+        [...panel.querySelectorAll(headings)].some(h => visible(h) && /^\s*(portafoglio|screener|saldo|ordini|conto titoli|portfolio|balance|orders)\s*$/i.test(h.innerText))) return null;
+    const members = new Map(), validIsin = s => /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(s || '');
+    for (const e of panel.querySelectorAll('[data-isin],a[href]')) {
+      if (!visible(e)) continue;
+      const link = e.closest('a[href]');
+      let linked = null;
+      if (link) {
+        const url = new URL(link.href, location.origin);
+        if (url.origin !== location.origin) continue;
+        linked = url.pathname.split('/').filter(Boolean).at(-1);
+      }
+      const explicit = e.getAttribute('data-isin'), isin = explicit || linked;
+      if (!validIsin(isin) || validIsin(linked) && explicit && explicit !== linked) continue;
+      const name = (e.getAttribute('aria-label') || link?.getAttribute('aria-label') || e.innerText || '').split('\n')[0].trim();
+      members.set(isin, {isin, name:name || isin});
+    }
+    if (!members.size) return null;
+    return {id:'panel-'+prefEmitterId+'-'+prefPanelEpoch, nome:'Preferiti', visibleSample:true, completa:false,
+      items:[...members.values()], total:null, pages:null, checkedAt:Date.now()};
+  }
+  async function prefListForObservation() {
+    try { return await prefLista(); }
+    catch (error) {
+      // Only a successful authenticated HTTP read with a recognized list
+      // shape can attach the visible panel to the current session.
+      if (error.code !== 'favorites_membership_unattested') throw error;
+      const sample = prefVisiblePanel();
+      if (!sample) throw error;
+      return sample;
+    }
+  }
   async function wlReq(path, method, body) {
     if (!prefSessionOK()) { prefClearSession(); throw new Error('Preferiti: accesso richiesto'); }
     const hd = new Headers(wlHdr || ultimiHdr || {});
@@ -9263,7 +9323,7 @@
       if (opaque || declared !== null && rows.size !== declared) throw new Error('Preferiti incompleti: continuazione nativa non verificata');
       complete = declared !== null && rows.size === declared || listRoot && Array.isArray(page) ||
         page?.hasNext === false || page?.hasMore === false || Object.prototype.hasOwnProperty.call(page || {}, 'cursor') && page.cursor === null;
-      if (!complete) throw new Error('Preferiti: fine paginazione non attestata');
+      if (!complete) throw Object.assign(new Error('Preferiti: fine paginazione non attestata'), {code:'favorites_membership_unattested'});
       path = null;
     }
     return { rows: [...rows.values()], total:declared, complete, pages, checkedAt:Date.now() };
@@ -9382,9 +9442,9 @@
       instruments.push({isin,name:known?.name || String(member['core.shortName'] || member.name || isin),assetClass:known?.assetClass || 'unknown',classSource:known?.classSource || null,
         daily:dailyTickerEvidence(row,now),observations:prefObservations(isin,now)});
     }
-    const snapshot={schema:1,id:'fav-'+now+'-'+(++prefSnapshotSequence)+'-'+prefEmitterId,kind:'favorites-observed-snapshot',capturedAt:now,source:'Trade Republic authenticated watchlist API v2',sourcePath:location.pathname,
+    const snapshot={schema:1,id:'fav-'+now+'-'+(++prefSnapshotSequence)+'-'+prefEmitterId,kind:'favorites-observed-snapshot',capturedAt:now,source:list?.visibleSample?'Trade Republic visible Favorites panel':'Trade Republic authenticated watchlist API v2',sourcePath:location.pathname,
       status:list?'verified':'blocked',sourceStatus:list?'available':(/^\/login(?:\/|$)/.test(location.pathname)||prefAuthBlocked?'blocked_auth':'source_unavailable'),reason:error || null,
-      favoritesSource:list?{listId:list.id,listName:list.nome,items:list.items.map(x=>String(x.isin)),checkedAt:list.checkedAt,statusVerified:true,authenticated:true,identityVerified:true,identityBasis:'exact native name or ID attested in current session',complete:list.completa,total:list.total,pages:list.pages}:null,
+      favoritesSource:list?{listId:list.id,listName:list.nome,items:list.items.map(x=>String(x.isin)),checkedAt:list.checkedAt,statusVerified:true,authenticated:true,identityVerified:true,identityBasis:list.visibleSample?'visible instrument identities in a labelled native Favorites panel':'exact native name or ID attested in current session',complete:list.completa,total:list.total,pages:list.pages}:null,
       coverage:{...prefCatalog.coverage,catalogCheckedAt:prefCatalog.at || null,members:instruments.length,freshDaily:instruments.filter(x=>x.daily.status==='fresh').length,
         staleDaily:instruments.filter(x=>x.daily.status==='stale').length,missingDaily:instruments.filter(x=>x.daily.status==='missing').length,priceBasis:'Observed native last trades; no inferred legacy register currency or receipt timestamps'},
       importStatus:prefRap,instruments};
@@ -9396,6 +9456,10 @@
     if(prefQuoteBusy)return;
     prefQuoteBusy=true;
     try {
+      if (list.visibleSample && (!prefCatalog.at || Date.now()-prefCatalog.at>=PREF.ogni)) {
+        if (!prefCatalogLoad) prefCatalogLoad = prefInventory().finally(()=>{prefCatalogLoad=null;});
+        await prefCatalogLoad;
+      }
       let cursor=0;
       const work=async()=>{while(cursor<list.items.length && prefSessionOK()){
         const member=list.items[cursor++], item=prefCatalog.rows.get(String(member.isin)) || {isin:String(member.isin),assetClass:'unknown'};
@@ -9404,7 +9468,7 @@
       await Promise.all([work(),work(),work()]);
       // A slow ticker batch must not delay the separate minute-by-minute GET.
       // The final receipt also has its own actual membership observation time.
-      if(prefSessionOK())prefPublish(await prefLista());
+      if(prefSessionOK())prefPublish(await prefListForObservation());
     } catch(e) { prefPublish(null,String(e.message || e)); }
     finally {prefQuoteBusy=false;}
   }
@@ -9413,7 +9477,7 @@
     prefSnapshotBusy=true;
     try {
       if(!prefSessionOK()) { prefClearSession(); prefPublish(null,'Accesso richiesto o connessione nativa non disponibile'); return; }
-      const list=await prefLista(); prefPublish(list);
+      const list=await prefListForObservation(); prefPublish(list);
       // Quote acquisition continues independently; all missing/stale records keep
       // their real timestamps in the next membership receipt.
       prefRefreshMembers(list).catch(()=>{prefQuoteBusy=false;});

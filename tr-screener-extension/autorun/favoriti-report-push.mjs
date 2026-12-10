@@ -35,7 +35,8 @@ export function fitFavoritesReport(report,{drive=null}={}){
  const title='Preferiti · '+slot.localTime+(eod?' · fine giornata':' · rialzi 30 min');
  const driveUrl=drive?.folderVerified===true&&/^https:\/\/drive\.google\.com\/drive\/folders\/[A-Za-z0-9_-]+$/.test(drive.folderUrl||'')?drive.folderUrl:null;
  const coverage=report.coverage||{};
- const summary=report.inputEvidence?.sourceHealth?.status==='blocked_auth'?'Trade Republic richiede accesso: rilevazione sospesa.':report.status==='blocked'?'Accesso o appartenenza ai Preferiti non verificati: classifica sospesa.':
+ const summary=report.inputEvidence?.sourceHealth?.status==='blocked_auth'?'Trade Republic richiede accesso: rilevazione sospesa.':report.inputEvidence?.sourceHealth?.status==='source_unavailable'?'Il lettore non ha verificato la lista Preferiti in questa fascia.':report.status==='blocked'?'Elenco dei Preferiti non verificato per questa fascia: classifica sospesa.':
+  coverage.membershipScope==='visible_verified_sample'?'Classifica fra '+coverage.verifiedFavorites+' Preferiti verificati nel pannello, con variazione giornaliera >+1%. Totale della lista sconosciuto.':
   'Solo Preferiti con variazione giornaliera >+1%. Rialzo osservato su prezzi, non previsione o netto.';
  const screenshot=report.screenshot?.status==='captured'?'Screenshot acquisito.':'Screenshot non acquisito: '+clean(report.screenshot?.status||'unavailable',35)+'.';
  for(const nameLength of [24,12,0]){

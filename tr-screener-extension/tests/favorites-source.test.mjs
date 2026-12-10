@@ -163,3 +163,26 @@ test('authenticated blocked-auth status retains source and only a newer complete
  assert.equal((await json(path.join(f.base,'favorites-source-health.json'))).status,'available');
  assert.equal((await receiveFavoritesObserved(status(NOW+2000),f.root,{now:NOW+4000})).statusStored,false);
 });
+
+test('partial panel membership survives transport, ranks real price pairs and cannot authorize list writes',async t=>{
+ const {buildFavoritesReport,planFavoritesUpdate,FAVORITES_PANEL_SOURCE}=await import('../autorun/favorites-observed.mjs');
+ const f=await fixture(t),s=snapshot();
+ s.source=FAVORITES_PANEL_SOURCE;s.sourcePath='/boards/test';
+ Object.assign(s.favoritesSource,{listId:'panel-session1-0',complete:false,total:null,pages:null,
+   identityBasis:'visible instrument identities in a labelled native Favorites panel'});
+ assert.equal((await importSnapshot(f.root,s)).ok,true);
+ const current=await json(path.join(f.base,'favorites-observed.json'));
+ const history=await json(path.join(f.base,'favorites-observed-history-2026-12-09.json'));
+ assert.equal(history[0].sourcePath,'/boards/test');
+ const report=buildFavoritesReport({snapshot:current,history,asOf:NOW});
+ assert.equal(report.rankings.ETF.length,1);assert.equal(report.rankings.ETF[0].returnPct,2);
+ assert.equal(report.coverage.membershipScope,'visible_verified_sample');assert.equal(report.coverage.totalFavorites,null);
+ assert.equal(report.status,'partial');assert.equal(report.coverage.completeFavoriteCoverage,false);
+ assert.equal(planFavoritesUpdate({snapshot:current}).status,'blocked');
+ for(const change of [{listName:'Portfolio'},{authenticated:false},{complete:true},{total:1},{listId:'native-list'}]){
+  const other=structuredClone(s);Object.assign(other.favoritesSource,change);
+  assert.throws(()=>sanitizeFavoritesSnapshot(other,NOW));assert.equal(buildFavoritesReport({snapshot:other,asOf:NOW}).status,'blocked');
+ }
+ const wrongBoard=structuredClone(s);wrongBoard.sourcePath='/login';
+ assert.throws(()=>sanitizeFavoritesSnapshot(wrongBoard,NOW));
+});

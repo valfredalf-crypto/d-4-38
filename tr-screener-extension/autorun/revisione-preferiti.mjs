@@ -43,7 +43,9 @@ export async function captureFavorites({directory,evidencePath,outputPath}){
 export function renderFavoritesReport(report){
  const lines=['TR Segnali · Preferiti: rialzi osservati',
   'Slot: '+report.schedule.day+' '+report.schedule.localTime+' (Europe/Rome). Calcolo: '+date(report.asOf),
-  'Ambito: strumenti della lista Preferiti ufficiale con variazione giornaliera strettamente superiore a +1%.',
+  report.coverage?.membershipScope==='visible_verified_sample'
+   ? 'Classifica fra '+report.coverage.verifiedFavorites+' Preferiti verificati nel pannello visibile. Totale della lista sconosciuto. Soglia giornaliera superiore a +1%.'
+   : 'Ambito: strumenti della lista Preferiti ufficiale con variazione giornaliera strettamente superiore a +1%.',
   '30 minuti: (prezzo finale / prezzo iniziale - 1) × 100. Stessa sede, valuta, fonte e giornata.',
   'Variazioni osservate di prezzo: non sono guadagni netti, previsioni, segnali di acquisto o ordini.',
   'Tolleranza baseline: '+report.interval.baselineToleranceMs/1000+' s prima del punto a -30 min; prezzo finale non oltre '+report.interval.maxQuoteAgeMs/1000+' s.',
@@ -75,13 +77,19 @@ export function renderFavoritesReport(report){
  lines.push('Integrita fonti: '+JSON.stringify(report.inputEvidence));
  return lines.join('\n')+'\n';
 }
-async function checkedDrive(nativeDirectory){
+async function driveFolderMarker(nativeDirectory){
  const marker=await readJSON(path.join(nativeDirectory,'mobile','private','codex-favorites-drive-verifica.json'));
  const s=marker.sentinel;
  if(marker.schema!==1||marker.kind!=='favorites-drive-owner-verification'||marker.normalUser!==true||marker.verification!=='drive_api_content_sha256'||
     typeof marker.verified!=='string'||!path.isAbsolute(marker.verified)||!Number.isSafeInteger(marker.verifiedAt)||
     !/^[A-Za-z0-9_-]+$/.test(marker.folderId||'')||marker.folderUrl!=='https://drive.google.com/drive/folders/'+marker.folderId||
     !s||s.name!=='codex-favorites-sentinel.txt'||!Number.isSafeInteger(s.bytes)||s.bytes<1||!/^[a-f0-9]{64}$/.test(s.sha256||''))return null;
+ return marker;
+}
+async function checkedDrive(nativeDirectory){
+ const marker=await driveFolderMarker(nativeDirectory);
+ if(!marker)return null;
+ const s=marker.sentinel;
  const bytes=await fs.readFile(path.join(marker.verified,s.name));
  if(bytes.length!==s.bytes||sha(bytes)!==s.sha256)return null;
  return marker;
@@ -159,10 +167,24 @@ export async function runFavoritesReview({directory=nativeRoot,preview=false,now
   if(manifest.schema!==1||manifest.slotAt!==slot.slotAt||report.slotAt!==slot.slotAt||!Array.isArray(manifest.files)||!manifest.files.some(f=>f.name==='report.json')||!manifest.files.some(f=>f.name==='report.txt')||new Set(manifest.files.map(f=>f.name)).size!==manifest.files.length)throw Error('Manifest dello slot non valido');
   for(const record of manifest.files){if(!['report.json','report.txt','preferiti.png'].includes(record.name))throw Error('Artefatto non autorizzato nel manifest');const raw=await fs.readFile(path.join(slotDirectory,record.name));if(raw.length!==record.bytes||sha(raw)!==record.sha256)throw Error('Integrita del rapporto slot non verificata');}
   if(preview)return {status:'preview',slotAt:slot.slotAt,slotDirectory,reportStatus:report.status,screenshot:report.screenshot.status,baselineStatus:report.baselineStatus};
-  let drive;try{drive=await mirror({directory,slotDirectory,manifest});}catch(error){drive={status:'local_archive_pending',code:clean(error.code||'unavailable')};}
-  let delivery;try{delivery=await send({root:path.join(directory,'push'),report,drive,now:now()});}catch(error){delivery={status:'push_error',sent:0,code:clean(error.code||'unavailable')};}
-  const receipt={schema:1,slotAt:slot.slotAt,checkedAt:now(),reportStatus:report.status,baselineStatus:report.baselineStatus,screenshot:report.screenshot.status,drive,delivery};
-  await writeAtomic(path.join(slotDirectory,'receipt.json'),JSON.stringify(receipt,null,2));
+  // The folder ID was checked through Drive. A blocked mounted volume must not delay Web Push.
+  const marker = await driveFolderMarker(directory).catch(() => null);
+  const destination = marker ? {folderVerified:true, folderUrl:marker.folderUrl, cloudUploadVerified:false} : null;
+  const mirrorResult = Promise.resolve().then(() => mirror({directory,slotDirectory,manifest}))
+    .catch(error => ({status:'local_archive_pending',code:clean(error.code||'unavailable')}));
+  let delivery;
+  try {
+   delivery = await send({root:path.join(directory,'push'),report,drive:destination,now:now()});
+  } catch (error) {
+   delivery = {status:'push_error',sent:0,code:clean(error.code||'unavailable')};
+  }
+  const receiptFile = path.join(slotDirectory,'receipt.json');
+  const receipt = {schema:1,slotAt:slot.slotAt,checkedAt:now(),reportStatus:report.status,
+   baselineStatus:report.baselineStatus,screenshot:report.screenshot.status,drive:{status:'mirror_pending'},delivery};
+  await writeAtomic(receiptFile,JSON.stringify(receipt,null,2));
+  receipt.drive = await mirrorResult;
+  receipt.checkedAt = now();
+  await writeAtomic(receiptFile,JSON.stringify(receipt,null,2));
   return {status:'completed',...receipt,slotDirectory};
  }finally{await release();}
 }

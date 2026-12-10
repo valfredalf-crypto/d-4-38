@@ -9243,9 +9243,14 @@
     };
     const exactLabel = e => named(e.getAttribute('aria-label')) ||
       named((e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => document.getElementById(id)?.innerText || '').join(' '));
-    const matches = [...document.querySelectorAll(regions)].filter(e => visible(e) && (exactLabel(e) ||
+    // The native watchlist card is a widget-container (not widgetContainer).
+    // Prefer its exact structure so a nested generic region cannot hide members.
+    const cards = [...document.querySelectorAll('.widget-container.widget-container--has-flush.widgetWatchlist')]
+      .filter(e => visible(e) && [...e.querySelectorAll('h1.typography.widgetTitle')]
+        .some(h => visible(h) && named(h.innerText)));
+    const matches = cards.length ? cards : [...document.querySelectorAll(regions)].filter(e => visible(e) && (exactLabel(e) ||
       [...e.querySelectorAll(headings)].some(h => h.closest(regions) === e && visible(h) && named(h.innerText))));
-    const panels = matches.filter(e => !matches.some(other => other !== e && e.contains(other)));
+    const panels = cards.length ? cards : matches.filter(e => !matches.some(other => other !== e && e.contains(other)));
     if (panels.length !== 1) return null;
     const panel = panels[0];
     if (panel.querySelector('input[type="password"],input[type="tel"],.widgetScreener,.brokeragePortfolioView') ||
@@ -11378,7 +11383,7 @@ const ALGSTO_ENGINE = (() => {
   addEventListener('hashchange',algUiTick);
   let algUiLastError=null,algUiLastTick=null;
   setInterval(()=>{try{algUiTick();algUiLastError=null;}catch(error){algUiLastError=String(error?.message||error).slice(0,180);}finally{algUiLastTick=Date.now();}},1000);
-  window.__trsortAlgstoMountStatus=()=>({version:'5.4.10',path:algBoardPath(),hidden:document.hidden,
+  window.__trsortAlgstoMountStatus=()=>({version:'5.4.11',path:algBoardPath(),hidden:document.hidden,
     boardVisible:algBoardVisible(),loginVisible:algLoginVisible(),widgets:document.querySelectorAll('.widgetScreener').length,
     strips:document.querySelectorAll('.trsortAlgstoTabs').length,lastTick:algUiLastTick,lastError:algUiLastError});
   addEventListener('resize',()=>{if(algActive)algLayout();});

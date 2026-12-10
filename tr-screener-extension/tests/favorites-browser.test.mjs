@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 const source=readFileSync(new URL('../content.js',import.meta.url),'utf8');
+const iosSource=readFileSync(new URL('../ios/tr-screener.user.js',import.meta.url),'utf8');
 const start=source.indexOf('  /* ---------- PREFERITI OSSERVATI');
 const code=source.slice(start,source.indexOf('  let stLast =',start));
 const at=Date.UTC(2026,11,9,15,0), a='IE00BP3QZB59',b='LU1681037518',c='LU1829219390';
@@ -165,4 +166,41 @@ test('a successful native read with unattested pagination enables only the obser
  f.ctx.prefLista=async()=>{throw Object.assign(Error('authentication required'),{stato:401});};
  f.ctx.prefVisiblePanel=()=>{throw Error('must not inspect DOM on auth failure');};
  await assert.rejects(f.ctx.prefListForObservation(),/authentication required/);
+});
+test('the real native widgetWatchlist card yields an explicitly incomplete visible sample in both builds',()=>{
+ for(const script of [source,iosSource]){
+  const start=script.indexOf('  let prefPanelEpoch = 0, prefCatalogLoad = null;');
+  const end=script.indexOf('  async function wlReq(',start);
+  assert.ok(start>0 && end>start);
+  const items=Array.from({length:20},(_,i)=>({
+   isin:'IE'+String(i).padStart(9,'0')+'0',innerText:'Instrument '+i,
+   getClientRects:()=>[{}],closest:()=>null,getBoundingClientRect:()=>({left:0,right:300,top:60+i*30,bottom:80+i*30}),
+   getAttribute(name){return name==='data-isin'?this.isin:null;},contains(other){return other===this;}
+  }));
+  const heading={innerText:'Preferiti',getClientRects:()=>[{}],closest:()=>null,
+   getBoundingClientRect:()=>({left:0,right:300,top:10,bottom:40}),contains(other){return other===this;}};
+  const card={getClientRects:()=>[{}],closest:()=>null,getAttribute:()=>null,
+   getBoundingClientRect:()=>({left:0,right:300,top:0,bottom:900}),contains(other){return other===this||other===heading||items.includes(other);},
+   querySelector(selector){return null;},querySelectorAll(selector){
+    if(selector==='h1.typography.widgetTitle'||selector.startsWith('h1,h2,'))return [heading];
+    if(selector==='[data-isin],a[href]')return items;
+    return [];
+   }};
+  const document={hidden:false,querySelectorAll(selector){
+   if(selector==='.widget-container.widget-container--has-flush.widgetWatchlist')return [card];
+   return []; // The observed page has no legacy .widgetContainer region.
+  },getElementById:()=>null,elementFromPoint(_x,y){
+   return items.find(item=>{const b=item.getBoundingClientRect();return b.top<=y&&y<=b.bottom;})||
+    (10<=y&&y<=40?heading:card);
+  }};
+  const ctx=vm.createContext({document,location:{origin:'https://app.traderepublic.com',pathname:'/boards/example'},
+   prefSessionOK:()=>true,prefAuthBlocked:false,prefEmitterId:'test',prefAttested:null,prefLastSnapshot:null,
+   prefLista:async()=>{},getComputedStyle:()=>({visibility:'visible',display:'block',opacity:1}),innerWidth:1000,innerHeight:1000,URL,Date});
+  vm.runInContext(script.slice(start,end),ctx);
+  const sample=ctx.prefVisiblePanel();
+  assert.ok(sample);assert.equal(sample.items.length,20);
+  assert.equal(sample.visibleSample,true);assert.equal(sample.completa,false);
+  assert.equal(sample.total,null);assert.equal(sample.pages,null);
+  heading.innerText='Screener';assert.equal(ctx.prefVisiblePanel(),null);
+ }
 });

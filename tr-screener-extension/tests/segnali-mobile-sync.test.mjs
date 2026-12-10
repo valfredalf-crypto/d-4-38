@@ -6,6 +6,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
 import {sendSnapshot,summarize,selectSegnaliTarget} from '../autorun/mobile/segnali/mobile-sync.mjs';
+import {syntheticWeeklyEvidence} from './fixtures/weekly-trend.mjs';
 const now=Date.now(),endpoint='https://test.invalid/selected',other='https://test.invalid/other',sha=s=>createHash('sha256').update(s).digest('hex');
 const subscription=ep=>({endpoint:ep,keys:{p256dh:'SYNTHETIC_PUBLIC',auth:'SYNTHETIC_AUTH'}});
 const config=()=>({channel:'segnali',verifiedBy:'user_device_id',endpointHash:sha(endpoint)});
@@ -23,17 +24,10 @@ async function setup(t,{status=201,ok=true,fail=false}={}){
  return{dir,cache,calls,state,input};
 }
 async function writeStableEvidence(pushRoot,at,isins){
- const step=5*60000,end=at-60000,first=end-312*step;
- const prices=Array.from({length:313},(_,index)=>100*Math.pow(1.00005,index));
- const bars=prices.slice(1).map((close,index)=>({startAt:first+index*step,endAt:first+(index+1)*step,
-  open:prices[index],high:close*1.00005,low:prices[index]*.99995,close}));
- const rows=Object.fromEntries(isins.map(isin=>[isin,{schema:'tr-stable-intraday-v1',isin,exchange:'TIB',currency:'EUR',
-  source:'trade_republic',priceBasis:'trade_ohlc',cadenceMs:step,collectedAt:at-500,
-  calendar:{source:'exchange_calendar',exchange:'TIB',fromAt:first-step,toAt:at+3600000,
-   sessions:[{openAt:first-step,closeAt:at+3600000}]},bars}]));
+ const rows=Object.fromEntries(isins.map(isin=>[isin,syntheticWeeklyEvidence(isin,at)]));
  const privateRoot=path.join(path.dirname(pushRoot),'mobile/private');
  await fs.mkdir(privateRoot,{recursive:true});
- await fs.writeFile(path.join(privateRoot,'stable-growth-evidence.json'),JSON.stringify({schema:1,rows}));
+ await fs.writeFile(path.join(privateRoot,'stable-weekly-trend.json'),JSON.stringify({schema:1,rows}));
 }
 test('only the selected Segnali device receives one encrypted-message input, despite two registrations and duplicate',async t=>{
  const f=await setup(t),r=await sendSnapshot(f.input,f.dir,{now});assert.equal(r.status,'accepted_by_push_service');assert.equal(r.sent,1);assert.equal(r.lastHttp,201);assert.equal(r.deviceReceiptVerified,false);

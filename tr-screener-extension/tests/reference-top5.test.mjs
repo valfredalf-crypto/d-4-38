@@ -30,7 +30,7 @@ test('report keeps filtered Top empty and labels the dated descriptive list sepa
  const snapshot={source:{collectedAt:at-1000},positions:[],observedAllocation:{totalObservedEUR:0},cashEUR:0,
   reallocation:{byPosition:[],scenarios:[]},rankings:[],coverage:{rankGroups:[]}};
  const txt=formatPortfolioReport(snapshot,{asOf:at,referenceTopFive,news:[]});
- assert.match(txt,/Graduatoria descrittiva prima del filtro intraday/);
+ assert.match(txt,/Graduatoria descrittiva prima del filtro settimanale/);
  assert.match(txt,/Top ETF descrittiva · 1 strumenti/);
  assert.match(txt,/Top Azioni descrittiva · 1 strumenti/);
  assert.match(txt,/netto medio atteso 158,42/);

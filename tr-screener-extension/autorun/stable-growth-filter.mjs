@@ -176,7 +176,7 @@ export function filterStableSnapshot(snapshot,context){
   for(const p of a.byPosition||[])for(const group of p.horizons||[])if(!group.scenarios?.length)group.reason=explanation;
   if(a.status==='blocked')a.reason=explanation;
  }
- copy.stableGrowthFilter={version:receipt.version,asOf:receipt.asOf,policySha256:receipt.policySha256,sourceStatus:receipt.sourceStatus,examined:receipt.examined,eligible:receipt.eligible,inputStatus:receipt.inputStatus,exclusions:receipt.exclusions,diagnostics:receipt.decisions.slice(0,100).map(d=>({isin:d.isin,exchange:d.exchange,eligible:d.eligible,reason:d.reason,metrics:d.metrics,observations:d.observations,collectedAt:d.collectedAt,receipt:d.receipt})),diagnosticsOmitted:Math.max(0,receipt.decisions.length-100),evidenceSha256:hash(receipt.decisions)};return copy;
+ copy.stableGrowthFilter={version:receipt.version,asOf:receipt.asOf,policySha256:receipt.policySha256,sourceStatus:receipt.sourceStatus,examined:receipt.examined,eligible:receipt.eligible,inputStatus:receipt.inputStatus,exclusions:receipt.exclusions,diagnostics:receipt.decisions.slice(0,100).map(d=>({isin:d.isin,exchange:d.exchange,eligible:d.eligible,reason:d.reason,metrics:d.metrics,observations:d.observations,collectedAt:d.collectedAt})),diagnosticsOmitted:Math.max(0,receipt.decisions.length-100),evidenceSha256:hash(receipt.decisions.map(({asOf,...d})=>d))};return copy;
 }
 export function stableFilterReceipt(context){
  const ctx=context||emptyStableContext(Date.now());

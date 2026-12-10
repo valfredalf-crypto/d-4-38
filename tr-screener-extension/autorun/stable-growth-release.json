@@ -1,58 +1,34 @@
 {
   "schema": 1,
-  "policyVersion": "stable-observed-12h24h-v1",
-  "baseCommit": "2a0b97dac5971b0e2f1692a57196dc6c87e1096e",
-  "createdAt": "2026-12-10T06:00:08.167130+00:00",
+  "policyVersion": "tr-native-5d-trend-v1",
+  "baseCommit": "b9e4fb5340d3bcb53bcb8239eaf425ffcf54ccc1",
+  "createdAt": "2026-12-10T14:09:20.308995+00:00",
   "files": [
     {
       "path": "stable-growth-filter.mjs",
-      "sha256": "2540d428e3ff3f64f351a5f33ee52c556c5f020b767708ee8ce77be419278ccb",
-      "bytes": 13266,
+      "sha256": "471f7aa0a75439f9e2c02135f0d1b6b730cb0ea39c8934ee18b371d5c3e2614c",
+      "bytes": 21173,
+      "baseSha256": "2540d428e3ff3f64f351a5f33ee52c556c5f020b767708ee8ce77be419278ccb"
+    },
+    {
+      "path": "weekly-trend-evidence.mjs",
+      "sha256": "209a87a2af92a0db98fe923ce248a1b6635de4ea91e85eb73039f63725e8c7fc",
+      "bytes": 8543,
       "baseSha256": null
     },
     {
       "path": "stable-intraday-retention.mjs",
-      "sha256": "44fd5c96f112107ae47595e6e07744e94cee2af2bad4602b7363a333c9b778cc",
+      "sha256": "882742255e26972c4d4ad5728f0bc897a96b5827801e3319f4dda455e8d495e6",
       "bytes": 6683,
-      "baseSha256": null
+      "baseSha256": "44fd5c96f112107ae47595e6e07744e94cee2af2bad4602b7363a333c9b778cc"
     },
     {
       "path": "balanced-candidates.mjs",
-      "sha256": "177cf2060b2c6d869d11bba9400be3b747abed603ce990da3b0fb91b72193150",
-      "bytes": 16183,
-      "baseSha256": "4239462c885db524b9834f088ad853819403c1dc035c17c64b076c2293da1da3"
-    },
-    {
-      "path": "mobile/segnali/mobile-sync.mjs",
-      "sha256": "cdfb5643de9df4f5a81269667f972e0b3220e0523381857fb77ef538d0a8afd2",
-      "bytes": 23700,
-      "baseSha256": "ea28fdcc1aa77a5a89ba5813a4199892f7824543a4007b7690272b1d5a0572c0"
-    },
-    {
-      "path": "portfolio-report-sync.mjs",
-      "sha256": "2ed3df280d666aea46101cc5d7572ed38fc0761412ab6656c40ebd7d4214b43c",
-      "bytes": 13857,
-      "baseSha256": "48232e8811d247d009bcb65547901460492c96a63743d08c7f7380dee126cb95"
-    },
-    {
-      "path": "portfolio-review-push.mjs",
-      "sha256": "35bfe6eba519e007e6b3d0174cd861f9f4c00c0ac0086d587b9ad2031079b63f",
-      "bytes": 13550,
-      "baseSha256": "efaad23948bbff87332acf356136063e2cee6b01dcf162194df5b3d196ea5cd3"
-    },
-    {
-      "path": "report-portafoglio.mjs",
-      "sha256": "b5fb9e383160ae2de5e17a5be5f153c371a85bcbe6bf44d7b8f7b75fcacbcbbc",
-      "bytes": 13762,
-      "baseSha256": "9613d0a111d8c7aa8405f83ecaff59bb1b26da36cc53f401823ddc3805a54579"
-    },
-    {
-      "path": "revisione-portafoglio.mjs",
-      "sha256": "73141fff98bd995a06e13ee35792bd242850c13f6766289faab6587276457371",
-      "bytes": 17958,
-      "baseSha256": "04fdf4ca9609d935e8fe3d56d41b06f2d4963c3f6066a96599f6829a7fb0d842"
+      "sha256": "e4087b3b07b820a81beed0581ce6d90e16ee3a5b8f58febe00e1fe7654467436",
+      "bytes": 16822,
+      "baseSha256": "177cf2060b2c6d869d11bba9400be3b747abed603ce990da3b0fb91b72193150"
     }
   ],
-  "validation": "80 selected tests passed; independent filter review passed; native install receipt is separate",
-  "sourceStatus": "48h native OHLC retention enabled; eligibility requires documented calendar and complete evidence, currently unavailable"
+  "validation": "Weekly trend unit and integration tests passed; native install receipt is separate",
+  "sourceStatus": "Authenticated Trade Republic 5d OHLC; stable 12/24/72h observations are diagnostic only"
 }

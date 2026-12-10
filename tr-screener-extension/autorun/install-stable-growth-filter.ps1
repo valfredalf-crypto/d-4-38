@@ -15,12 +15,13 @@ $manifestFile=Join-Path $work 'release.json'
 Invoke-WebRequest -UseBasicParsing -Uri ($source+'stable-growth-release.json') -OutFile $manifestFile -TimeoutSec 20
 if((Get-FileHash $manifestFile -Algorithm SHA256).Hash -ne $ManifestSha256){throw 'Release manifest hash mismatch'}
 $manifest=Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
-if($manifest.schema -ne 1 -or $manifest.files.Count -ne 8){throw 'Unsupported release manifest'}
-$allow=@('stable-growth-filter.mjs','stable-intraday-retention.mjs','balanced-candidates.mjs','mobile/segnali/mobile-sync.mjs','portfolio-report-sync.mjs','portfolio-review-push.mjs','report-portafoglio.mjs','revisione-portafoglio.mjs')
+if($manifest.schema -ne 1 -or $manifest.policyVersion -ne 'tr-native-5d-trend-v1' -or $manifest.files.Count -ne 4){throw 'Unsupported or obsolete stability release manifest'}
+$allow=@('stable-growth-filter.mjs','weekly-trend-evidence.mjs','stable-intraday-retention.mjs','balanced-candidates.mjs')
 $seen=@{}
 $prepared=@()
 foreach($item in $manifest.files){
   if($item.path -notin $allow -or $seen.ContainsKey($item.path)){throw 'Unexpected or duplicate release path'}
+  if($item.sha256 -notmatch '^[a-f0-9]{64}$' -or $item.bytes -le 0){throw 'Invalid release file metadata'}
   $seen[$item.path]=$true
   $target=Join-Path $Root $item.path
   $stage=Join-Path $work ('staged/'+$item.path)
@@ -58,6 +59,6 @@ try{
   }
   throw $installFailure
 }
-$receipt=[pscustomobject]@{schema=1;at=[DateTime]::UtcNow.ToString('o');commit=$ReleaseCommit;manifestSha256=$ManifestSha256;applied=[bool]$Apply;filesVerified=$prepared.Count;filesChanged=$changed.Count;backupDirectory=$work;dataFilesChanged=$false;tests='Release suite verified in cloud; native syntax and byte checks passed';sourceLimit='Native OHLC retained for 48h; no candidate approved without complete verified calendar and intraday evidence'}
+$receipt=[pscustomobject]@{schema=1;at=[DateTime]::UtcNow.ToString('o');commit=$ReleaseCommit;manifestSha256=$ManifestSha256;policyVersion=$manifest.policyVersion;applied=[bool]$Apply;filesVerified=$prepared.Count;filesChanged=$changed.Count;backupDirectory=$work;dataFilesChanged=$false;tests='Weekly release suite verified in cloud; native syntax and byte checks passed';sourceLimit='Trade Republic 5d observations are required for weekly stability; unavailable charts never approve a new purchase'}
 $receipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $work 'installation-receipt.json') -Encoding UTF8
 $receipt | ConvertTo-Json -Compress -Depth 5

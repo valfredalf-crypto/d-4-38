@@ -3133,7 +3133,7 @@
     selBar();
     return true;
   }
-  window.__trsortNetUi = { version: 'netmean-live-quality-5.4.6', capital: () => PG_CAP };
+  window.__trsortNetUi = { version: 'netmean-live-quality-5.4.7', capital: () => PG_CAP };
   const pgEur = (pct) => { const e = Math.round(pct * PG_CAP / 100); return (e > 0 ? '+' : e < 0 ? '-' : '') + String(Math.abs(e)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' €'; };
   // Cella: media netta in % ed euro, probabilita sullo stesso payoff e mediana distinta.
   const pgNetText = (z) => fmtN(z.g) + '% · ' + pgEur(z.g);
@@ -8911,7 +8911,7 @@
   }
   function cryptoExportRow(observation, capital, taxRate, calculatedAt) {
     const row = exportSnapshot(observation), pg = {}, indicators = {}, indicatorStatus = {};
-    for (const [k, h, label] of [['1w',7/365.25,'7 giorni'],['1m',1/12,'1 mese'],['3m',.25,'3 mesi'],['1y',1,'1 anno'],['3y',3,'3 anni'],['5y',5,'5 anni']]) {
+    for (const [k, h, label] of [['1w',7/365.25,'7 giorni'],['1m',1/12,'1 mese'],['3m',.25,'3 mesi'],['6m',.5,'6 mesi'],['1y',1,'1 anno'],['3y',3,'3 anni'],['5y',5,'5 anni']]) {
       let z;
       try { z = cryptoForecast(row, h, capital, { taxRate, now: calculatedAt }); }
       catch (e) { z = {status:'error',reason:String(e && e.message || e)}; }
@@ -8926,10 +8926,26 @@
       item.details = ok ? { volatilityPct:z.volatilityPct, maxDrawdownPct:z.maxDrawdownPct, source:z.source, modelJSON:JSON.stringify(m) } : null;
       pg[k] = item; indicators['pg'+k] = item.meanNetPct; indicatorStatus['pg'+k] = ok ? 'available' : z.status;
     }
+    const book = row.quoteProvenance ? { bid: row.bid, ask: row.ask, bidAt: row.bidAt, askAt: row.askAt,
+      retrievedAt: row.quoteRetrievedAt, exchange: row.quoteExchange, bidCurrency: row.bidCurrency,
+      askCurrency: row.askCurrency, source: row.quoteProvenance.source,
+      requestId: row.quoteProvenance.requestId,
+      currencyEvidence: { bid: row.quoteProvenance.currencyEvidence?.bid,
+        ask: row.quoteProvenance.currencyEvidence?.ask },
+      qualityId: row.nativeBook?.qualityId ?? null,
+      quality: row.nativeBook?.quality ?? null,
+      marketOpen: row.nativeBook?.marketOpen ?? null,
+      bidSize: row.nativeBook?.bidSize?.value ?? null,
+      askSize: row.nativeBook?.askSize?.value ?? null,
+      bidSizeField: row.nativeBook?.bidSize?.field ?? null,
+      askSizeField: row.nativeBook?.askSize?.field ?? null,
+      bidDepthEUR: row.nativeBook?.bidDepthEUR ?? null,
+      askDepthEUR: row.nativeBook?.askDepthEUR ?? null } : null;
     return {isin:row.isin, assetType:'crypto', name:row.name || null, capitalEUR:capital, modelVersion:CRYPTO_MODEL_VERSION,
       predictiveValidation:'not_validated', calculatedAt, sourceNames:['Trade Republic neonSearch crypto IT','trsort-crypto'],
       quoteMarketTimestamp:row.quoteAt || null, quoteRetrievedAt:row.quoteRetrievedAt || null,
-      performanceRetrievedAt:row.historyRetrievedAt || null, raw:row, indicators, indicatorStatus, pg};
+      performanceRetrievedAt:row.historyRetrievedAt || null, liveExecutableQuote:book,
+      raw:row, indicators, indicatorStatus, pg};
   }
   // Values, composite sort keys and multi-part display components have different meanings.
   // Never publish an ordering penalty (e.g. -1e6 for 'evitare') as a financial percentage.
@@ -9758,7 +9774,7 @@
   });
   // Crypto: independent from equity fundamentals and the 252-session stock volatility.
   // Conditional, uncalibrated model. Explicit priors/decay, no promise of stable profit.
-  const CRYPTO_MODEL_VERSION = 'crypto-shrinkage-walkforward-2026-12-09.2';
+  const CRYPTO_MODEL_VERSION = 'crypto-shrinkage-walkforward-2026-12-10.1';
   const CRYPTO_YEAR_MS = 365.25 * 86400000;
   const cryptoModelMemo = new WeakMap();
   function cryptoModelSeries(history, now) {
@@ -9773,12 +9789,25 @@
     return [...days.values()].sort((a, b) => a.x - b.x);
   }
   function cryptoFit(points) {
-    if (!points || points.length < 60) return null;
+    if (!points || points.length < 26) return null;
     const last = points[points.length - 1].x;
-    const a = points.filter((p) => p.x >= last - 2 * CRYPTO_YEAR_MS);
-    if (a.length < 60) return null;
-    const T = (a[a.length - 1].x - a[0].x) / CRYPTO_YEAR_MS;
-    if (T < 180 / 365.25) return null;
+    // Choose the longest sufficiently covered window. Weekly native bars need
+    // roughly three quarters of their expected observations, as well as a
+    // 95% calendar span and no gap longer than 32 days. Older prices are never
+    // silently substituted for a missing recent year.
+    const windows = [5, 3, 1, 0.5].map((years) => {
+      const a = points.filter((p) => p.x >= last - years * CRYPTO_YEAR_MS);
+      const T = a.length > 1 ? (a[a.length - 1].x - a[0].x) / CRYPTO_YEAR_MS : 0;
+      const minimum = Math.max(26, Math.ceil(years * 52 * 0.75));
+      const coherent = a.every((p, i) => !i ||
+        p.x > a[i - 1].x && p.x - a[i - 1].x <= 32 * 86400000 &&
+        Number.isFinite(Math.log(p.c / a[i - 1].c)) &&
+        Math.abs(Math.log(p.c / a[i - 1].c)) <= Math.log(100));
+      return { years, a, T, minimum, usable: a.length >= minimum && T >= years * 0.95 && coherent };
+    });
+    const chosen = windows.find((w) => w.usable);
+    if (!chosen) return null;
+    const { a, T } = chosen;
     const increments = [];
     for (let i = 1; i < a.length; i++) {
       const dt = (a[i].x - a[i - 1].x) / CRYPTO_YEAR_MS;
@@ -9806,7 +9835,9 @@
     let peak = 0, drawdown = 0;
     for (const p of a) { peak = Math.max(peak, p.c); drawdown = Math.max(drawdown, 1 - p.c / peak); }
     return { mean, meanRate, weight, posteriorVariance, vol, variance, recentVariance,
-      observations: a.length, spanYears: T, maxDrawdown: drawdown, start: a[0].x, end: last };
+      windowYears: chosen.years, availableWindows: windows.filter((w) => w.usable).map((w) => w.years),
+      minimumObservations: chosen.minimum, observations: a.length, spanYears: T,
+      maxDrawdown: drawdown, start: a[0].x, end: last };
   }
   function cryptoWalkForward(points) {
     // Non-overlapping 28-day holdouts; each prediction uses only its training prefix.
@@ -9844,9 +9875,9 @@
     const taxRate = options.taxRate;
     if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 1) return no('Aliquota fiscale crypto non confermata');
     const price = Number(row.price), quoteAt = Number(row.quoteAt), bid = Number(row.bid), ask = Number(row.ask);
-    if (!(price > 0) || !Number.isFinite(price) || !(quoteAt > 0) || !Number.isFinite(quoteAt) || quoteAt > now + 60000 || now - quoteAt > 15 * 60000) return no('Quotazione crypto mancante, scaduta o futura');
+    if (!(price > 0) || !Number.isFinite(price) || !(quoteAt > 0) || !Number.isFinite(quoteAt) || quoteAt > now + 60000 || now - quoteAt > 2 * 60000) return no('Quotazione crypto mancante, scaduta o futura');
     if (!Number.isFinite(bid) || !Number.isFinite(ask) || !(bid > 0) || ask < bid) return no('Spread bid/ask osservato non disponibile');
-    const freshTime = (t) => Number.isFinite(t) && t > 0 && t <= now + 60000 && now - t <= 15 * 60000;
+    const freshTime = (t) => Number.isFinite(t) && t > 0 && t <= now + 60000 && now - t <= 2 * 60000;
     if (!freshTime(row.bidAt) || !freshTime(row.askAt) || Math.abs(row.bidAt - row.askAt) > 60000) return no('Orari bid/ask mancanti, scaduti o non allineati');
     if (![row.quoteCurrency, row.bidCurrency, row.askCurrency, row.historyCurrency].every((c) => c === 'EUR')) return no('Valuta EUR di quotazioni e storico non verificata');
     if (typeof row.quoteExchange !== 'string' || !row.quoteExchange || row.historyExchange !== row.quoteExchange) return no('Borsa di quotazioni e storico non congruente');
@@ -9856,7 +9887,9 @@
     if (!(spread >= 0 && spread < 1)) return no('Spread bid/ask non valido');
     if (!Array.isArray(row.history)) return no('Storico non disponibile');
     const historyKey = row.history, lastRaw = historyKey[historyKey.length - 1] || {};
-    const fingerprint = [markPrice, markAt, historyKey.length, lastRaw.x, lastRaw.c, Math.floor(now / 60000)].join('|');
+    const firstRaw = historyKey[0] || {};
+    const fingerprint = [markPrice, markAt, row.historyRetrievedAt, historyKey.length,
+      firstRaw.x, firstRaw.c, lastRaw.x, lastRaw.c, Math.floor(now / 60000)].join('|');
     let cached = cryptoModelMemo.get(historyKey);
     if (!cached || cached.fingerprint !== fingerprint) {
       const historical = cryptoModelSeries(historyKey, now), historyEnd = historical.length ? historical[historical.length - 1].x : null;
@@ -9866,8 +9899,8 @@
       cryptoModelMemo.set(historyKey, cached);
     }
     const { points, fit, validation } = cached;
-    if (points.length < 60 || now - points[points.length - 1].x > 14 * 86400000) return no('Storico insufficiente o non recente');
-    if (!fit) return no('Servono almeno 180 giorni, 60 osservazioni e uno storico coerente');
+    if (points.length < 26 || now - points[points.length - 1].x > 14 * 86400000) return no('Storico insufficiente o non recente');
+    if (!fit) return no('Storico insufficiente: servono almeno sei mesi coperti, osservazioni coerenti e nessun buco oltre 32 giorni');
     // Historical drift only enters when it beats the same zero-return baseline in holdouts.
     const meanRate = validation.signalEnabled ? fit.mean : 0;
     const decayYears = 0.5, exposure = decayYears * (1 - Math.exp(-h / decayYears));
@@ -9901,7 +9934,7 @@
       source: { provider: 'Trade Republic', quoteAt, bidAt: row.bidAt, askAt: row.askAt, markPrice, markAt,
         currency: 'EUR', exchange: row.quoteExchange, historyRetrievedAt: row.historyRetrievedAt || null,
         historyStart: points[0].x, historyEnd: cached.historyEnd, observations: points.length },
-      model: { method: 'Shrinkage toward zero + time-decaying drift selected by walk-forward + conditional lognormal payoff',
+      model: { method: 'Longest covered 0.5/1/3/5-year history + shrinkage toward zero + time-decaying drift selected by walk-forward + conditional lognormal payoff',
         calibrated: false, fit, validation, meanRateUsed: meanRate, decayYears, sigma, grossMean, annualStamp,
         postTaxCostFraction: postTaxCost, stampProvisionEUR: postTaxCost * capital, expectedCapitalGainsTaxEUR: result.expectedTax * capital,
         stampBasis: 'Capitale iniziale costante × aliquota annua × anni; accantonamento semplificato, non rendiconto fiscale',
@@ -9913,16 +9946,16 @@
   }
 
   // Scheda crypto locale allo Screener: nessuna scrittura a watchlist o ordini del broker.
-  const CRYPTO_UI_VERSION = 'crypto-screener-2026-12-09.2';
+  const CRYPTO_UI_VERSION = 'crypto-algsto-2026-12-10.1';
   const CRYPTO_TAX_SOURCE = 'https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:legge:2024-12-30;207!vig=2026-12-09~art1';
   const CRYPTO_HOLDING_TAX_SOURCE = 'https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:decreto.legge:2011-12-06;201!vig=2026-12-09~art19';
-  const CRYPTO_UI_H = [[7 / 365.25, '7 giorni'], [1 / 12, '1 mese'], [0.25, '3 mesi'], [1, '1 anno'], [3, '3 anni'], [5, '5 anni']];
-  const CRYPTO_PRICE_H = [[1 / 12, '1M'], [0.25, '3M'], [1, '1A'], [3, '3A']];
+  const CRYPTO_UI_H = [[7 / 365.25, '7 giorni'], [1 / 12, '1 mese'], [0.25, '3 mesi'], [0.5, '6 mesi'], [1, '1 anno'], [3, '3 anni'], [5, '5 anni']];
+  const CRYPTO_PRICE_H = [[1 / 12, '1M'], [0.25, '3M'], [0.5, '6M'], [1, '1A'], [3, '3A']];
   const cryptoRows = new Map();
   let cryptoCatalog = { complete: false, count: 0, t: 0 }, cryptoActiveWidget = null, cryptoPanel = null;
   let cryptoBusy = false, cryptoLastRun = 0, cryptoPaintAt = 0, cryptoPaintVersion = 0, cryptoPaintedVersion = -1;
   let cryptoPaintCapital = null;
-  let cryptoHorizon = 3, cryptoTax = 0.33, cryptoError = '', cryptoLoaded = false;
+  let cryptoHorizon = 4, cryptoTax = 0.33, cryptoError = '', cryptoLoaded = false;
   try { const v = localStorage.getItem('trsort.crypto.tax'); if (v !== null && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 1) cryptoTax = Number(v); } catch (e) { /* memoria disponibile */ }
   function cryptoDb() {
     return new Promise((resolve, reject) => {
@@ -9984,6 +10017,10 @@
     const observed = [payload && payload.exchangeId, payload && payload.exchange].filter((v) => v !== undefined && v !== null);
     return observed.every((v) => typeof v === 'string' && v === requested) ? requested : null;
   }
+  function cryptoVerifiedExchange(payload, requested, home) {
+    const observed = [payload && payload.exchangeId, payload && payload.exchange].filter((v) => v !== undefined && v !== null);
+    return (observed.length ? observed.every((v) => typeof v === 'string' && v === requested) : home?.exchangeId === requested) ? requested : null;
+  }
   async function cryptoFetchRow(row, force = false) {
     const now = Date.now();
     let exchange = row.exchange || 'TIB';
@@ -9997,7 +10034,11 @@
       exchange = home.exchangeId; ticker = await q({ type: 'ticker', id: row.isin + '.' + exchange }, 6000);
     }
     const sameExchangeMetadata = home && home.exchangeId === exchange ? home : null;
-    if (ticker && ticker.last && cryptoResponseExchange(ticker, exchange)) {
+    if (!ticker || !ticker.last || !cryptoVerifiedExchange(ticker, exchange, sameExchangeMetadata)) {
+      row.quoteCurrency = null; row.bidCurrency = null; row.askCurrency = null;
+      row.quoteProvenance = null; row.nativeBook = null;
+    }
+    if (ticker && ticker.last && cryptoVerifiedExchange(ticker, exchange, sameExchangeMetadata)) {
       const px = Number(ticker.last.price), time = Number(ticker.last.time);
       if (Number.isFinite(px) && px > 0 && Number.isFinite(time) && time > 1e12 && time <= now + 60000 && (!row.quoteAt || time >= row.quoteAt)) {
         row.price = px; row.quoteAt = time; row.quoteRetrievedAt = now;
@@ -10007,6 +10048,23 @@
         row.ask = Number.isFinite(ask) && ask >= bid && ask > 0 ? ask : null;
         row.bidAt = Number.isFinite(bidAt) && bidAt > 1e12 ? bidAt : null;
         row.askAt = Number.isFinite(askAt) && askAt > 1e12 ? askAt : null;
+        const observedNonnegative = (value) => value !== null && value !== undefined && value !== '' &&
+          Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : null;
+        const nativeSize = (side) => {
+          const part = ticker[side];
+          if (!part || typeof part !== 'object') return null;
+          for (const field of ['size', 'quantity']) if (Object.prototype.hasOwnProperty.call(part, field))
+            return { field, value: observedNonnegative(part[field]) };
+          return null;
+        };
+        row.nativeBook = { source: 'Trade Republic ticker', requestId: row.isin + '.' + exchange,
+          exchange, retrievedAt: now,
+          qualityId: typeof ticker.qualityId === 'string' ? ticker.qualityId : null,
+          quality: typeof ticker.quality === 'string' ? ticker.quality : null,
+          marketOpen: typeof ticker.marketOpen === 'boolean' ? ticker.marketOpen : null,
+          bidSize: nativeSize('bid'), askSize: nativeSize('ask'),
+          bidDepthEUR: observedNonnegative(ticker.bidDepthEUR),
+          askDepthEUR: observedNonnegative(ticker.askDepthEUR) };
         const evidence = {};
         for (const side of ['last', 'bid', 'ask']) evidence[side] = cryptoCurrencyEvidence([['ticker.' + side, ticker[side]], ['ticker', ticker], ['homeInstrumentExchange:' + exchange, sameExchangeMetadata]]);
         row.quoteCurrency = evidence.last.currency; row.bidCurrency = evidence.bid.currency; row.askCurrency = evidence.ask.currency;
@@ -10022,7 +10080,7 @@
       const responses = await Promise.all(ranges.map((range) => q({ type: 'aggregateHistoryLight', range, id: row.isin + '.' + exchange }, 10000)));
       const points = new Map(), provenance = [];
       responses.forEach((response, i) => {
-        if (!response || !Array.isArray(response.aggregates) || !cryptoResponseExchange(response, exchange)) return;
+        if (!response || !Array.isArray(response.aggregates) || !cryptoVerifiedExchange(response, exchange, sameExchangeMetadata)) return;
         const evidence = cryptoCurrencyEvidence([['aggregateHistoryLight:' + ranges[i], response], ['homeInstrumentExchange:' + exchange, sameExchangeMetadata]]);
         if (evidence.currency !== 'EUR') return;
         provenance.push({ source: 'Trade Republic aggregateHistoryLight', requestId: row.isin + '.' + exchange, range: ranges[i], responseExchange: response.exchangeId || response.exchange || null, currencyEvidence: evidence, retrievedAt: Date.now() });
@@ -10077,12 +10135,14 @@
     if (cryptoActiveWidget) cryptoActiveWidget.classList.remove('trsortCryptoOpen');
     cryptoActiveWidget = null;
     if (cryptoPanel) cryptoPanel.hidden = true;
+    if (location.hash === '#crypto-algsto') history.replaceState(history.state, '', location.pathname + location.search);
     document.body.classList.remove('trsortCryptoMode');
     document.querySelectorAll('[data-trsort-crypto-tab]').forEach((b) => b.setAttribute('aria-selected', 'false'));
   }
   function cryptoOpen(widget) {
     cryptoClose(); cryptoActiveWidget = widget; widget.classList.add('trsortCryptoOpen'); document.body.classList.add('trsortCryptoMode');
     cryptoPanel.hidden = false;
+    if (location.hash !== '#crypto-algsto') history.replaceState(history.state, '', location.pathname + location.search + '#crypto-algsto');
     const tab = widget.querySelector('[data-trsort-crypto-tab]'); if (tab) tab.setAttribute('aria-selected', 'true');
     cryptoPaintVersion++; cryptoLayout(); cryptoPaint(); cryptoRefresh().catch(() => {});
   }
@@ -10106,7 +10166,10 @@
       const tr = el('tr');
       const stability = z && z.stability;
       const stabilityText = typeof stability === 'string' ? stability : stability && (stability.label || stability.description) || 'non verificata';
-      const vals = [index + 1, row.name, row.isin, fmt(row.price, row.quoteCurrency === 'EUR' ? ' €' : row.quoteCurrency ? ' ' + row.quoteCurrency : ' (valuta n.d.)', 4), fmt(z && z.meanNetEUR, ' €'), fmt(z && z.meanNetPct, '%'), fmt(z && z.probabilityProfitPct, '%'), fmt(z && z.p10NetPct, '%'), fmt(z && z.volatilityPct, '%'), fmt(z && z.maxDrawdownPct, '%'), fmt(z && z.spreadPct, '%'), stabilityText, row.quoteAt ? new Date(row.quoteAt).toLocaleString('it-IT') : 'n.d.'];
+      const fit = z && z.model && z.model.fit, check = z && z.model && z.model.validation;
+      const historical = fit ? (fit.windowYears === 0.5 ? '6 mesi' : fit.windowYears + (fit.windowYears === 1 ? ' anno' : ' anni')) + ' · ' + fit.observations + ' prezzi' : 'n.d.';
+      const checked = check ? check.folds + ' verifiche · ' + (check.signalEnabled ? 'segnale ammesso' : 'segnale azzerato') : 'n.d.';
+      const vals = [index + 1, row.name, row.isin, fmt(row.price, row.quoteCurrency === 'EUR' ? ' €' : row.quoteCurrency ? ' ' + row.quoteCurrency : ' (valuta n.d.)', 4), fmt(z && z.meanNetEUR, ' €'), fmt(z && z.meanNetPct, '%'), fmt(z && z.probabilityProfitPct, '%'), fmt(z && z.p10NetPct, '%'), fmt(z && z.volatilityPct, '%'), fmt(z && z.maxDrawdownPct, '%'), fmt(z && z.spreadPct, '%'), stabilityText, row.quoteAt ? new Date(row.quoteAt).toLocaleString('it-IT') : 'n.d.', historical, checked];
       for (const [h] of CRYPTO_PRICE_H) { let projection = null; try { projection = cryptoForecast(row, h, PG_CAP, { taxRate: cryptoTax }); } catch (e) { /* n.d. */ } vals.push(fmt(projection && projection.pricePerformancePct, '%')); }
       vals.forEach((value, i) => { const td = el('td', { textContent: String(value) }); if (i === 4 || i === 5) td.style.color = Number.isFinite(z && z.meanNetEUR) ? z.meanNetEUR >= 0 ? '#087b36' : '#c32626' : ''; tr.appendChild(td); });
       tr.title = row.isin + ' · ' + (z && z.reason || 'Stima condizionata al modello, non garanzia') + '\nFonte prezzi: Trade Republic ' + (row.quoteExchange || '') + ' · valuta ' + (row.quoteCurrency || 'non verificata') + '\nBid/ask: ' + (row.bidAt ? new Date(row.bidAt).toISOString() : 'ora n.d.') + ' / ' + (row.askAt ? new Date(row.askAt).toISOString() : 'ora n.d.') + '\nStorico: ' + (row.historyExchange || 'borsa non verificata') + ' · ' + (row.historyCurrency || 'valuta non verificata') + '\nStorico acquisito: ' + (row.historyRetrievedAt ? new Date(row.historyRetrievedAt).toLocaleString('it-IT') : 'n.d.') + '\nFinestra ribasso: ' + (z && z.drawdownWindow ? new Date(z.drawdownWindow.start).toLocaleDateString('it-IT') + '–' + new Date(z.drawdownWindow.end).toLocaleDateString('it-IT') : 'n.d.') + '\nLiquidità: ' + (z && z.liquidity || 'volume e profondità non verificati') + '\n' + JSON.stringify(z && z.model || {});
@@ -10133,8 +10196,8 @@
       .trsortCryptoMode #trsort-sel,.trsortCryptoMode #trsort-ria,.trsortCryptoMode .trsort-hbar {visibility:hidden;}
     ` });
     document.head.appendChild(style);
-    cryptoPanel = el('section', { id: 'trsort-crypto-panel', hidden: true }); cryptoPanel.setAttribute('aria-label', 'Crypto — netto atteso');
-    const controls = el('div', { className: 'crypto-controls' }); controls.appendChild(el('strong', { textContent: 'Crypto — netto atteso · stime non validate' }));
+    cryptoPanel = el('section', { id: 'trsort-crypto-panel', hidden: true }); cryptoPanel.setAttribute('aria-label', 'crypto algsto');
+    const controls = el('div', { className: 'crypto-controls' }); controls.appendChild(el('strong', { textContent: 'crypto algsto · stime storiche non calibrate' }));
     const horizon = el('select', { title: 'Orizzonte della classifica' }); CRYPTO_UI_H.forEach(([, label], i) => horizon.appendChild(el('option', { value: String(i), textContent: label, selected: i === cryptoHorizon })));
     horizon.onchange = () => { cryptoHorizon = Number(horizon.value); cryptoPaintVersion++; cryptoPaint(); }; controls.appendChild(horizon);
     const cap = el('input', { type: 'number', min: '10', max: '1000000000', value: String(PG_CAP) }); cap.setAttribute('data-crypto-capital', '1'); cap.setAttribute('aria-label', 'Capitale crypto in euro');
@@ -10148,23 +10211,35 @@
     cryptoPanel.appendChild(controls);
     cryptoPanel.appendChild(el('p', {}, ['Fiscalità predefinita: 33% per crypto ordinarie dal 01/01/2026. Il 26% per specifici token di moneta elettronica in euro richiede verifica del token; nessuna eccezione applicata automaticamente. ', el('a', { href: CRYPTO_TAX_SOURCE, target: '_blank', rel: 'noopener noreferrer', textContent: 'Fonte: L. 207/2024, art. 1 comma 24 (vigente al 09/12/2026)' })]));
     cryptoPanel.appendChild(el('p', {}, ['Bollo oppure IVCA: ipotesi 0,2% annuo sul capitale iniziale, proporzionata al periodo e senza doppio addebito. Nessun beneficio fiscale ipotizzato sulle commissioni. Le proiezioni future assumono regole fiscali invariate. ', el('a', { href: CRYPTO_HOLDING_TAX_SOURCE, target: '_blank', rel: 'noopener noreferrer', textContent: 'Fonte: D.L. 201/2011 art. 19, commi 18–20' })]));
-    cryptoPanel.appendChild(el('p', { textContent: 'Ordine: guadagno netto atteso decrescente. Rischio e stabilità sono relativi: nessun guadagno stabile o garantito. Stime non calibrate; 3 e 5 anni sono scenari condizionati. Imposta e costi sono ipotesi esplicite; senza dati sufficienti: n.d. Lo spread è osservato, volume e profondità non sono verificati.' }));
-    cryptoPanel.appendChild(el('p', { textContent: 'Performance prezzo 1M/3M/1A/3A: stima cumulativa condizionata dal prezzo ask di acquisto al prezzo mid futuro atteso, prima di tasse e commissioni. Modello crypto separato e non calibrato. Le colonne del netto includono invece costi e imposte.' }));
+    cryptoPanel.appendChild(el('p', { textContent: 'Ordine: guadagno netto atteso decrescente. Il modello usa la finestra storica verificata più lunga fra 1, 3 e 5 anni (altrimenti 6 mesi) e verifica il segnale con periodi passati successivi separati. Se il confronto con prezzo invariato non supera la soglia, il rialzo medio stimato viene azzerato. Rischio e stabilità sono relativi: nessun guadagno stabile o garantito. Stime non calibrate; 3 e 5 anni sono scenari condizionati. Imposta e costi sono ipotesi esplicite; senza dati sufficienti: n.d. Lo spread è osservato, volume e profondità non sono verificati.' }));
+    cryptoPanel.appendChild(el('p', { textContent: 'Performance prezzo 1M/3M/6M/1A/3A: stima cumulativa condizionata dal prezzo ask di acquisto al prezzo mid futuro atteso, prima di tasse e commissioni. Modello crypto separato e non calibrato. Le colonne del netto includono invece costi e imposte. Una nuova quotazione ricalcola i risultati; oltre due minuti il netto diventa n.d.' }));
     const status = el('p'); status.setAttribute('data-crypto-status', '1'); cryptoPanel.appendChild(status);
     const table = el('table'), head = el('thead'), hr = el('tr');
-    ['#', 'Crypto', 'ISIN', 'Prezzo', 'Netto atteso € ↓', 'Netto %', 'Prob. guadagno', '10° percentile netto', 'Volatilità annua', 'Ribasso max storico disponibile', 'Spread', 'Stabilità relativa', 'Ora quotazione', ...CRYPTO_PRICE_H.map(([, label]) => 'Performance prezzo attesa ' + label + ' %')].forEach((name) => hr.appendChild(el('th', { textContent: name })));
+    ['#', 'Crypto', 'ISIN', 'Prezzo', 'Netto atteso € ↓', 'Netto %', 'Prob. guadagno', '10° percentile netto', 'Volatilità annua', 'Ribasso max storico disponibile', 'Spread', 'Stabilità relativa', 'Ora quotazione', 'Storico nel fit', 'Verifica passata', ...CRYPTO_PRICE_H.map(([, label]) => 'Performance prezzo attesa ' + label + ' %')].forEach((name) => hr.appendChild(el('th', { textContent: name })));
     head.appendChild(hr); table.appendChild(head); table.appendChild(el('tbody')); cryptoPanel.appendChild(table); document.body.appendChild(cryptoPanel);
     ['click', 'mousedown', 'keydown', 'wheel'].forEach((event) => cryptoPanel.addEventListener(event, (ev) => ev.stopPropagation()));
   }
   function cryptoUiTick() {
     if (!location.pathname.startsWith('/boards/')) { cryptoClose(); return; }
     cryptoEnsurePanel();
-    for (const group of document.querySelectorAll('.widgetScreener [role="radiogroup"]')) {
-      if (group.querySelector('[data-trsort-crypto-tab]')) continue;
-      const widget = group.closest('.widgetScreener'), button = el('button', { type: 'button', textContent: 'Crypto — netto atteso' });
-      button.setAttribute('data-trsort-crypto-tab', '1'); button.setAttribute('role', 'tab'); button.setAttribute('aria-selected', 'false');
-      button.onclick = (event) => { event.stopPropagation(); cryptoOpen(widget); }; group.appendChild(button);
-      group.addEventListener('click', (event) => { if (!event.target.closest('[data-trsort-crypto-tab]') && cryptoActiveWidget === widget) cryptoClose(); });
+    for (const widget of document.querySelectorAll('.widgetScreener')) {
+      const group = widget.querySelector('.trsortAlgstoTabs') || widget.querySelector('[role="radiogroup"]');
+      if (!group) continue;
+      let button = widget.querySelector('[data-trsort-crypto-tab]');
+      if (!button) {
+        button = el('button', { type: 'button', textContent: 'crypto algsto' });
+        button.setAttribute('data-trsort-crypto-tab', '1'); button.setAttribute('role', 'tab'); button.setAttribute('aria-selected', 'false');
+        button.onclick = (event) => { event.stopPropagation(); cryptoOpen(widget); };
+        widget.addEventListener('click', (event) => {
+          if (cryptoActiveWidget === widget && !event.target.closest('[data-trsort-crypto-tab]') &&
+            event.target.closest('[role="tab"],[role="radio"],label,input[type="radio"]')) cryptoClose();
+        });
+      }
+      if (button.parentElement !== group) group.appendChild(button);
+    }
+    if (location.hash === '#crypto-algsto' && !cryptoActiveWidget) {
+      const widget = document.querySelector('.widgetScreener [role="radiogroup"]')?.closest('.widgetScreener');
+      if (widget) cryptoOpen(widget);
     }
     if (cryptoActiveWidget) { cryptoLayout(); cryptoPaint(); cryptoRefresh().catch(() => {}); }
   }

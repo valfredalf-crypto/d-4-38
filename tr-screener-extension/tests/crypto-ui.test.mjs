@@ -54,6 +54,17 @@ test('raw history keeps crashes, daily takes precedence and currency/provenance 
  assert.equal(row.quoteProvenance.currencyEvidence.bid.fields[0].source,'homeInstrumentExchange:TIB');assert.equal(row.historyProvenance.length,2);
  assert.ok(calls.filter(r=>r.type==='aggregateHistoryLight').every(r=>r.id==='XF0001.TIB'));
 });
+test('native crypto quote retains only actual quality and depth fields',async()=>{
+ const now=Date.now();
+ const ctx=rowContext(async req=>req.type==='ticker'
+   ?quote(now,{qualityId:'realtime',marketOpen:true,bid:{price:'1.99',time:now,size:'5'},ask:{price:'2.01',time:now},bidDepthEUR:'9.95'})
+   :req.type==='homeInstrumentExchange'?home():hist(now));
+ const row={isin:'XF0001',name:'Coin'};await ctx.cryptoFetchRow(row);
+ assert.equal(row.nativeBook.qualityId,'realtime');assert.equal(row.nativeBook.marketOpen,true);
+ assert.deepEqual({...row.nativeBook.bidSize},{field:'size',value:5});
+ assert.equal(row.nativeBook.askSize,null);assert.equal(row.nativeBook.bidDepthEUR,9.95);
+ assert.equal(row.nativeBook.askDepthEUR,null);
+});
 test('missing currency or metadata from another exchange never becomes assumed EUR',async()=>{
  const now=Date.now();for(const metadata of [{exchangeId:'TIB'},home('EUR','LSX')]){
   const ctx=rowContext(async req=>req.type==='ticker'?quote(now):req.type==='homeInstrumentExchange'?metadata:hist(now));
@@ -77,4 +88,7 @@ test('out-of-order and future quotes do not overwrite the last observed quote',a
 test('feature never calls watchlist/order APIs and uses text nodes for external instrument names',()=>{
  assert.doesNotMatch(source,/wlReq|prefApplica|orderId|createOrder|innerHTML\s*=/);
  assert.match(source,/document\.createDocumentFragment/);assert.match(source,/textContent: String\(value\)/);assert.match(source,/cryptoForecast\(row, h, capital, \{ taxRate, now \}\)/);
+ assert.match(source,/textContent: 'crypto algsto'/);
+ assert.match(source,/#crypto-algsto/);
+ assert.match(source,/widget\.querySelector\('\.trsortAlgstoTabs'\)/);
 });

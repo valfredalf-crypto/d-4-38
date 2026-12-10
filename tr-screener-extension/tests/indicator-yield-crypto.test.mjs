@@ -47,10 +47,10 @@ test('crypto price performance excludes taxes, capital and commissions while net
 test('crypto missing source provenance stays n.d. for price columns as for net columns',()=>{
  const a=c.forecast({...row,historyCurrency:'USD'},.25,5000,{now,taxRate:.33});assert.equal(a.status,'unavailable');assert.equal(a.pricePerformancePct,undefined);
 });
-test('crypto UI preserves one-year default and 7-day/5-year options, with four price columns',()=>{
+test('crypto algsto preserves one-year default and 7-day/5-year options, with five price columns',()=>{
  const line=name=>cryptoSource.split('\n').find(l=>l.startsWith(`  const ${name} =`));
  const ui=vm.createContext({});vm.runInContext(line('CRYPTO_UI_H')+'\n'+line('CRYPTO_PRICE_H')+'\nglobalThis.h=CRYPTO_UI_H;globalThis.p=CRYPTO_PRICE_H;',ui);
  const i=Number(cryptoSource.match(/let cryptoHorizon = (\d+)/)[1]);assert.equal(ui.h[i][0],1);
- assert.deepEqual(Array.from(ui.h,v=>v[0]),[7/365.25,1/12,.25,1,3,5]);assert.deepEqual(Array.from(ui.p,v=>v[0]),[1/12,.25,1,3]);
+ assert.deepEqual(Array.from(ui.h,v=>v[0]),[7/365.25,1/12,.25,.5,1,3,5]);assert.deepEqual(Array.from(ui.p,v=>v[0]),[1/12,.25,.5,1,3]);
  assert.match(cryptoSource,/CRYPTO_PRICE_H\.map\(\(\[, label\]\) => 'Performance prezzo attesa '/);assert.match(cryptoSource,/vals\.push\(fmt\(projection && projection\.pricePerformancePct/);
 });

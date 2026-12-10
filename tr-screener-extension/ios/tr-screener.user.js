@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trade Republic Screener Sort
 // @namespace    tr-screener-sort
-// @version      5.4.12
+// @version      5.4.13
 // @description  Screener Trade Republic per azioni ed ETF con netti attesi, rialzi osservati e schede Algsto storiche per azioni, ETF e crypto.
 // @match        https://app.traderepublic.com/*
 // @run-at       document-idle
@@ -9241,11 +9241,11 @@
   // watchlist may scroll horizontally or vertically in its own container.
   // The generic-region fallback retains its stricter hit-test below.
   function prefPanelInspect() {
-    const status={version:'5.4.12',mode:null,cardNodes:0,renderedCards:0,exactTitles:0,
+    const status={version:'5.4.13',mode:null,pageHidden:document.hidden,cardNodes:0,renderedCards:0,exactTitles:0,
       memberCandidates:0,members:0,stage:'start'};
     const done=(stage,sample=null)=>({status:{...status,stage},sample});
     if (!prefSessionOK() || prefAuthBlocked) return done('session_unavailable');
-    if (document.hidden || location.origin !== 'https://app.traderepublic.com' ||
+    if (location.origin !== 'https://app.traderepublic.com' ||
         !/^\/boards\/[A-Za-z0-9_-]+\/?$/.test(location.pathname)) return done('board_inactive');
     const named=value=>/^\s*(preferiti|favou?rites?)\s*$/i.test(value || '');
     const regions='.widgetContainer__content,section,[role="region"],[role="group"],[role="list"],[role="table"],[role="grid"]';
@@ -9287,6 +9287,8 @@
       panels=active;shown=rendered;
     }else{
       status.mode='generic';
+      // A hidden board can only use the exact, rendered native watchlist card.
+      if(document.hidden)return done('generic_panel_hidden');
       const matches=[...document.querySelectorAll(regions)].filter(e=>visible(e) && (exactLabel(e) ||
         [...e.querySelectorAll(headings)].some(h=>h.closest(regions)===e && visible(h) && named(h.innerText))));
       panels=matches.filter(e=>!matches.some(other=>other!==e && e.contains(other)));
@@ -11431,7 +11433,7 @@ const ALGSTO_ENGINE = (() => {
   addEventListener('hashchange',algUiTick);
   let algUiLastError=null,algUiLastTick=null;
   setInterval(()=>{try{algUiTick();algUiLastError=null;}catch(error){algUiLastError=String(error?.message||error).slice(0,180);}finally{algUiLastTick=Date.now();}},1000);
-  window.__trsortAlgstoMountStatus=()=>({version:'5.4.12',path:algBoardPath(),hidden:document.hidden,
+  window.__trsortAlgstoMountStatus=()=>({version:'5.4.13',path:algBoardPath(),hidden:document.hidden,
     boardVisible:algBoardVisible(),loginVisible:algLoginVisible(),widgets:document.querySelectorAll('.widgetScreener').length,
     strips:document.querySelectorAll('.trsortAlgstoTabs').length,lastTick:algUiLastTick,lastError:algUiLastError});
   addEventListener('resize',()=>{if(algActive)algLayout();});

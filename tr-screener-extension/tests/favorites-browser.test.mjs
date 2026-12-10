@@ -207,9 +207,12 @@ test('offscreen native widgetWatchlist yields an incomplete sample in both build
   assert.equal(sample.visibleSample,true);assert.equal(sample.completa,false);
   assert.equal(sample.total,null);assert.equal(sample.pages,null);
   const diag=ctx.window.__trsortPrefPanelStatus();
-  assert.equal(diag.version,'5.4.12');assert.equal(diag.stage,'visible_sample');
+  assert.equal(diag.version,'5.4.13');assert.equal(diag.stage,'visible_sample');
   assert.equal(diag.cardNodes,1);assert.equal(diag.members,20);
   assert.equal(JSON.stringify(diag).includes('IE000'),false); // diagnostics contain no identity
+  ctx.document.hidden=true;
+  assert.equal(ctx.prefVisiblePanel().items.length,20);
+  assert.equal(ctx.window.__trsortPrefPanelStatus().pageHidden,true);
  }
 });
 test('native panel rejects hidden, detached, ambiguous and forbidden cards',()=>{
@@ -229,5 +232,12 @@ test('native panel rejects hidden, detached, ambiguous and forbidden cards',()=>
   assert.equal(f.ctx.window.__trsortPrefPanelStatus().stage,'forbidden_widget');
   f.card.forbidden=false;f.heading.innerText='Screener';assert.equal(f.ctx.prefVisiblePanel(),null);
   assert.equal(f.ctx.window.__trsortPrefPanelStatus().stage,'native_title_not_exact');
+  f.cards.pop();f.ctx.document.hidden=true;
+  assert.equal(f.ctx.prefVisiblePanel(),null);
+  assert.equal(f.ctx.window.__trsortPrefPanelStatus().stage,'generic_panel_hidden');
+  f.ctx.location.pathname='/login';
+  assert.equal(f.ctx.window.__trsortPrefPanelStatus().stage,'board_inactive');
+  f.ctx.prefSessionOK=()=>false;
+  assert.equal(f.ctx.window.__trsortPrefPanelStatus().stage,'session_unavailable');
  }
 });

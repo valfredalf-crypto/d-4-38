@@ -18,12 +18,12 @@ export function nativeObservationEvidence(row,isin){
    priceBasis:null,calendar:null,metadataStatus:'unverified_native_observations',
    observationProvenance:{schema:row.schema,requestId:row.requestId,receivedAt:row.receivedAt,rawSha256:receipt.rawSha256,identitySha256:receipt.identitySha256}};
 }
-function observedDiagnostics(e,asOf){
+function observedDiagnostics(e,asOf,observationAt=asOf){
  const inputCount=Array.isArray(e?.bars)?e.bars.length:0;
  const bars=inputCount<=3000&&Array.isArray(e?.bars)?e.bars.filter(b=>b&&stamp(b.startAt)&&stamp(b.endAt)&&b.endAt<=asOf):[];
  const end=bars.length?Math.max(...bars.map(b=>b.endAt)):null;
  return {source:e?.source??null,exchange:e?.exchange??null,currency:e?.currency??null,inputKind:e?.observationProvenance?'native_observations':'verified_evidence',
-  observations:bars.length,inputObservations:inputCount,collectedAt:e?.collectedAt??null,collectionAgeMs:stamp(e?.collectedAt)?asOf-e.collectedAt:null,lastBarAt:end,lastBarAgeMs:end===null?null:asOf-end,
+  observations:bars.length,inputObservations:inputCount,collectedAt:e?.collectedAt??null,collectionAgeMs:stamp(e?.collectedAt)?observationAt-e.collectedAt:null,lastBarAt:end,lastBarAgeMs:end===null?null:asOf-end,
   calendarStatus:e?.calendar?'present_not_yet_validated':'missing',priceBasisStatus:['trade_ohlc','midpoint_ohlc'].includes(e?.priceBasis)?'present_not_yet_validated':'missing',
   windows:[12,24].map(hours=>({hours,startAt:end===null?null:end-hours*HOUR,endAt:end,observations:end===null?0:bars.filter(b=>b.endAt>end-hours*HOUR).length,expectedObservations:null,coverage:null,maxMissingOpenMs:null,calendarVerified:false}))};
 }
@@ -34,10 +34,10 @@ export function stablePolicy(raw={}){
  if(![300000,600000].includes(p.cadenceMs)||p.maxDrawdownPct>1||p.maxBarDropPct>.5||p.episodeThresholdPct<=0||p.episodeThresholdPct>.3||!Number.isInteger(p.maxDrawdownEpisodes)||p.maxDrawdownEpisodes>2||p.minSessionCoverage<.9||p.minSessionCoverage>1||p.maxGapMs>900000||p.maxAgeMs>120000)throw Error('Soglie di qualità intraday non valide');
  return p;
 }
-export function evaluateStableGrowth(e,{isin,exchange,currency='EUR',asOf,policy={}}={}){
+function evaluateStableGrowthAt(e,{isin,exchange,currency='EUR',asOf,policy={}}={},observationAt=asOf,maxCollectionAgeMs=null){
  let p;try{p=stablePolicy(policy);}catch{return {eligible:false,status:'excluded',reason:'invalid_policy',policy:null,windows:[]};}
  const BAR=e?.cadenceMs;
- const base={eligible:false,status:'excluded',policy:p,version:STABLE_POLICY_VERSION,windows:[],diagnostics:observedDiagnostics(e,asOf)};
+ const base={eligible:false,status:'excluded',policy:p,version:STABLE_POLICY_VERSION,windows:[],diagnostics:observedDiagnostics(e,asOf,observationAt)};
  const no=reason=>({...base,reason});
  if(!stamp(asOf)||!idOK(isin)||!exchange||currency!=='EUR')return no('invalid_identity');
  if(!e)return no('series_absent');
@@ -50,7 +50,7 @@ export function evaluateStableGrowth(e,{isin,exchange,currency='EUR',asOf,policy
  if(!e.calendar)missingMetadata.push('calendar');
  if(missingMetadata.length)return {...no('missing_verified_metadata'),diagnostics:{...base.diagnostics,missingMetadata}};
  if(![300000,600000].includes(BAR)||BAR>p.cadenceMs)return no('unsupported_native_cadence');
- if(!stamp(e.collectedAt)||e.collectedAt>asOf||asOf-e.collectedAt>p.maxAgeMs)return no('stale_collection');
+ if(!stamp(e.collectedAt)||!stamp(observationAt)||e.collectedAt>observationAt||observationAt-e.collectedAt>(maxCollectionAgeMs??p.maxAgeMs))return no('stale_collection');
  const c=e.calendar;
  if(c?.source!=='exchange_calendar'||c.exchange!==exchange||!stamp(c.fromAt)||!stamp(c.toAt)||c.toAt<asOf||c.fromAt>asOf-24*HOUR||!Array.isArray(c.sessions)||!c.sessions.length||c.sessions.length>128||c.sessions.some(s=>!s||typeof s!=='object')||asOf-c.fromAt>7*24*HOUR||c.toAt-asOf>7*24*HOUR)return no('unverified_calendar');
  const sessions=c.sessions.slice().sort((a,b)=>a.openAt-b.openAt);
@@ -105,6 +105,30 @@ export function evaluateStableGrowth(e,{isin,exchange,currency='EUR',asOf,policy
  if(lastHourPct< -1e-10)return {...no('last_hour_negative'),windows,lastHourPct};
  return {...base,eligible:true,status:'eligible',reason:'observed_stable_growth',windows,lastHourPct,receipt:{isin,source:e.source,exchange,currency,priceBasis:e.priceBasis,collectedAt:e.collectedAt,evaluatedAt:asOf,endAt:end,barsSha256:hash(bars),calendarSha256:hash(c),policySha256:hash(p),definition:'OHLC drawdown conservatively; episodes include intrabar lows, recovery below threshold; 12/24 elapsed hours; no forecast guarantee'}};
 }
+export function evaluateStableGrowth(e,args={}){return evaluateStableGrowthAt(e,args,args.asOf);}
+
+/** A retrospective observation is never a current purchase approval. */
+export function scanHistoricalStableGrowth(e,{isin,exchange,currency='EUR',asOf,policy={}}={}){
+ const base={status:'not_evaluated',currentPurchaseEligible:false,lookbackHours:72,scanned:0,
+   observedAt:asOf,capturedAt:e?.collectedAt??null,lastHistoricalEndAt:null};
+ if(!stamp(asOf)||!e||e.schema!=='tr-stable-intraday-v1'||e.isin!==isin||e.exchange!==exchange||e.currency!==currency)
+  return {...base,reason:'evidence_identity_unverified'};
+ if(!['trade_ohlc','midpoint_ohlc'].includes(e.priceBasis)||!e.calendar)
+  return {...base,reason:'calendar_or_price_basis_unverified'};
+ if(!Array.isArray(e.bars)||e.bars.length>3000||!stamp(e.collectedAt)||e.collectedAt>asOf||asOf-e.collectedAt>72*HOUR)
+  return {...base,reason:'historical_capture_unavailable'};
+ const ends=[...new Set(e.bars.map(b=>b?.endAt).filter(t=>stamp(t)&&t<asOf&&t>=asOf-72*HOUR))].sort((a,b)=>b-a);
+ let scanned=0,latestReason=null;
+ for(const endAt of ends){
+  const clipped={...e,bars:e.bars.filter(b=>stamp(b?.endAt)&&b.endAt<=endAt)};
+  const result=evaluateStableGrowthAt(clipped,{isin,exchange,currency,asOf:endAt,policy},asOf,72*HOUR);
+  scanned++;latestReason??=result.reason;
+  if(result.eligible)return {...base,status:'historical_window_found',reason:'observed_stable_growth_in_past',
+    scanned,lastHistoricalEndAt:endAt,windows:result.windows,lastHourPct:result.lastHourPct,
+    evidence:{source:e.source,exchange,currency,priceBasis:e.priceBasis,calendarSha256:hash(e.calendar),barsSha256:hash(clipped.bars)}};
+ }
+ return {...base,status:'no_historical_window',reason:latestReason??'no_completed_bars_in_72h',scanned};
+}
 export function emptyStableContext(asOf,reason='complete_intraday_unavailable'){return {asOf,policy:{...DEFAULT_STABLE_POLICY},rows:{},reason,inputStatus:{},decisions:new Map()};}
 export async function loadStableGrowthContext(directory,asOf){
  const context=emptyStableContext(asOf),root=path.join(directory,'mobile','private');
@@ -156,14 +180,19 @@ export function filterStableSnapshot(snapshot,context){
  // calendar/price-basis metadata, a generic "thresholds not met" message is
  // misleading. This changes wording only; eligibility is unchanged.
  if(receipt.examined>0&&receipt.exclusions.missing_verified_metadata===receipt.examined&&a){
-  const explanation='Serie intraday presenti per '+receipt.examined+' strumenti, incluse le osservazioni di ieri quando disponibili nell’archivio di 48 ore, ma calendario e base del prezzo non verificati. Non è stato possibile misurare la stabilità; sono ammesse piccole oscillazioni entro le soglie dichiarate.';
+  const explanation='Serie intraday presenti per '+receipt.examined+' strumenti, incluse le osservazioni di ieri quando disponibili nell’archivio di 72 ore, ma calendario e base del prezzo non verificati. Non è stato possibile misurare la stabilità; sono ammesse piccole oscillazioni entro le soglie dichiarate.';
   for(const p of a.byPosition||[])for(const group of p.horizons||[])if(!group.scenarios?.length)group.reason=explanation;
   if(a.status==='blocked')a.reason=explanation+' Le posizioni e i controlli di rischio restano visibili.';
  }
- copy.stableGrowthFilter={version:receipt.version,asOf:receipt.asOf,policySha256:receipt.policySha256,sourceStatus:receipt.sourceStatus,examined:receipt.examined,eligible:receipt.eligible,inputStatus:receipt.inputStatus,exclusions:receipt.exclusions,diagnostics:receipt.decisions.slice(0,100).map(d=>({isin:d.isin,exchange:d.exchange,eligible:d.eligible,reason:d.reason,windows:d.windows,diagnostics:d.diagnostics})),diagnosticsOmitted:Math.max(0,receipt.decisions.length-100),evidenceSha256:hash(receipt.decisions.map(d=>({...d,receipt:d.receipt?{...d.receipt,evaluatedAt:null}:undefined})))};return copy;
+ copy.stableGrowthFilter={version:receipt.version,asOf:receipt.asOf,policySha256:receipt.policySha256,sourceStatus:receipt.sourceStatus,examined:receipt.examined,eligible:receipt.eligible,inputStatus:receipt.inputStatus,exclusions:receipt.exclusions,diagnostics:receipt.decisions.slice(0,100).map(d=>({isin:d.isin,exchange:d.exchange,eligible:d.eligible,reason:d.reason,windows:d.windows,diagnostics:d.diagnostics,historical:d.historical})),diagnosticsOmitted:Math.max(0,receipt.decisions.length-100),evidenceSha256:hash(receipt.decisions.map(d=>({...d,receipt:d.receipt?{...d.receipt,evaluatedAt:null}:undefined})))};return copy;
 }
 export function stableFilterReceipt(context){
- const ctx=context||emptyStableContext(Date.now());const decisions=[...(ctx.decisions?.entries()||[])].map(([key,v])=>({isin:key.split('|')[0],exchange:key.split('|')[1],eligible:v.eligible,reason:v.reason,windows:v.windows,diagnostics:v.diagnostics,receipt:v.receipt}));
+ const ctx=context||emptyStableContext(Date.now());ctx.historicalCache??=new Map();
+ const decisions=[...(ctx.decisions?.entries()||[])].map(([key,v])=>{
+  const [isin,exchange]=key.split('|');
+  if(!ctx.historicalCache.has(key))ctx.historicalCache.set(key,scanHistoricalStableGrowth(ctx.rows?.[isin],{isin,exchange,asOf:ctx.asOf,policy:ctx.policy}));
+  return {isin,exchange,eligible:v.eligible,reason:v.reason,windows:v.windows,diagnostics:v.diagnostics,receipt:v.receipt,historical:ctx.historicalCache.get(key)};
+ });
  const exclusions={};for(const d of decisions)if(!d.eligible)exclusions[d.reason]=(exclusions[d.reason]||0)+1;
  return {version:STABLE_POLICY_VERSION,asOf:ctx.asOf,policy:ctx.policy,policySha256:hash(ctx.policy),sourceStatus:ctx.reason,inputStatus:ctx.inputStatus||{},examined:decisions.length,eligible:decisions.filter(x=>x.eligible).length,exclusions,decisions};
 }
@@ -173,7 +202,9 @@ export function stableDiagnosticText(context){
  const lines=receipt.decisions.slice(0,100).map(d=>{
   const windows=d.diagnostics?.windows||d.windows||[];
   const age=d.diagnostics?.lastBarAgeMs;
-  return d.isin+' '+d.exchange+': '+(labels[d.reason]||d.reason)+'; '+windows.map(w=>w.hours+'h '+(w.expectedObservations===null?w.observations+' barre osservate, attese non determinabili senza calendario':w.observations+'/'+w.expectedObservations+' barre')+(w.coverage===null||w.coverage===undefined?'':', copertura '+(100*w.coverage).toFixed(1)+'%')).join('; ')+(finite(age)?'; ultima barra '+(age/60000).toFixed(1)+' minuti fa':'');
+  const historical=d.historical?.status==='historical_window_found'?'; ultima finestra retrospettiva completa '+new Date(d.historical.lastHistoricalEndAt).toISOString()+' (non idoneità corrente)':
+    d.historical?.reason==='calendar_or_price_basis_unverified'?'; retrospettiva 72h non calcolabile senza calendario/base del prezzo verificati':'';
+  return d.isin+' '+d.exchange+': '+(labels[d.reason]||d.reason)+'; '+windows.map(w=>w.hours+'h '+(w.expectedObservations===null?w.observations+' barre osservate, attese non determinabili senza calendario':w.observations+'/'+w.expectedObservations+' barre')+(w.coverage===null||w.coverage===undefined?'':', copertura '+(100*w.coverage).toFixed(1)+'%')).join('; ')+(finite(age)?'; ultima barra '+(age/60000).toFixed(1)+' minuti fa':'')+historical;
  });
  if(receipt.decisions.length>100)lines.push((receipt.decisions.length-100)+' ulteriori diagnosi nel JSON completo.');
  return ['Diagnostica serie: '+(counts.join('; ')||(receipt.examined?'nessuna esclusione':'nessun candidato esaminato')),...lines].join('\n');

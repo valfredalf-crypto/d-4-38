@@ -5,7 +5,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
 import {acquireCaptureLock} from './mobile/segnali/mobile-sync.mjs';
 
-const KEEP=48*3600000, validTime=t=>Number.isSafeInteger(t)&&t>0;
+const KEEP=72*3600000, validTime=t=>Number.isSafeInteger(t)&&t>0;
 const sha=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const positive=x=>Number.isFinite(Number(x))&&Number(x)>0;
 export function retainNativeIntraday(previous, capture){
@@ -36,7 +36,7 @@ export function retainNativeIntraday(previous, capture){
   const rawSha256=sha(chart),identitySha256=sha({isin,listing:listings[0]});
   const priorReceipts=compatible?previous.receipts||[]:[];
   const receipts=[...priorReceipts.filter(r=>r.receivedAt>=receivedAt-KEEP&&r.rawSha256!==rawSha256),{receivedAt,rawSha256,identitySha256,requestId,acceptedBars:accepted,revisedBars:revised,expectedClosingTime:chart.expectedClosingTime??null,lastAggregateEndTime:chart.lastAggregateEndTime}].slice(-128);
-  return {schema:'tr-native-intraday-retention-v1',isin,exchange,currency,source:'Trade Republic aggregateHistoryLight 1d',sourceUrl:'wss://api.traderepublic.com/',requestId,cadenceMs:step,receivedAt,retentionHours:48,bars:[...bars.values()].sort((a,b)=>a.startAt-b.startAt),receipts,
+  return {schema:'tr-native-intraday-retention-v1',isin,exchange,currency,source:'Trade Republic aggregateHistoryLight 1d',sourceUrl:'wss://api.traderepublic.com/',requestId,cadenceMs:step,receivedAt,retentionHours:72,bars:[...bars.values()].sort((a,b)=>a.startAt-b.startAt),receipts,
     status:'observations_only_not_stability_verified',calendarStatus:'unverified',priceBasisStatus:'provider_ohlc_not_independently_reconciled',
     limitations:['No exchange calendar is inferred from the first observed bar or expectedClosingTime.','Native cadence is preserved; no synthetic five-minute bars.','These archived observations do not make a candidate eligible for purchase.']};
 }
@@ -81,7 +81,7 @@ async function saveNativeIntradayCapturesUnlocked(file,captures,now){
     }
     catch(e){errors[capture.isin||'unknown']=String(e.message).slice(0,100);}
   }
-  const record={schema:1,asOf:now,retentionHours:48,status:'observations_only_not_stability_verified',rows,errors};
+  const record={schema:1,asOf:now,retentionHours:72,status:'observations_only_not_stability_verified',rows,errors};
   const temp=file+'.'+randomUUID()+'.tmp';
   try{await fs.writeFile(temp,JSON.stringify(record),{mode:0o600});await fs.rename(temp,file);}
   finally{await fs.rm(temp,{force:true}).catch(()=>{});}

@@ -21,6 +21,7 @@ test('preserves actual ten-minute candles and never certifies a calendar or crea
   assert.equal(row.cadenceMs,600000);assert.equal(row.bars.length,2);
   assert.equal(row.bars[0].high,192);assert.equal(row.bars[0].low,191.54);
   assert.equal(row.calendarStatus,'unverified');assert.equal(row.status,'observations_only_not_stability_verified');
+  assert.equal(row.retentionHours,72);
   assert.equal(row.receipts[0].rawSha256.length,64);assert.equal(row.bars.at(-1).endAt,start+2*step);
 });
 test('rejects identity, venue and currency mismatch and inactive listings',()=>{
@@ -39,12 +40,17 @@ test('completed-bar corrections are recorded as revisions and never suppressed',
   const row=retainNativeIntraday(old,next);assert.equal(row.receipts.at(-1).revisedBars,1);
   assert.equal(row.bars[0].close,191.9);assert.equal(old.bars[0].close,191.94);
 });
-test('48-hour retention removes old data and never carries values across missing times',()=>{
-  const old=retainNativeIntraday(null,capture()),next=capture(start+49*3600000);
-  const shift=49*3600000;next.chart.aggregates=next.chart.aggregates.map(b=>({...b,time:b.time+shift}));
-  next.receivedAt+=3*step;next.chart.lastAggregateEndTime+=shift;
-  const row=retainNativeIntraday(old,next);assert.equal(row.bars.length,2);assert.equal(row.bars[0].startAt,start+shift);
-  assert.equal(row.receipts.length,1);
+test('72-hour retention keeps yesterday and removes observations older than 72 hours without filling gaps',()=>{
+  const old=retainNativeIntraday(null,capture());
+  const shifted=hours=>{const next=capture(),shift=hours*3600000;
+    next.chart.aggregates=next.chart.aggregates.map(b=>({...b,time:b.time+shift}));
+    next.receivedAt+=shift;next.chart.lastAggregateEndTime+=shift;return next;};
+  const within=retainNativeIntraday(old,shifted(49));
+  assert.equal(within.bars.length,4);assert.equal(within.receipts.length,2);
+  assert.ok(within.bars[2].startAt-within.bars[1].endAt>40*3600000);
+  const outside=retainNativeIntraday(old,shifted(73));
+  assert.equal(outside.bars.length,2);assert.equal(outside.bars[0].startAt,start+73*3600000);
+  assert.equal(outside.receipts.length,1);assert.equal(outside.retentionHours,72);
 });
 test('a provider cadence change starts a separate series instead of mixing observations',()=>{
   const old=retainNativeIntraday(null,capture()),next=capture();next.chart.resolution=300000;
@@ -55,7 +61,7 @@ test('atomic archive persists raw provenance, rejects invalid captures and canno
   try{
     const result=await saveNativeIntradayCaptures(file,[capture(),{...capture(),isin:'invalid'}],start+4*step);
     assert.equal(result.retainedInstruments,1);assert.equal(result.rejected,1);
-    const record=JSON.parse(await fs.readFile(file));assert.equal(record.rows[isin].bars.length,2);assert.equal(record.rows[isin].calendarStatus,'unverified');
+    const record=JSON.parse(await fs.readFile(file));assert.equal(record.rows[isin].bars.length,2);assert.equal(record.rows[isin].calendarStatus,'unverified');assert.equal(record.retentionHours,72);
     const receipt=record.rows[isin].receipts.at(-1),raw=gunzipSync(await fs.readFile(path.join(path.dirname(file),receipt.rawFile)));
     assert.deepEqual(JSON.parse(raw),capture().chart);assert.equal(createHash('sha256').update(raw).digest('hex'),receipt.rawSha256);
     await fs.writeFile(file,'invalid json');await assert.rejects(saveNativeIntradayCaptures(file,[capture()],start+4*step));assert.equal(await fs.readFile(file,'utf8'),'invalid json');

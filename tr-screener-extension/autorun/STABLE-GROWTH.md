@@ -17,7 +17,7 @@ documentati. Non ammette due soli prezzi, barre sintetiche o riempimento
 dei periodi chiusi. Un mercato chiuso non produce una nuova proposta corrente.
 Le copie archiviate rimangono datate e non sono riproposte come acquisti attuali.
 
-`balanced-candidates.mjs` conserva automaticamente 48 ore dei veri OHLC
+`balanced-candidates.mjs` conserva automaticamente 72 ore dei veri OHLC
 già acquisiti dal feed nativo, con risoluzione originale, ricevute e SHA-256.
 L'archivio `mobile/private/stable-intraday-observations.json` non è una prova
 di ammissibilità. Al 10 dicembre 2026 TIB fornisce barre da 10 minuti ma
@@ -25,6 +25,15 @@ di ammissibilità. Al 10 dicembre 2026 TIB fornisce barre da 10 minuti ma
 indipendentemente riconciliati. Perciò il sistema non converte automaticamente
 questo archivio in `stable-growth-evidence.json`. In assenza di prove complete,
 esclude il candidato e comunica il motivo; non inventa un giudizio di stabilità.
+
+La diagnostica può scorrere all'indietro le barre completate nelle ultime 72 ore
+e trovare l'ultima finestra 12/24 ore con percorso stabile **solo se** sono
+disponibili calendario e base del prezzo verificati della stessa sede. Registra
+l'orario di fine finestra e l'orario effettivo della raccolta. Una finestra
+retrospettiva resta `currentPurchaseEligible: false`: non approva un nuovo
+acquisto, non rinnova una quotazione scaduta e non sostituisce la verifica
+corrente delle due finestre. Se i metadati mancano, la scansione segnala il
+blocco anziché dedurre gli orari di seduta dalle sole barre.
 
 L'installer scarica da un commit immutabile gli otto file dichiarati nel
 manifest, verifica hash e sintassi, rifiuta modifiche concorrenti e conserva

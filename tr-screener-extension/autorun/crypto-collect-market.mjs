@@ -12,7 +12,9 @@ const positive=x=>typeof x==='number'&&Number.isFinite(x)&&x>0;
 const stamp=x=>Number.isSafeInteger(x)&&x>1e12;
 const sha=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 export function validCryptoId(id){
-  if(typeof id!=='string'||!/^XF000[A-Z0-9]{6}\d$/.test(id))return false;
+  // Trade Republic also uses valid XF identifiers such as XF0RENDER015 and
+  // XF00MELANIA2. The native search classification, not XF000, proves crypto.
+  if(typeof id!=='string'||!/^XF[A-Z0-9]{9}\d$/.test(id))return false;
   const digits=Array.from(id,c=>c>='A'?String(c.charCodeAt(0)-55):c).join('');
   let total=0;for(let i=digits.length-1,k=1;i>=0;i--,k=3-k){const n=Number(digits[i])*k;total+=n>9?n-9:n;}
   return total%10===0;

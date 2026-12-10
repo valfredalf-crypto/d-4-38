@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {cryptoCatalog,cryptoQuoteRow,collectCrypto} from '../autorun/crypto-collect-market.mjs';
+import {cryptoCatalog,cryptoQuoteRow,collectCrypto,validCryptoId} from '../autorun/crypto-collect-market.mjs';
 import {CRYPTO_LIMITS,cryptoBook,cryptoPortfolioPosition,observedCryptoMove,validObservedCrypto,
   runObservedCrypto} from '../autorun/observed-crypto-monitor.mjs';
 import {observedCryptoNotice} from '../autorun/tr-push.mjs';
@@ -31,9 +31,12 @@ test('crypto requires matching authenticated route, currency, real-time venue an
 });
 
 test('native search must be complete, crypto-only and duplicate-free',async()=>{
+  const special=['XF0RENDER015','XF00MELANIA2'];
+  assert.ok(special.every(validCryptoId));
+  assert.equal(validCryptoId('XF0RENDER016'),false);
   const requests=[];const wire={get:async q=>{requests.push(q);return requests.length===1?
-    {results:[catalogRow]}:{results:[]};}};
-  assert.deepEqual((await cryptoCatalog(wire)).map(r=>r.isin),[id]);
+    {results:[catalogRow,...special.map(isin=>({...catalogRow,isin}))]}:{results:[]};}};
+  assert.deepEqual((await cryptoCatalog(wire)).map(r=>r.isin),[id,...special]);
   assert.ok(requests.every(q=>q.type==='neonSearch'&&q.data.filter[0].value==='crypto'));
   const bad={get:async()=>({results:[{isin:'US0378331005',type:'stock'}]})};
   await assert.rejects(cryptoCatalog(bad),/identity_conflict/);

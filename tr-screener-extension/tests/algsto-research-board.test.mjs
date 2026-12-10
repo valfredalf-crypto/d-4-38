@@ -15,7 +15,9 @@ function boardTick(file,path,{widget=false,main=false,login=null}={}){
   assert.ok(start>0&&end>start&&tickStart>end&&tickEnd>tickStart);
   const mounts=[],requests=[];
   const screener={isConnected:true},host={isConnected:true};
-  const loginInput={isConnected:true,getClientRects:()=>login==='hidden'||login==='detached'?[]:[{width:120,height:30}]};
+  const loginInput={type:login==='filter-tel'||login==='auth-tel'?'tel':'password',isConnected:true,
+    getClientRects:()=>login==='hidden'||login==='detached'?[]:[{width:120,height:30}],
+    getAttribute:()=>null,closest:()=>login==='auth-tel'?{textContent:'Accedi con il tuo telefono'}:null};
   if(login==='detached')loginInput.isConnected=false;
   const document={hidden:false,
     querySelectorAll(selector){
@@ -61,6 +63,13 @@ for(const file of ['../content.js','../ios/tr-screener.user.js']){
     const locked=boardTick(file,'/research/screener',{widget:true,main:true,login:'visible'});
     assert.equal(locked.visible,false);
     assert.equal(locked.mounts.length,0);
+
+    const numeric=boardTick(file,'/research/screener',{widget:true,main:true,login:'filter-tel'});
+    assert.equal(numeric.visible,true);
+    assert.equal(numeric.mounts.length,1);
+    const telephoneLogin=boardTick(file,'/research/screener',{widget:true,main:true,login:'auth-tel'});
+    assert.equal(telephoneLogin.visible,false);
+    assert.equal(telephoneLogin.mounts.length,0);
 
     for(const login of ['hidden','display-none','visibility-hidden','detached']){
       const hidden=boardTick(file,'/research/screener',{widget:true,main:true,login});

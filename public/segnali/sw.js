@@ -57,7 +57,9 @@ async function remember(item) {
   const same = (i) => (item.kind==='portfolio_review' && i.tag===item.tag) || item.symbol && (i.symbol === item.symbol || (!i.symbol && item.isin && i.isin === item.isin));
   // le notifiche Trade Republic (src 'tr', sezione a parte nella pagina) restano 7 giorni
   const isTR = (i) => i.src === 'tr' || /^\S*\s*(Trade Republic|TR Screener|Portafoglio|Avvisi portafoglio|Telefono registrato)/.test(String(i.title || ''));
-  const keep = (i) => (isTR(i) ? i.at >= Date.now() - 7 * 86400e3 : i.at >= from);
+  // gli avvisi del portafoglio (scheda «Avvisi portafoglio», come la pagina su Artefatti) restano 30 giorni
+  const isAv = (i) => /^tr-artefatti-[0-9a-f]{16}$/.test(i.tag || '');
+  const keep = (i) => (isAv(i) ? i.at >= Date.now() - 30 * 86400e3 : isTR(i) ? i.at >= Date.now() - 7 * 86400e3 : i.at >= from);
   const list = [item, ...old.filter((i) => keep(i) && !same(i))].slice(0, MAX);
   await cache.put(KEY, new Response(JSON.stringify(list), { headers: { 'content-type': 'application/json' } }));
   // app aperta in primo piano: iOS non mostra il banner di sistema, quindi la pagina mostra il suo avviso
@@ -148,7 +150,8 @@ self.addEventListener('push', (e) => {
   const title = notice.title || 'TR Segnali';
   // Avvisi del portafoglio: link alla sezione completa su Artefatti Claude (solo indirizzi claude.ai/artifact)
   const link = artifactLink(m.link);
-  const item = { ...(link ? {link} : {}), kind: m.kind || 'info', cat: m.cat || null, symbol: m.symbol || null, title, body: notice.body || '', action:notice.action || null, actionReason:notice.actionReason || null, actionVersion:notice.actionVersion || null, ...(notice.alternative?{alternative:notice.alternative}:{}), isin: m.isin || null, at: m.at || Date.now(), tag: m.tag || null, src: m.src || (/^tr-/.test(String(m.tag || '')) ? 'tr' : null) };
+  const sezione = link && ['cali', 'riallocazioni', 'report'].includes(m.sezione) ? m.sezione : null;
+  const item = { ...(link ? {link} : {}), ...(sezione ? {sezione} : {}), kind: m.kind || 'info', cat: m.cat || null, symbol: m.symbol || null, title, body: notice.body || '', action:notice.action || null, actionReason:notice.actionReason || null, actionVersion:notice.actionVersion || null, ...(notice.alternative?{alternative:notice.alternative}:{}), isin: m.isin || null, at: m.at || Date.now(), tag: m.tag || null, src: m.src || (/^tr-/.test(String(m.tag || '')) ? 'tr' : null) };
   // sul telefono: stessa etichetta per lo stesso strumento (la nuova sostituisce la vecchia); quelle delle sedute passate si chiudono
   const closeOld = async () => {
     try {
@@ -231,7 +234,7 @@ self.addEventListener('notificationclick', (e) => {
 });
 
 
-const SHELL='tr-segnali-shell-20261213-artefatti1';
+const SHELL='tr-segnali-shell-20261213-artefatti2';
 const ASSETS=['./','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/app.mjs','mobile/import-portfolio.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs','mobile/report-transfer.mjs','mobile/balanced-plan.mjs'];
 const RELEASE_ASSETS=['mobile/app.mjs?v=20261210-horizons1','mobile/storage.mjs?v=report-import4','mobile/snapshot.mjs?v=transfer1','mobile/import-portfolio.mjs?v=report-import4'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{

@@ -37,7 +37,15 @@
     li b { display: block; }
     li time { color: var(--muted); font-size: 0.8rem; }
     a { color: var(--accent); }
-    nav { display: flex; gap: 8px; margin-top: 14px; }
+    nav { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    nav button { flex: 1 1 40%; }
+    .filtri-av { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+    .filtri-av button { width: auto; min-height: 44px; margin: 0; padding: 8px 14px; background: transparent; color: var(--text); border: 1px solid var(--line); }
+    .filtri-av button.on { background: var(--accent); color: #082f49; border-color: var(--accent); }
+    li.av { border-left-color: #00463c; }
+    li.av.cali { border-left-color: var(--sell); }
+    li.av.evidenza { outline: 2px solid var(--accent); }
+    .sez { display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); font-size: .75rem; color: var(--muted); }
     nav button { margin: 0 !important; background: transparent; color: var(--text); border: 1px solid var(--line); padding: 10px; }
     nav button.on { background: var(--accent); color: #082f49; border-color: var(--accent); }
     li.pricey { border-left-color: #f59e0b; }
@@ -106,6 +114,7 @@
     <button id="tab-live" class="on">📈 Suggerimenti live</button>
     <button id="tab-list">🔔 Notifiche ricevute</button>
     <button id="tab-tr">🏦 Notifiche Trade Republic</button>
+    <button id="tab-av">📋 Avvisi portafoglio</button>
   </nav>
 
   <section id="sec-live">
@@ -130,6 +139,15 @@
     <p class="muted">Avvisi dal PC con l'app Trade Republic: accesso richiesto, stato dello screener e avvisi sul portafoglio (criteri della tua tabella, netto atteso). Restano qui 7 giorni, dalla più recente.</p>
     <div id="tr-list"></div>
     <p id="tr-empty" class="muted">Ancora nessuna notifica Trade Republic su questo telefono.</p>
+  </section>
+
+  <section id="sec-av" hidden>
+    <h2>📋 Avvisi portafoglio</h2>
+    <p class="muted">Gli stessi avvisi della pagina «Avvisi portafoglio» su Artefatti Claude, con le stesse sezioni: cali, riallocazioni e report serale. Arrivano dal PC insieme alla notifica e restano qui 30 giorni, dal più recente. Stime, non consigli.</p>
+    <div id="av-filtri" class="filtri-av" role="group" aria-label="Sezioni degli avvisi del portafoglio"></div>
+    <div id="av-pagine"></div>
+    <div id="av-list"></div>
+    <p id="av-empty" class="muted">Ancora nessun avviso del portafoglio su questo telefono: arriva con la prossima notifica dal PC.</p>
   </section>
 
   
@@ -199,6 +217,54 @@
       ? '<a class="tr-open art-open" href="' + esc(link) + '" target="_blank" rel="noopener">Apri l\u2019avviso completo su Artefatti</a>'
       : '<a class="tr-open" href="https://app.traderepublic.com/" data-tr>Apri Trade Republic</a>';
   }
+  // Avvisi del portafoglio (pagina «Avvisi portafoglio» su Artefatti): scheda a parte con le stesse sezioni della pagina
+  const isAv = (i) => /^tr-artefatti-[0-9a-f]{16}$/.test(i?.tag || '');
+  const SEZIONI_AV = [['tutti','Tutti'],['cali','Cali'],['riallocazioni','Riallocazioni'],['report','Report']];
+  const NOMI_AV = { cali: 'Calo', riallocazioni: 'Riallocazione', report: 'Report serale' };
+  const sezioneAv = (i) => {
+    if (['cali','riallocazioni','report'].includes(i?.sezione)) return i.sezione;
+    const link = artifactLink(i) || '', ancora = link.split('#')[1] || '';
+    if (ancora === 'considerazioni') return 'report';
+    if (/^a-\d{12}-calo-/.test(ancora)) return 'cali';
+    if (/^a-\d{12}-riallocazione-/.test(ancora)) return 'riallocazioni';
+    return null;
+  };
+  const chiaveAv = (i) => i.at + '|' + i.tag;
+  let avFiltro = 'tutti', avAperta = null, avScorri = false;
+  function cardAv(i, expanded) {
+    const sez = sezioneAv(i);
+    // il testo finisce con il link: qui c'è il pulsante, la riga si toglie
+    const text = String(i.body || '').replace(/\n*(Avviso completo|Report completo e analisi finale) su Artefatti Claude: \S+\s*$/, '');
+    return '<li class="av' + (sez === 'cali' ? ' cali' : '') + '" data-av-key="' + esc(chiaveAv(i)) + '"><details' + (expanded ? ' open' : '') + '><summary>' +
+      (sez ? '<span class="sez">' + esc(NOMI_AV[sez]) + '</span>' : '') + '<b>' + esc(i.title) + '</b><time>' + esc(when(i.at)) + ' (Roma)</time></summary>' +
+      '<div class="body">' + esc(text) + '</div>' + openLink(i) + '</details></li>';
+  }
+  function renderAv(av) {
+    const conta = (k) => (k === 'tutti' ? av.length : av.filter(i => sezioneAv(i) === k).length);
+    render('av-filtri', SEZIONI_AV.map(([k,l]) => '<button type="button" data-av="' + k + '" class="' + (k === avFiltro ? 'on' : '') + '" aria-pressed="' + (k === avFiltro) + '">' + esc(l) + ' (' + conta(k) + ')</button>').join(''));
+    // pulsanti verso le pagine intere: la pagina degli avvisi e il report (indirizzi presi dai link degli avvisi)
+    const pagina = av.map(artifactLink).find(l => l && !/#considerazioni$/.test(l))?.split('#')[0];
+    const report = av.map(artifactLink).find(l => l && /#considerazioni$/.test(l))?.split('#')[0];
+    render('av-pagine', [pagina && '<a class="tr-open art-open" href="' + esc(pagina) + '" target="_blank" rel="noopener">Apri la pagina Avvisi su Artefatti</a>',
+      report && '<a class="tr-open art-open" href="' + esc(report) + '" target="_blank" rel="noopener">Apri il report su Artefatti</a>'].filter(Boolean).join(' '));
+    const righe = av.filter(i => avFiltro === 'tutti' || sezioneAv(i) === avFiltro);
+    // aperto: l'avviso toccato nella notifica, altrimenti il più recente
+    const cercata = avAperta && righe.find(i => chiaveAv(i) === avAperta);
+    render('av-list', righe.length ? '<ul>' + righe.map((i,k) => cardAv(i, cercata ? i === cercata : k === 0)).join('') + '</ul>' : (av.length ? '<p class="muted">Nessun avviso in questa sezione.</p>' : ''));
+    $('av-empty').hidden = av.length > 0;
+    if (cercata && avScorri) {
+      const el = Array.from($('av-list').querySelectorAll('[data-av-key]')).find(x => x.dataset.avKey === avAperta);
+      if (el) { el.classList.add('evidenza'); el.scrollIntoView({ block: 'start' }); }
+      avScorri = false;
+    }
+  }
+  // apre la scheda degli avvisi sull'avviso toccato nella notifica
+  function apriAv(it) {
+    avFiltro = 'tutti';
+    avAperta = it?.tag ? chiaveAv(it) : null;
+    avScorri = !!avAperta;
+    rendered.delete('av-list');
+  }
   function card(i, expanded = false) {
     const text = [i.body,alternativeText(i)].filter(Boolean).join('\n\n');
     const review = category(i) === 'review' ? ' data-review' : '';
@@ -242,16 +308,18 @@
     try { all = await privateRecords(); }
     catch {
       if (current !== revision) return;
-      for (const id of ['list-index','list','board-index','board','tr-list']) render(id,'');
+      for (const id of ['list-index','list','board-index','board','tr-list','av-filtri','av-pagine','av-list']) render(id,'');
       $('live-when').textContent = 'Archivio locale non accessibile su questo dispositivo.';
       $('summary').textContent = '';
-      for (const id of ['empty','tr-empty']) { $(id).hidden = false; $(id).textContent = 'Archivio locale non accessibile.'; }
+      for (const id of ['empty','tr-empty','av-empty']) { $(id).hidden = false; $(id).textContent = 'Archivio locale non accessibile.'; }
       return;
     }
     if (current !== revision) return;
     const now = Date.now();
     const week = all.filter(i => i.at <= now && i.at >= now - 7*86400000);
-    const tr = week.filter(i => isTR(i) || /^tr-/.test(i.tag || ''));
+    // gli avvisi del portafoglio hanno la loro scheda (30 giorni), non stanno fra le notifiche Trade Republic
+    const tr = week.filter(i => !isAv(i) && (isTR(i) || /^tr-/.test(i.tag || '')));
+    renderAv(all.filter(i => isAv(i) && i.at <= now + 120000 && i.at >= now - 30*86400000));
     groups(week,'list-index','list',true);
     $('empty').hidden = week.length > 0;
     $('empty').textContent = 'Ancora nessuna notifica ricevuta su questo dispositivo.';
@@ -296,21 +364,25 @@
     if (id) $(id)?.scrollIntoView({ block:'start' });
   };
   function tab(name) {
-    for (const n of ['live','list','tr']) {
+    for (const n of ['live','list','tr','av']) {
       $(`sec-${n}`).hidden = n !== name;
       $(`tab-${n}`).className = n === name ? 'on' : '';
       $(`tab-${n}`).setAttribute('aria-pressed',String(n === name));
     }
     refreshPanels();
   }
-  for (const name of ['live','list','tr']) $('tab-'+name).onclick = () => tab(name);
+  for (const name of ['live','list','tr','av']) $('tab-'+name).onclick = () => tab(name);
+  $('av-filtri').onclick = e => {
+    const k = e.target.closest('[data-av]')?.dataset.av;
+    if (k && k !== avFiltro) { avFiltro = k; refreshPanels(); }
+  };
   $('live-refresh').onclick = refreshPanels;
   const refresh = () => { if (!document.hidden) refreshPanels(); };
   document.addEventListener('visibilitychange',refresh);
   addEventListener('pageshow',refresh);
   setInterval(refresh,30000);
   const requested = new URLSearchParams(location.search).get('tab');
-  tab(['list','tr'].includes(requested) ? requested : 'live');
+  tab(['list','tr','av'].includes(requested) ? requested : 'live');
 
   async function deviceFingerprint(endpoint) {
     const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
@@ -407,7 +479,7 @@
       if(e.data?.type === 'ricezione') { showDelivery(e.data.receipt); return; }
       if(e.data?.type === 'snapshot') { readPortfolio(); return; }
       if(e.data?.type === 'snapshot-error') { $('mobile-state').textContent = 'L’ultimo aggiornamento dal PC non è stato salvato. Apri il pannello per consultare i dati disponibili.'; return; }
-      if (e.data?.type === 'apri' && e.data.item) { tab(isTR(e.data.item) ? 'tr' : 'list'); inApp(e.data.item); return; }
+      if (e.data?.type === 'apri' && e.data.item) { if (isAv(e.data.item)) apriAv(e.data.item); tab(isAv(e.data.item) ? 'av' : isTR(e.data.item) ? 'tr' : 'list'); inApp(e.data.item); return; }
       if (e.data?.type !== 'segnale') return;
       refreshPanels();
       if (e.data.item && document.visibilityState === 'visible') inApp(e.data.item);
@@ -420,7 +492,8 @@
         const r = await (await caches.open('tr-segnali')).match('storico.json');
         const saved = r ? await r.json() : [];
         const it = (openedTag && saved.find((i) => i.at === opened && i.tag === openedTag)) || saved.find((i) => i.at === opened);
-        tab(it && isTR(it) ? 'tr' : 'list');
+        if (it && isAv(it)) apriAv(it);
+        tab(it && isAv(it) || /^tr-artefatti-/.test(openedTag || '') ? 'av' : it && isTR(it) ? 'tr' : 'list');
         if (it) inApp(it);
       } catch { /* archivio non disponibile */ }
     }

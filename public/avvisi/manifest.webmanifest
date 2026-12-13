@@ -1,0 +1,17 @@
+{
+  "id": "./",
+  "name": "Avvisi portafoglio",
+  "short_name": "Avvisi",
+  "description": "Avvisi del portafoglio dal PC: cali, riallocazioni e report serale, con il link alla sezione completa su Artefatti Claude.",
+  "lang": "it",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#00463c",
+  "theme_color": "#00463c",
+  "icons": [
+    { "src": "icona-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "icona-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icona-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

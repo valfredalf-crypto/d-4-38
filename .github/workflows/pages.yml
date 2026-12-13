@@ -27,14 +27,14 @@ jobs:
       - name: Solo le app per il telefono
         run: |
           mkdir -p _site
-          cp -r public/portafoglio public/segnali _site/
+          cp -r public/portafoglio public/segnali public/avvisi _site/
           if [ -d codex-studio/public ]; then cp -r codex-studio/public _site/codex; fi
           touch _site/.nojekyll
           cat > _site/index.html <<'EOF'
           <!DOCTYPE html>
           <html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
           <title>TR Portafoglio</title><meta http-equiv="refresh" content="0; url=portafoglio/"></head>
-          <body style="font-family:sans-serif;padding:24px"><p><a href="portafoglio/">TR Portafoglio</a> · <a href="segnali/">TR Segnali</a></p></body></html>
+          <body style="font-family:sans-serif;padding:24px"><p><a href="portafoglio/">TR Portafoglio</a> · <a href="avvisi/">Avvisi portafoglio</a></p></body></html>
           EOF
           ls -R _site | head -40
       - uses: actions/upload-pages-artifact@v3

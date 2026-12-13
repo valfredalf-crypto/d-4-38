@@ -1,7 +1,7 @@
 {
   "name": "TR Segnali",
   "short_name": "TR Segnali",
-  "description": "Notifiche dei segnali di acquisto e di vendita di TR Monte Carlo",
+  "description": "App dismessa il 13/12/2026: gli avvisi del portafoglio arrivano all’app «Avvisi portafoglio».",
   "lang": "it",
   "start_url": "./",
   "scope": "./",
@@ -9,7 +9,17 @@
   "background_color": "#0f172a",
   "theme_color": "#0f172a",
   "icons": [
-    { "src": "icona-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
-    { "src": "icona-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    {
+      "src": "icona-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icona-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
   ]
 }

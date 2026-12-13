@@ -61,6 +61,7 @@
     #banner b { display: block; }
     #banner p { margin: 4px 0 0; font-size: .92rem; white-space: pre-line; }
     #banner small { display: block; margin-top: 6px; color: var(--muted); font-size: .78rem; }
+    .tr-open.art-open { background: #00463c; }
     .tr-open { display: inline-block; margin-top: 8px; padding: 6px 12px; border-radius: 8px; background: #111; color: #fff; text-decoration: none; font-size: .88rem; font-weight: 600; }
     [hidden] { display: none !important; }
   </style>
@@ -184,12 +185,26 @@
   function decorate(i) {
     return category(i) === 'observed' ? {...i,...decorateObservedAlert(i)} : i;
   }
+  // Avvisi del portafoglio: pulsante verso la sezione completa su Artefatti Claude; gli altri aprono Trade Republic
+  const ARTIFACT_LINK = /^https:\/\/claude\.ai\/artifact\/[A-Za-z0-9_-]{8,64}(?:#[A-Za-z0-9-]{1,140})?$/;
+  // il link è nel campo «link»; per gli avvisi ricevuti prima dell'aggiornamento si ricava dal testo («su Artefatti Claude: …»)
+  const artifactLink = (i) => {
+    if (typeof i?.link === 'string' && ARTIFACT_LINK.test(i.link)) return i.link;
+    const m = /Artefatti Claude: (https:\/\/claude\.ai\/artifact\/[A-Za-z0-9_#-]+)/.exec(String(i?.body || ''));
+    return m && ARTIFACT_LINK.test(m[1]) ? m[1] : null;
+  };
+  function openLink(i) {
+    const link = artifactLink(i);
+    return link
+      ? '<a class="tr-open art-open" href="' + esc(link) + '" target="_blank" rel="noopener">Apri l\u2019avviso completo su Artefatti</a>'
+      : '<a class="tr-open" href="https://app.traderepublic.com/" data-tr>Apri Trade Republic</a>';
+  }
   function card(i, expanded = false) {
     const text = [i.body,alternativeText(i)].filter(Boolean).join('\n\n');
     const review = category(i) === 'review' ? ' data-review' : '';
     return '<li><details' + (expanded ? ' open' : '') + '><summary><b>' + esc(i.title) + '</b><time>' +
       esc(when(i.at)) + ' (Roma)</time></summary><div class="body"' + review + '>' + esc(text) +
-      '</div><a class="tr-open" href="https://app.traderepublic.com/" data-tr>Apri Trade Republic</a></details></li>';
+      '</div>' + openLink(i) + '</details></li>';
   }
   const rendered = new Map();
   function render(id,html) {
@@ -336,6 +351,11 @@
     const b = $('banner');
     $('banner-t').textContent = it.title || 'TR Segnali';
     $('banner-b').textContent = [it.body,alternativeText(it)].filter(Boolean).join('\n\n');
+    const open = $('banner').querySelector('.tr-open'), link = artifactLink(it);
+    if (open) {
+      if (link) { open.href = link; open.target = '_blank'; open.rel = 'noopener'; open.textContent = 'Apri l\u2019avviso completo su Artefatti'; open.removeAttribute('data-tr'); open.classList.add('art-open'); }
+      else { open.href = 'https://app.traderepublic.com/'; open.removeAttribute('target'); open.removeAttribute('rel'); open.textContent = 'Apri Trade Republic'; open.setAttribute('data-tr', ''); open.classList.remove('art-open'); }
+    }
     b.className = 'on' + (it.kind === 'buy' || it.kind === 'sell' ? ' ' + it.kind : '');
     beep();
     try { if (navigator.vibrate && navigator.userActivation?.hasBeenActive) navigator.vibrate([200, 100, 200]); } catch { /* non supportato */ }
@@ -393,12 +413,13 @@
       if (e.data.item && document.visibilityState === 'visible') inApp(e.data.item);
     });
     // aperta dal tocco su una notifica (app chiusa): la notifica compare anche qui dentro
-    const opened = Number(new URLSearchParams(location.search).get('n'));
+    const query = new URLSearchParams(location.search), opened = Number(query.get('n')), openedTag = query.get('t');
     if (opened) {
       history.replaceState(null, '', location.pathname);
       try {
         const r = await (await caches.open('tr-segnali')).match('storico.json');
-        const it = (r ? await r.json() : []).find((i) => i.at === opened);
+        const saved = r ? await r.json() : [];
+        const it = (openedTag && saved.find((i) => i.at === opened && i.tag === openedTag)) || saved.find((i) => i.at === opened);
         tab(it && isTR(it) ? 'tr' : 'list');
         if (it) inApp(it);
       } catch { /* archivio non disponibile */ }

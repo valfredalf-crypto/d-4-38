@@ -2,7 +2,7 @@ import {decorateObservedAlert} from './observed-action.mjs';
 import {TRANSFER_KIND,SNAPSHOT_KIND,decodeSnapshotMessage,decodeGzipJSON,safeNotification} from './mobile/snapshot.mjs?v=transfer1';
 import {getSnapshot,saveSnapshot,saveAlert,receiveTransfer,receiveReportTransfer,getReportData} from './mobile/storage.mjs?v=report-import4';
 import {REPORT_TRANSFER_KIND} from './mobile/report-transfer.mjs';
-// Scoped routing and signed account balance, 20261209.2.
+// Scoped routing and signed account balance, 20261209.2. Artifact links for portfolio alerts, 20261213.1.
 // Service worker dell'app «TR Segnali»: riceve le notifiche push spedite dal PC (scripts/segnali.js), le mostra e le
 // conserva in un piccolo archivio locale che la pagina legge per l'elenco dei segnali ricevuti.
 const STORE = 'tr-segnali';
@@ -63,6 +63,10 @@ async function remember(item) {
   // app aperta in primo piano: iOS non mostra il banner di sistema, quindi la pagina mostra il suo avviso
   for (const c of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) if (c.url.startsWith(self.registration.scope)) c.postMessage({ type: 'segnale', item });
 }
+
+// Link degli avvisi del portafoglio: solo la pagina o il report su Artefatti Claude, con al massimo un'ancora #nome
+const ARTIFACT_LINK = /^https:\/\/claude\.ai\/artifact\/[A-Za-z0-9_-]{8,64}(?:#[A-Za-z0-9-]{1,140})?$/;
+function artifactLink(value) { return typeof value === 'string' && ARTIFACT_LINK.test(value) ? value : null; }
 
 self.addEventListener('push', (e) => {
   let m = {};
@@ -142,7 +146,9 @@ self.addEventListener('push', (e) => {
   const original = m.detail && typeof m.detail.title==='string' && typeof m.detail.body==='string' ? {...m,title:m.detail.title,body:m.detail.body,action:m.detail.action,actionVersion:m.detail.actionVersion,alternative:m.detail.alternative} : m;
   const notice=decorateObservedAlert(original);
   const title = notice.title || 'TR Segnali';
-  const item = { kind: m.kind || 'info', cat: m.cat || null, symbol: m.symbol || null, title, body: notice.body || '', action:notice.action || null, actionReason:notice.actionReason || null, actionVersion:notice.actionVersion || null, ...(notice.alternative?{alternative:notice.alternative}:{}), isin: m.isin || null, at: m.at || Date.now(), tag: m.tag || null, src: m.src || (/^tr-/.test(String(m.tag || '')) ? 'tr' : null) };
+  // Avvisi del portafoglio: link alla sezione completa su Artefatti Claude (solo indirizzi claude.ai/artifact)
+  const link = artifactLink(m.link);
+  const item = { ...(link ? {link} : {}), kind: m.kind || 'info', cat: m.cat || null, symbol: m.symbol || null, title, body: notice.body || '', action:notice.action || null, actionReason:notice.actionReason || null, actionVersion:notice.actionVersion || null, ...(notice.alternative?{alternative:notice.alternative}:{}), isin: m.isin || null, at: m.at || Date.now(), tag: m.tag || null, src: m.src || (/^tr-/.test(String(m.tag || '')) ? 'tr' : null) };
   // sul telefono: stessa etichetta per lo stesso strumento (la nuova sostituisce la vecchia); quelle delle sedute passate si chiudono
   const closeOld = async () => {
     try {
@@ -153,7 +159,7 @@ self.addEventListener('push', (e) => {
   e.waitUntil(
     Promise.all([
       Promise.allSettled([queueArchive(item), saveAlert(item), closeOld()]),
-      trackSystemNotification(item.src === 'tr' && !String(item.tag || '').startsWith('tr-notifiche-test') ? (notice.lockscreenTitle || 'TR Segnali · Nuovo avviso') : title, { body: item.src === 'tr' && !String(item.tag || '').startsWith('tr-notifiche-test') ? (notice.lockscreenBody || 'Apri TR Segnali per leggere i dettagli.') : item.body, tag: m.tag || undefined, icon: 'icona-192.png', badge: 'icona-192.png', vibrate: [200, 100, 200], requireInteraction: m.kind === 'buy' || m.kind === 'sell', data: { url: new URL('./', self.registration.scope).href, at: item.at } }),
+      trackSystemNotification(link ? String(m.title || title).slice(0, 120) : item.src === 'tr' && !String(item.tag || '').startsWith('tr-notifiche-test') ? (notice.lockscreenTitle || 'TR Segnali · Nuovo avviso') : title, { body: link ? String(m.body || '').slice(0, 300) : item.src === 'tr' && !String(item.tag || '').startsWith('tr-notifiche-test') ? (notice.lockscreenBody || 'Apri TR Segnali per leggere i dettagli.') : item.body, tag: m.tag || undefined, icon: 'icona-192.png', badge: 'icona-192.png', vibrate: [200, 100, 200], requireInteraction: m.kind === 'buy' || m.kind === 'sell', data: { url: new URL('./', self.registration.scope).href, at: item.at, ...(link ? {link} : {}) } }),
     ]),
   );
 });
@@ -196,25 +202,36 @@ self.addEventListener('notificationclick', (e) => {
   if(['portfolio_snapshot','portfolio_review'].includes(n.data?.kind)||/^tr-review-\d{13}$/.test(n.tag||'')){
     n.close();e.waitUntil(openPortfolioNotification(n));return;
   }
-  let item = { title: n.title, body: n.body, at: n.data?.at || Date.now() };
+  const link = artifactLink(n.data?.link);
+  let item = { title: n.title, body: n.body, at: n.data?.at || Date.now(), ...(n.tag ? { tag: n.tag } : {}), ...(link ? { src: 'tr', link } : {}) };
   n.close();
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (list) => {
-      try { const r = await (await caches.open(STORE)).match(KEY); const saved = r ? await r.json() : []; item = saved.find(x => x.at === item.at) || item; } catch { /* Notification remains usable if local cache is unavailable. */ }
+      // avvisi diversi possono avere la stessa ora: si cerca per ora ed etichetta, poi solo per ora
+      try { const r = await (await caches.open(STORE)).match(KEY); const saved = r ? await r.json() : []; item = (n.tag && saved.find(x => x.at === item.at && x.tag === n.tag)) || (!link && saved.find(x => x.at === item.at)) || item; } catch { /* Notification remains usable if local cache is unavailable. */ }
+      if (link && !artifactLink(item.link)) item = { ...item, link };
+      const target = new URL('./?n=' + item.at + (n.tag ? '&t=' + encodeURIComponent(n.tag) : ''), self.registration.scope).href;
+      const home = (u) => { const x = new URL(u); return x.origin + x.pathname === self.registration.scope || x.origin + x.pathname === self.registration.scope + 'index.html'; };
       // Solo finestre appartenenti a TR Segnali; mai altre app dello stesso dominio.
-      const c = list.find((x) => x.url.startsWith(self.registration.scope) && 'focus' in x);
+      const mine = list.filter((x) => x.url.startsWith(self.registration.scope) && 'focus' in x);
+      const c = mine.find((x) => home(x.url)) || mine[0];
+      // avvisi con link: se è aperta solo un'altra pagina dell'app (pannello Portafoglio), si porta alla pagina principale
+      if (c && link && !home(c.url) && 'navigate' in c) {
+        const w = await c.focus().catch(() => null);
+        return (w || c).navigate(target).catch(() => self.clients.openWindow(target));
+      }
       if (c) {
         const w = await c.focus().catch(() => null);
         (w || c).postMessage({ type: 'apri', item });
         return w;
       }
-      return self.clients.openWindow('./?n=' + item.at);
+      return self.clients.openWindow(target);
     }),
   );
 });
 
 
-const SHELL='tr-segnali-shell-20261210-horizons1';
+const SHELL='tr-segnali-shell-20261213-artefatti1';
 const ASSETS=['./','observed-action.mjs','manifest.webmanifest','icona-192.png','icona-512.png','mobile/','mobile/app.mjs','mobile/import-portfolio.mjs','mobile/styles.css','mobile/snapshot.mjs','mobile/storage.mjs','mobile/report-transfer.mjs','mobile/balanced-plan.mjs'];
 const RELEASE_ASSETS=['mobile/app.mjs?v=20261210-horizons1','mobile/storage.mjs?v=report-import4','mobile/snapshot.mjs?v=transfer1','mobile/import-portfolio.mjs?v=report-import4'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{

@@ -1,0 +1,16 @@
+{
+  "id": "./",
+  "name": "Artefatti IBKR",
+  "short_name": "Artefatti",
+  "description": "Le quattro classifiche del pannello TrendSpider sul telefono: ETF, azioni, portafoglio e cripto, lette dal proprio PC.",
+  "lang": "it",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#00463c",
+  "theme_color": "#00463c",
+  "icons": [
+    { "src": "icona-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "icona-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icona-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

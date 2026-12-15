@@ -54,7 +54,19 @@ summary::-webkit-details-marker{display:none}
 .breve{display:flex;flex-wrap:wrap;gap:2px 14px;margin:2px 0 0;font-size:14px;color:var(--mute);font-variant-numeric:tabular-nums}
 .breve b{font-weight:600}
 details[open] .breve{display:none}
+.breve .scelto{flex-basis:100%;color:var(--ink)}
 .motivo{margin:0 0 10px;font-size:14px}
+.tutti h3{margin:16px 0 4px;font-size:15px}
+.gruppo-ind{border-top:1px solid var(--line)}
+.gruppo-ind summary{padding:11px 0;font-weight:600;font-size:15px}
+.gruppo-ind summary::after{content:'+';float:right;color:var(--mute)}
+.gruppo-ind[open] summary::after{content:'−'}
+.gruppo-ind summary small{color:var(--mute);font-weight:400}
+dl.ind{margin:0 0 10px}
+dl.ind div{display:flex;gap:12px;justify-content:space-between;padding:5px 0;font-size:14px}
+dl.ind dt{flex:1;min-width:0;color:var(--mute);overflow-wrap:anywhere}
+dl.ind dd{margin:0;max-width:60%;text-align:right;font-weight:600;font-size:14px;white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+dl.ind dd.testo{font-weight:400}
 .nome{display:flex;gap:10px;align-items:baseline}
 .nome b{flex:1;font-size:17px;line-height:1.3;overflow-wrap:anywhere}
 .nome .n{min-width:1.6em}
@@ -97,6 +109,7 @@ footer button{margin-top:12px}
   <h2 id="titolo"></h2>
   <div class="cerca" id="cerca"><label>Cerca nome o ISIN<input id="testo" type="search" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="search"></label><label>Ordina per<select id="ordine"></select></label></div>
   <p id="conta" class="piccola" role="status"></p>
+  <button type="button" class="piano" id="inverti">Inverti l’ordine</button>
   <ul id="righe"></ul>
   <p id="note" class="piccola"></p>
  </section>

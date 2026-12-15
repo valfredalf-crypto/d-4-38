@@ -1,6 +1,6 @@
 // Artefatti IBKR: tiene sul telefono la pagina e le icone, così l'app si apre anche senza rete.
 // I dati non passano di qui: li legge la pagina dal PC e ne conserva l'ultima copia.
-const VERSIONE = 'artefatti-shell-20261215-2';
+const VERSIONE = 'artefatti-shell-20261215-3';
 const FILE = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icona-180.png', 'icona-192.png', 'icona-512.png'];
 const CASA = () => new URL('./', self.registration.scope).href;
 

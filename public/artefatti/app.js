@@ -194,7 +194,8 @@ function mostra(leggi = true) {
 async function chiedi(via = '', buoni = validi) {
   const [, nome, chiave] = codice.match(CODICE), stop = new AbortController(), t = setTimeout(() => stop.abort(), via ? 25000 : 12000);
   try {
-    const r = await fetch(`https://${nome}.ngrok-free.dev/pannello-trendspider${via}`, { headers: { 'x-api-key': chiave, 'ngrok-skip-browser-warning': '1' }, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: stop.signal });
+    const ts = nome.startsWith('ts-'), host = ts ? `${nome.slice(3)}.tail4fd09d.ts.net` : `${nome}.ngrok-free.dev`;
+    const r = await fetch(`https://${host}/pannello-trendspider${via}`, { headers: ts ? { 'x-api-key': chiave } : { 'x-api-key': chiave, 'ngrok-skip-browser-warning': '1' }, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: stop.signal });
     if (r.status === 404) return { errore: 'Il PC non riconosce questo telefono: va ricollegato con il codice QR.' };
     const d = r.ok ? await r.json().catch(() => null) : null;
     return buoni(d) ? { d } : { errore: 'Il PC risponde, ma i dati non sono pronti.' };
